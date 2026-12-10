@@ -62,7 +62,7 @@ export function useWebPush(
     return () => {
       cancelled = true;
     };
-  }, [isSupported, isAuthenticated, channelCode, userId]);
+  }, [isSupported, isAuthenticated, userId]);
 
   const subscribe = useCallback(async (): Promise<boolean> => {
     if (!isAuthenticated) return false;

@@ -27,6 +27,8 @@ interface SettingsModalProps {
   onChangeBoost: (lvl: number) => void;
   audioArmed: boolean;
   onToggleAudioArmed: () => void;
+  lockStandby: boolean;
+  onToggleLockStandby: () => void;
   onTestSpeaker: () => void;
   autoClearPlayed: boolean;
   onToggleAutoClear: () => void;
@@ -52,6 +54,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeBoost,
   audioArmed,
   onToggleAudioArmed,
+  lockStandby,
+  onToggleLockStandby,
   onTestSpeaker,
   autoClearPlayed,
   onToggleAutoClear,
@@ -320,9 +324,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800/80 space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <p className="text-sm font-semibold">Speaker Standby</p>
+                    <p className="text-sm font-semibold">Live Speaker Auto-Play</p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      Keep audio ready to play instantly even if screen locks
+                      Automatically plays incoming live voice and alerts while the app is open
                     </p>
                   </div>
                   <button
@@ -334,7 +338,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         : 'border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200'
                     }`}
                   >
-                    {audioArmed ? 'Armed' : 'Arm Now'}
+                    {audioArmed ? 'Loud On' : 'Muted'}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold">Lock-Screen Standby</p>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      Keeps audio session alive when locked (off by default to save battery; Web Push still wakes closed apps)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onToggleLockStandby}
+                    className={`min-h-[36px] px-3.5 rounded-xl text-xs font-semibold cursor-pointer shrink-0 ${
+                      lockStandby
+                        ? 'bg-orange-500 text-zinc-950'
+                        : 'border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200'
+                    }`}
+                  >
+                    {lockStandby ? 'Standby On' : 'Battery Saver'}
                   </button>
                 </div>
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, Radio, Square } from 'lucide-react';
+import { Bell, Play, Radio, Square } from 'lucide-react';
 import type { VoiceMessage } from '../types';
 
 interface VoiceMessageRowProps {
@@ -91,8 +91,14 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
             <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate hidden sm:inline">
               {routeLabel}
             </span>
-            {message.kind === 'live-archive' && (
-              <Radio className="w-3 h-3 text-orange-500 dark:text-orange-400 shrink-0" />
+            {message.kind === 'live-archive' ? (
+              <span title="Live Mic / Hold Speak clip" className="inline-flex items-center">
+                <Radio className="w-3 h-3 text-orange-500 dark:text-orange-400 shrink-0" />
+              </span>
+            ) : (
+              <span title="Voice Alert" className="inline-flex items-center">
+                <Bell className="w-3 h-3 text-amber-500 dark:text-amber-400 shrink-0" />
+              </span>
             )}
           </div>
           <div className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400 font-mono shrink-0">

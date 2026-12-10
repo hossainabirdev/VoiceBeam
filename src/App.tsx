@@ -31,10 +31,12 @@ import { useTheme } from './hooks/useTheme';
 import { useWebPush } from './hooks/useWebPush';
 import { apiFetch } from './lib/api';
 import {
+  RING_TONES,
   computeWaveformBars,
   downsampleTo16kHz,
   encodeWavBase64,
   int16ToBase64,
+  normalizeRingToneId,
   voiceEngine,
 } from './lib/audioEngine';
 import type {
@@ -42,6 +44,7 @@ import type {
   ChannelSummary,
   FriendRequestEntry,
   LiveSpeaker,
+  RingToneId,
   UserDirectoryEntry,
   UserLookupResult,
   VoiceMessage,
@@ -95,9 +98,19 @@ export default function App() {
     senderName: string;
     targetType: VoiceTargetType;
     channelCode?: string;
+    toneId?: RingToneId;
+    toneLabel?: string;
   } | null>(null);
+  const [incomingAlert, setIncomingAlert] = useState<VoiceMessage | null>(null);
 
   const [txMode, setTxMode] = useState<'live' | 'ptt' | 'note' | 'ring'>('live');
+  const [selectedRingTone, setSelectedRingTone] = useState<RingToneId>(() => {
+    try {
+      return normalizeRingToneId(localStorage.getItem('voicebeam_ring_tone'));
+    } catch {
+      return 'chime';
+    }
+  });
   const [isRecording, setIsRecording] = useState(false);
   const [recordingMs, setRecordingMs] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
@@ -106,6 +119,14 @@ export default function App() {
   const [ringSentNotice, setRingSentNotice] = useState<string | null>(null);
 
   const [audioArmed, setAudioArmed] = useState(false);
+  const [lockStandby, setLockStandby] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('voicebeam_lock_standby') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [dismissedPushBanner, setDismissedPushBanner] = useState(false);
   const [boostLevel, setBoostLevel] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem('voicebeam_boost'));
@@ -131,7 +152,9 @@ export default function App() {
   const pingTimerRef = useRef<number | null>(null);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const audioArmedRef = useRef(audioArmed);
+  const lockStandbyRef = useRef(lockStandby);
   const autoClearRef = useRef(autoClearPlayed);
+  const lastMicUiRef = useRef(0);
   const playedPushIdsRef = useRef<Set<string>>(new Set());
   const clearedIdsRef = useRef<Set<string>>(
     (() => {
@@ -158,6 +181,7 @@ export default function App() {
   const recordStartRef = useRef(0);
   const recordTimerRef = useRef<number | null>(null);
   const isRecordingRef = useRef(false);
+  const recordingIntentRef = useRef(false);
   const txModeRef = useRef(txMode);
   const targetTypeRef = useRef(targetType);
   const targetUserIdRef = useRef(targetUserId);
@@ -170,6 +194,7 @@ export default function App() {
   const currentDisplayName = authUser?.displayName || '';
 
   const {
+    isSupported: pushSupported,
     permission: pushPermission,
     isSubscribed: pushSubscribed,
     isLoading: pushLoading,
@@ -181,6 +206,15 @@ export default function App() {
   useEffect(() => {
     audioArmedRef.current = audioArmed;
   }, [audioArmed]);
+
+  useEffect(() => {
+    lockStandbyRef.current = lockStandby;
+    try {
+      localStorage.setItem('voicebeam_lock_standby', String(lockStandby));
+    } catch {
+      // ignore storage quota
+    }
+  }, [lockStandby]);
 
   useEffect(() => {
     voiceEngine.setLoudnessBoost(boostLevel);
@@ -282,11 +316,13 @@ export default function App() {
     const armOnce = () => {
       if (unlocked || audioArmedRef.current) return;
       unlocked = true;
-      void voiceEngine.enableBackgroundSession(`@${authUser.userId}`).then((ok) => {
-        if (ok) {
-          setAudioArmed(true);
-        }
-      });
+      void voiceEngine
+        .enableBackgroundSession(`@${authUser.userId}`, lockStandbyRef.current)
+        .then((ok) => {
+          if (ok) {
+            setAudioArmed(true);
+          }
+        });
     };
 
     window.addEventListener('pointerdown', armOnce, { once: true });
@@ -318,6 +354,11 @@ export default function App() {
           if (clearAfter && autoClearRef.current) {
             markClipCleared(message.id);
           }
+        },
+        () => {
+          setPlayingId((curr) => (curr === message.id ? null : curr));
+          setPlayProgress(0);
+          setIncomingAlert(message);
         }
       );
     },
@@ -356,39 +397,56 @@ export default function App() {
     const onSwMessage = (event: MessageEvent) => {
       const payload = event.data as {
         type?: string;
+        kind?: string;
         msgId?: string;
+        targetType?: VoiceTargetType;
+        senderId?: string;
         channelCode?: string;
         audioUrl?: string;
         senderName?: string;
+        toneId?: string;
+        toneLabel?: string;
       };
       if (!payload || !payload.type) return;
 
       if (payload.type === 'sw:incoming-ring') {
-        navigator.vibrate?.([260, 80, 260]);
-        if (audioArmedRef.current) {
-          void voiceEngine.playRingBell();
-        }
+        const toneId = normalizeRingToneId(payload.toneId);
+        navigator.vibrate?.([180, 70, 180]);
+        void voiceEngine.playRingBell(toneId);
+        const tType: VoiceTargetType = payload.targetType === 'channel' ? 'channel' : 'direct';
         setIncomingRing({
-          senderId: '',
+          senderId: payload.senderId || '',
           senderName: payload.senderName || 'Friend',
-          targetType: 'direct',
+          targetType: tType,
+          channelCode: payload.channelCode,
+          toneId,
+          toneLabel: payload.toneLabel,
         });
         return;
       }
 
       if (payload.type === 'sw:play-voice' && payload.audioUrl) {
+        const playKey = payload.msgId || 'push-clip';
         if (payload.msgId) playedPushIdsRef.current.add(payload.msgId);
-        setPlayingId(payload.msgId || 'push-clip');
+        setPlayingId(playKey);
         setPlayProgress(0);
         void voiceEngine.playAudioUrl(
           payload.audioUrl,
           (p) => setPlayProgress(p),
           () => {
-            setPlayingId(null);
+            setPlayingId((curr) => (curr === playKey ? null : curr));
             setPlayProgress(0);
             if (autoClearRef.current && payload.msgId) {
               markClipCleared(payload.msgId);
             }
+          },
+          () => {
+            if (payload.msgId) {
+              playedPushIdsRef.current.delete(payload.msgId);
+              setPendingPlayId(payload.msgId);
+            }
+            setPlayingId((curr) => (curr === playKey ? null : curr));
+            setPlayProgress(0);
           }
         );
       } else if (
@@ -398,20 +456,28 @@ export default function App() {
         payload.msgId &&
         !playedPushIdsRef.current.has(payload.msgId)
       ) {
-        playedPushIdsRef.current.add(payload.msgId);
-        setPlayingId(payload.msgId);
+        const msgId = payload.msgId;
+        playedPushIdsRef.current.add(msgId);
+        setPlayingId(msgId);
         setPlayProgress(0);
-        void voiceEngine.playAudioUrl(
-          payload.audioUrl,
-          (p) => setPlayProgress(p),
-          () => {
-            setPlayingId(null);
-            setPlayProgress(0);
-            if (autoClearRef.current && payload.msgId) {
-              markClipCleared(payload.msgId);
+        void voiceEngine.playCue(payload.kind === 'voice' ? 'alert' : 'rx-start').then(() => {
+          void voiceEngine.playAudioUrl(
+            payload.audioUrl!,
+            (p) => setPlayProgress(p),
+            () => {
+              setPlayingId((curr) => (curr === msgId ? null : curr));
+              setPlayProgress(0);
+              if (autoClearRef.current) {
+                markClipCleared(msgId);
+              }
+            },
+            () => {
+              playedPushIdsRef.current.delete(msgId);
+              setPlayingId((curr) => (curr === msgId ? null : curr));
+              setPlayProgress(0);
             }
-          }
-        );
+          );
+        });
       }
     };
 
@@ -486,17 +552,32 @@ export default function App() {
                 : incomingMsgs
             );
 
-            // Handle deep-link ?to= or ?channel= safely (never auto-adds or auto-joins)
+            // Handle deep-link ?to= or ?channel= or ?ring=1 safely (never auto-adds or auto-joins)
             if (!urlParamsHandledRef.current) {
               urlParamsHandledRef.current = true;
               const urlTo = getUrlDirectParam();
               const urlChannel = getUrlChannelParam();
+              const searchParams = new URLSearchParams(window.location.search);
+              const isRingLink = searchParams.get('ring') === '1';
+              const ringFrom = searchParams.get('from') || urlTo;
+              const ringTone = normalizeRingToneId(searchParams.get('tone'));
+              const ringToneLabel = RING_TONES.find((t) => t.id === ringTone)?.label;
 
               if (urlTo && urlTo !== authUser.userId) {
-                if (nextFriends.some((f) => f.userId === urlTo)) {
+                const matchedFriend = nextFriends.find((f) => f.userId === urlTo);
+                if (matchedFriend) {
                   setTargetType('direct');
                   setTargetUserId(urlTo);
                   setMobilePane('thread');
+                  if (isRingLink) {
+                    setIncomingRing({
+                      senderId: matchedFriend.userId,
+                      senderName: matchedFriend.displayName,
+                      targetType: 'direct',
+                      toneId: ringTone,
+                      toneLabel: ringToneLabel,
+                    });
+                  }
                 } else {
                   setPrefillLookupId(urlTo);
                   setMobilePane('inbox');
@@ -507,10 +588,37 @@ export default function App() {
                   setTargetType('channel');
                   setTargetUserId('');
                   setMobilePane('thread');
+                  if (isRingLink) {
+                    const matchedFriend = nextFriends.find((f) => f.userId === ringFrom);
+                    setIncomingRing({
+                      senderId: ringFrom || '',
+                      senderName: matchedFriend?.displayName || ringFrom || 'Channel member',
+                      targetType: 'channel',
+                      channelCode: urlChannel,
+                      toneId: ringTone,
+                      toneLabel: ringToneLabel,
+                    });
+                  }
                 } else {
                   setPrefillChannelCode(urlChannel);
                   setMobilePane('inbox');
                 }
+              } else if (isRingLink) {
+                setIncomingRing({
+                  senderId: ringFrom || '',
+                  senderName: ringFrom || 'Friend',
+                  targetType: 'direct',
+                  toneId: ringTone,
+                  toneLabel: ringToneLabel,
+                });
+              }
+
+              if (isRingLink) {
+                const cleanUrl = new URL(window.location.href);
+                cleanUrl.searchParams.delete('ring');
+                cleanUrl.searchParams.delete('from');
+                cleanUrl.searchParams.delete('tone');
+                window.history.replaceState({}, '', cleanUrl.toString());
               }
             }
             return;
@@ -561,6 +669,7 @@ export default function App() {
             }
 
             setLiveSpeaker({
+              mode: data.mode === 'ptt' ? 'ptt' : 'live',
               senderId: data.senderId,
               senderName: data.senderName,
               targetType: tType,
@@ -622,16 +731,17 @@ export default function App() {
                 return;
               }
 
-              navigator.vibrate?.([260, 80, 260, 80, 320]);
+              const toneId = normalizeRingToneId(data.toneId);
+              navigator.vibrate?.([180, 70, 180]);
               setIncomingRing({
                 senderId: data.senderId,
                 senderName: data.senderName || data.senderId,
                 targetType: tType,
                 channelCode: data.channelCode,
+                toneId,
+                toneLabel: typeof data.toneLabel === 'string' ? data.toneLabel : undefined,
               });
-              if (audioArmedRef.current) {
-                void voiceEngine.playRingBell();
-              }
+              void voiceEngine.playRingBell(toneId);
               void refreshFriends();
             }
             return;
@@ -659,32 +769,37 @@ export default function App() {
               return [...prev, incoming].slice(-50);
             });
 
-            if (incoming.senderId !== authUser.userId) {
-              navigator.vibrate?.([180, 60, 180]);
-            }
+            if (incoming.senderId !== authUser.userId && incoming.kind === 'voice') {
+              navigator.vibrate?.([240, 70, 240, 70, 280]);
+              setIncomingAlert(incoming);
 
-            if (
-              incoming.senderId !== authUser.userId &&
-              audioArmedRef.current &&
-              incoming.kind === 'voice' &&
-              !playedPushIdsRef.current.has(incoming.id)
-            ) {
-              playedPushIdsRef.current.add(incoming.id);
-              setPlayingId(incoming.id);
-              setPlayProgress(0);
-              void voiceEngine.playCue('rx-start').then(() => {
-                void voiceEngine.playAudioUrl(
-                  incoming.audioUrl,
-                  (prog) => setPlayProgress(prog),
-                  () => {
-                    setPlayingId((curr) => (curr === incoming.id ? null : curr));
-                    setPlayProgress(0);
-                    if (autoClearRef.current) {
-                      markClipCleared(incoming.id);
+              if (
+                (audioArmedRef.current || voiceEngine.isReady()) &&
+                !playedPushIdsRef.current.has(incoming.id)
+              ) {
+                playedPushIdsRef.current.add(incoming.id);
+                setPlayingId(incoming.id);
+                setPlayProgress(0);
+                void voiceEngine.playCue('alert').then(() => {
+                  void voiceEngine.playAudioUrl(
+                    incoming.audioUrl,
+                    (prog) => setPlayProgress(prog),
+                    () => {
+                      setPlayingId((curr) => (curr === incoming.id ? null : curr));
+                      setPlayProgress(0);
+                      setIncomingAlert((curr) => (curr?.id === incoming.id ? null : curr));
+                      if (autoClearRef.current) {
+                        markClipCleared(incoming.id);
+                      }
+                    },
+                    () => {
+                      setPlayingId((curr) => (curr === incoming.id ? null : curr));
+                      setPlayProgress(0);
+                      setIncomingAlert(incoming);
                     }
-                  }
-                );
-              });
+                  );
+                });
+              }
             }
             return;
           }
@@ -704,16 +819,45 @@ export default function App() {
           return;
         }
         setWsStatus('reconnecting');
+        if (document.visibilityState === 'hidden') {
+          return;
+        }
         attempt += 1;
         const delay = Math.min(5000, 1000 * attempt);
         reconnectTimerRef.current = window.setTimeout(connect, delay);
       };
     };
 
+    const onVisibilityChange = () => {
+      if (disposed) return;
+      if (document.visibilityState === 'hidden') {
+        if (!isRecordingRef.current) {
+          voiceEngine.suspendIfIdle();
+        }
+        if (reconnectTimerRef.current) {
+          window.clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = null;
+        }
+      } else {
+        void refreshFriends();
+        const state = wsRef.current?.readyState;
+        if (state === undefined || state === WebSocket.CLOSED || state === WebSocket.CLOSING) {
+          if (reconnectTimerRef.current) {
+            window.clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = null;
+          }
+          attempt = 0;
+          connect();
+        }
+      }
+    };
+
     connect();
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       if (pingTimerRef.current) window.clearInterval(pingTimerRef.current);
       if (wsRef.current) {
@@ -733,10 +877,28 @@ export default function App() {
       setAudioArmed(false);
       return;
     }
-    const ok = await voiceEngine.enableBackgroundSession(`@${currentUserId}`);
+    const ok = await voiceEngine.enableBackgroundSession(
+      `@${currentUserId}`,
+      lockStandbyRef.current
+    );
     setAudioArmed(ok);
     if (ok) {
       await voiceEngine.playCue('rx-start');
+    }
+  };
+
+  const toggleLockStandby = async () => {
+    if (!authUser) return;
+    const next = !lockStandby;
+    setLockStandby(next);
+    if (next) {
+      const ok = await voiceEngine.enableBackgroundSession(`@${authUser.userId}`, true);
+      setAudioArmed(ok);
+      if (!ok) {
+        setLockStandby(false);
+      }
+    } else if (audioArmedRef.current) {
+      await voiceEngine.enableBackgroundSession(`@${authUser.userId}`, false);
     }
   };
 
@@ -810,7 +972,7 @@ export default function App() {
   };
 
   const startRecording = async () => {
-    if (isRecordingRef.current || !authUser) return;
+    if (isRecordingRef.current || recordingIntentRef.current || !authUser) return;
     setMicError(null);
 
     if (!isTargetAuthorized()) {
@@ -823,11 +985,17 @@ export default function App() {
       return;
     }
 
+    recordingIntentRef.current = true;
+
     try {
       if (!audioArmedRef.current) {
-        const armed = await voiceEngine.enableBackgroundSession(`@${authUser.userId}`);
+        const armed = await voiceEngine.enableBackgroundSession(
+          `@${authUser.userId}`,
+          lockStandbyRef.current
+        );
         if (armed) setAudioArmed(true);
       }
+      if (!recordingIntentRef.current) return;
 
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -836,6 +1004,10 @@ export default function App() {
           autoGainControl: true,
         },
       });
+      if (!recordingIntentRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       mediaStreamRef.current = stream;
 
       const AudioCtx =
@@ -865,6 +1037,7 @@ export default function App() {
           wsRef.current.send(
             JSON.stringify({
               type: 'ptt:start',
+              mode: txModeRef.current === 'ptt' ? 'ptt' : 'live',
               targetType: targetTypeRef.current,
               targetUserId: targetUserIdRef.current,
               channelCode: channelCodeRef.current,
@@ -877,17 +1050,21 @@ export default function App() {
         if (!isRecordingRef.current) return;
         const input = ev.inputBuffer.getChannelData(0);
 
-        let peak = 0;
-        for (let i = 0; i < input.length; i += 8) {
-          const abs = Math.abs(input[i]);
-          if (abs > peak) peak = abs;
+        const now = performance.now();
+        if (now - lastMicUiRef.current >= 90) {
+          lastMicUiRef.current = now;
+          let peak = 0;
+          for (let i = 0; i < input.length; i += 8) {
+            const abs = Math.abs(input[i]);
+            if (abs > peak) peak = abs;
+          }
+          setMicLevel(Math.min(1, peak * 2.2));
         }
-        setMicLevel(Math.min(1, peak * 2.2));
 
         const downsampled = downsampleTo16kHz(input, ctx.sampleRate);
 
         pcmChunksRef.current.push(downsampled);
-        if (txModeRef.current === 'live' && pcmChunksRef.current.length > 320) {
+        if (txModeRef.current === 'live' && pcmChunksRef.current.length > 1400) {
           pcmChunksRef.current.shift();
         }
 
@@ -933,6 +1110,7 @@ export default function App() {
         }
       }, 100);
     } catch {
+      recordingIntentRef.current = false;
       cleanupRecordingGraph();
       isRecordingRef.current = false;
       setIsRecording(false);
@@ -942,6 +1120,7 @@ export default function App() {
   };
 
   const stopAndSendRecording = async (cancel = false) => {
+    recordingIntentRef.current = false;
     if (!isRecordingRef.current) return;
     isRecordingRef.current = false;
 
@@ -993,6 +1172,10 @@ export default function App() {
     setRecordingMs(0);
 
     if (cancel || elapsedMs < 350 || capturedChunks.length === 0) {
+      if (!cancel && elapsedMs < 350 && modeAtStop === 'ptt') {
+        setMicError('Hold a little longer to speak live.');
+        window.setTimeout(() => setMicError(null), 1800);
+      }
       return;
     }
 
@@ -1058,17 +1241,25 @@ export default function App() {
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code !== 'Space') return;
       if (txModeRef.current !== 'ptt') return;
-      if (isRecordingRef.current) {
+      if (isRecordingRef.current || recordingIntentRef.current) {
         e.preventDefault();
+        void stopAndSendRecording();
+      }
+    };
+
+    const onWindowBlur = () => {
+      if (txModeRef.current === 'ptt' && (isRecordingRef.current || recordingIntentRef.current)) {
         void stopAndSendRecording();
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
     };
   }, [authUser, settingsOpen]);
 
@@ -1374,34 +1565,53 @@ export default function App() {
     }
 
     if (!audioArmedRef.current) {
-      const armed = await voiceEngine.enableBackgroundSession(`@${authUser.userId}`);
+      const armed = await voiceEngine.enableBackgroundSession(
+        `@${authUser.userId}`,
+        lockStandbyRef.current
+      );
       if (armed) setAudioArmed(true);
     }
 
     setIsUploading(true);
     try {
-      void voiceEngine.playCue('tx-start');
+      void voiceEngine.playCue('ring-out');
       const res = await apiFetch('/api/voice/ping', {
         method: 'POST',
         body: JSON.stringify({
           channelCode,
           targetType,
           targetUserId: targetType === 'direct' ? targetUserId : undefined,
+          toneId: selectedRingTone,
         }),
       });
       if (res.status === 401) {
         setAuthUser(null);
         return;
       }
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        onlineDelivered?: number;
+        pushSent?: number;
+        error?: string;
+      };
       if (!res.ok) {
         setMicError(data.error || 'Could not ring this target.');
         return;
       }
-      setRingSentNotice(
-        targetType === 'direct' ? `Rang @${targetUserId}` : `Rang #${channelCode}`
-      );
-      window.setTimeout(() => setRingSentNotice(null), 2400);
+      const targetLabel = targetType === 'direct' ? `@${targetUserId}` : `#${channelCode}`;
+      const onlineCount = Number(data.onlineDelivered || 0);
+      const pushCount = Number(data.pushSent || 0);
+      let statusLabel = `Rang ${targetLabel}`;
+      if (onlineCount > 0 && pushCount > 0) {
+        statusLabel = `Rang ${targetLabel} (speaker + push)`;
+      } else if (onlineCount > 0) {
+        statusLabel = `Rang ${targetLabel}'s live speaker`;
+      } else if (pushCount > 0) {
+        statusLabel = `Sent wake-up ring push to ${targetLabel}`;
+      } else {
+        statusLabel = `${targetLabel} is offline (no push enabled)`;
+      }
+      setRingSentNotice(statusLabel);
+      window.setTimeout(() => setRingSentNotice(null), 3000);
     } catch {
       setMicError('Could not send ring alert. Check your internet connection.');
     } finally {
@@ -1647,6 +1857,38 @@ export default function App() {
             </div>
           </div>
 
+          {/* Closed-App Push Wake-Up Opt-In Banner */}
+          {pushSupported && !pushSubscribed && pushPermission !== 'denied' && !dismissedPushBanner && (
+            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/90 dark:bg-zinc-900/80 px-4 py-2.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-7 h-7 rounded-lg bg-orange-500/15 border border-orange-500/30 flex items-center justify-center shrink-0">
+                  <Bell className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
+                </div>
+                <p className="text-xs text-zinc-700 dark:text-zinc-300 truncate">
+                  Enable Web Push so incoming rings &amp; voice alerts wake your phone even when the app is closed.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={pushLoading}
+                  onClick={() => void subscribePush()}
+                  className="min-h-[32px] rounded-lg bg-orange-500 px-3 text-xs font-semibold text-zinc-950 hover:bg-orange-400 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                >
+                  {pushLoading ? 'Enabling...' : 'Enable Alerts'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissedPushBanner(true)}
+                  aria-label="Dismiss closed-app alerts prompt"
+                  className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Live Incoming Speaker Banner */}
           {liveSpeaker && liveSpeaker.senderId !== currentUserId && (
             <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-orange-500/50 bg-orange-50 dark:bg-orange-500/15 px-4 py-3 flex items-center justify-between gap-3">
@@ -1657,6 +1899,7 @@ export default function App() {
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-orange-950 dark:text-orange-100 truncate">
                     {liveSpeaker.senderName} (@{liveSpeaker.senderId}) ·{' '}
+                    {liveSpeaker.mode === 'ptt' ? 'Hold Speak' : 'Direct Mic'} ·{' '}
                     {liveSpeaker.targetType === 'direct'
                       ? 'Direct to you'
                       : `Room ${liveSpeaker.channelCode || channelCode}`}
@@ -1676,6 +1919,7 @@ export default function App() {
                       onClick={() => {
                         setTargetType('direct');
                         setTargetUserId(liveSpeaker.senderId);
+                        setMobilePane('thread');
                       }}
                       className="min-h-[38px] rounded-xl border border-orange-500/40 bg-white dark:bg-zinc-900 px-3 text-xs font-semibold text-orange-700 dark:text-orange-300 whitespace-nowrap cursor-pointer"
                     >
@@ -1695,6 +1939,68 @@ export default function App() {
             </div>
           )}
 
+          {/* Incoming Voice Alert Banner */}
+          {incomingAlert && (
+            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-orange-500/50 bg-orange-50 dark:bg-orange-500/15 px-4 py-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-orange-500/20 border border-orange-500/40 flex items-center justify-center shrink-0">
+                  <Bell className="w-4 h-4 text-orange-600 dark:text-orange-400" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-orange-950 dark:text-orange-100 truncate">
+                    Voice Alert from {incomingAlert.senderName} (@{incomingAlert.senderId})
+                  </p>
+                  <p className="text-xs text-orange-700 dark:text-orange-300/90">
+                    {playingId === incomingAlert.id
+                      ? 'Playing loudly on your speaker...'
+                      : `${Math.max(1, Math.round(incomingAlert.durationMs / 1000))}s urgent voice clip — Tap Play Loudly`}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (incomingAlert.targetType === 'channel' && incomingAlert.channelCode) {
+                      setChannelCode(incomingAlert.channelCode);
+                      setTargetType('channel');
+                      setTargetUserId('');
+                    } else {
+                      setTargetType('direct');
+                      setTargetUserId(incomingAlert.senderId);
+                    }
+                    setMobilePane('thread');
+                    if (playingId === incomingAlert.id) {
+                      voiceEngine.stopAudioPlayback();
+                      setPlayingId(null);
+                      setPlayProgress(0);
+                    } else {
+                      void voiceEngine
+                        .enableBackgroundSession(`@${currentUserId}`, lockStandbyRef.current)
+                        .then((ok) => {
+                          if (ok) setAudioArmed(true);
+                          void handlePlayMessage(incomingAlert, true).then(() => {
+                            setIncomingAlert((curr) => (curr?.id === incomingAlert.id ? null : curr));
+                          });
+                        });
+                    }
+                  }}
+                  className="min-h-[38px] rounded-xl bg-orange-500 px-3 text-xs font-semibold text-zinc-950 whitespace-nowrap cursor-pointer"
+                >
+                  {playingId === incomingAlert.id ? 'Stop' : 'Play Loudly'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIncomingAlert(null)}
+                  aria-label="Dismiss voice alert"
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-orange-700 dark:text-orange-200 hover:bg-orange-500/20 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Incoming Ring Banner */}
           {incomingRing && (
             <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-amber-500/50 bg-amber-50 dark:bg-amber-500/15 px-4 py-3 flex items-center justify-between gap-3">
@@ -1705,7 +2011,8 @@ export default function App() {
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-amber-950 dark:text-amber-100 truncate">
                     {incomingRing.senderName}
-                    {incomingRing.senderId ? ` (@${incomingRing.senderId})` : ''} rang your speaker
+                    {incomingRing.senderId ? ` (@${incomingRing.senderId})` : ''} sent{' '}
+                    {incomingRing.toneLabel || 'a ring alert'}
                   </p>
                   <p className="text-xs text-amber-700 dark:text-amber-300/90">
                     Tap Reply Live to talk back right away
@@ -1721,12 +2028,21 @@ export default function App() {
                         setChannelCode(incomingRing.channelCode);
                         setTargetType('channel');
                         setTargetUserId('');
+                        if (wsRef.current?.readyState === WebSocket.OPEN) {
+                          wsRef.current.send(
+                            JSON.stringify({ type: 'join', channelCode: incomingRing.channelCode })
+                          );
+                        }
                       } else {
                         setTargetType('direct');
                         setTargetUserId(incomingRing.senderId);
                       }
+                      setMobilePane('thread');
                       setTxMode('live');
                       setIncomingRing(null);
+                      if (!audioArmedRef.current) {
+                        void toggleArmSpeaker();
+                      }
                     }}
                     className="min-h-[38px] rounded-xl bg-amber-500 px-3 text-xs font-semibold text-zinc-950 whitespace-nowrap cursor-pointer"
                   >
@@ -1885,13 +2201,19 @@ export default function App() {
                 <button
                   key={m.id}
                   type="button"
+                  disabled={isRecording && txMode !== m.id}
                   onClick={() => {
-                    if (!isRecording) setTxMode(m.id);
+                    if (!isRecording) {
+                      setMicError(null);
+                      setTxMode(m.id);
+                    }
                   }}
-                  className={`min-h-[36px] px-1.5 sm:px-2.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap truncate ${
+                  className={`min-h-[36px] px-1.5 sm:px-2.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap truncate ${
                     txMode === m.id
-                      ? 'bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-300 shadow-xs'
-                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
+                      ? 'bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-300 shadow-xs cursor-pointer'
+                      : isRecording
+                        ? 'text-zinc-400 dark:text-zinc-600 cursor-not-allowed'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200 cursor-pointer'
                   }`}
                 >
                   {m.label}
@@ -1943,21 +2265,21 @@ export default function App() {
                   {isRecording ? (
                     <>
                       <MicOff className="w-5 h-5" />
-                      <span>Stop Live Mic ({formattedRecSec}s)</span>
+                      <span>Mute Direct Mic ({formattedRecSec}s)</span>
                     </>
                   ) : (
                     <>
                       <Mic className="w-5 h-5" />
-                      <span>Speak Live Now</span>
+                      <span>Open Direct Mic</span>
                     </>
                   )}
                 </button>
                 <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 text-center">
                   {isUploading
-                    ? 'Sending offline push alert...'
+                    ? 'Saving & sending offline push...'
                     : isRecording
-                      ? `Speaking live to ${targetSummary}`
-                      : 'Plays live & sends wake-up push if app is closed'}
+                      ? `Live open mic to ${targetSummary} — tap again to stop`
+                      : 'Hands-free open mic: streams live as you speak & saves a clip on stop'}
                 </p>
               </div>
             ) : txMode === 'ptt' ? (
@@ -1984,6 +2306,9 @@ export default function App() {
                     onPointerCancel={() => {
                       void stopAndSendRecording();
                     }}
+                    onLostPointerCapture={() => {
+                      void stopAndSendRecording();
+                    }}
                     onContextMenu={(e) => e.preventDefault()}
                     style={{ touchAction: 'none' }}
                     aria-label="Hold to speak live"
@@ -2003,8 +2328,8 @@ export default function App() {
                   {isUploading
                     ? 'Sending push wake-up...'
                     : isRecording
-                      ? `Live to ${targetSummary}`
-                      : 'Hold button (or Spacebar) to talk live'}
+                      ? `Walkie-talkie live to ${targetSummary} — release to send`
+                      : 'Walkie-talkie PTT: hold button (or Spacebar) to talk live, release to end'}
                 </p>
               </div>
             ) : txMode === 'note' ? (
@@ -2034,7 +2359,7 @@ export default function App() {
                         className="flex-1 max-w-xs min-h-[54px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer"
                       >
                         <Send className="w-4 h-4" />
-                        <span>Send Loud Alert ({formattedRecSec}s)</span>
+                        <span>Send Voice Alert ({formattedRecSec}s)</span>
                       </button>
                     </>
                   ) : (
@@ -2045,30 +2370,95 @@ export default function App() {
                       className="w-full max-w-xs min-h-[54px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
                     >
                       <Mic className="w-5 h-5" />
-                      <span>{isUploading ? 'Delivering...' : 'Record Loud Voice Alert'}</span>
+                      <span>{isUploading ? 'Delivering...' : 'Record Voice Alert'}</span>
                     </button>
                   )}
                 </div>
+                <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 text-center">
+                  {isRecording
+                    ? 'Recording privately — tap Send to chime, wake & auto-play loudly (or X to cancel)'
+                    : 'Record first (cancelable), then send an urgent alert that auto-plays loudly'}
+                </p>
               </div>
             ) : (
-              <div className="flex flex-col items-center py-2">
-                <button
-                  type="button"
-                  onClick={() => void handleSendRing()}
-                  disabled={isUploading}
-                  className="w-full max-w-xs min-h-[54px] rounded-2xl bg-amber-500 px-5 text-sm font-bold text-zinc-950 hover:bg-amber-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer shadow-lg shadow-amber-500/20 disabled:opacity-60"
-                >
-                  <BellRing className="w-5 h-5" />
-                  <span>
-                    {isUploading
-                      ? 'Ringing...'
-                      : ringSentNotice
-                        ? ringSentNotice
-                        : 'Ring Their Speaker Now'}
-                  </span>
-                </button>
-                <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 text-center">
-                  Plays an instant attention chime &amp; wakes closed phones
+              <div className="flex flex-col items-center py-1.5 space-y-2.5">
+                <div className="w-full max-w-md space-y-1.5">
+                  <div className="flex items-center justify-between px-0.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                    <span>Choose gentle alert tone (tap to preview)</span>
+                    <span className="font-mono text-amber-600 dark:text-amber-400">
+                      {RING_TONES.find((t) => t.id === selectedRingTone)?.label}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {RING_TONES.map((tone) => {
+                      const active = selectedRingTone === tone.id;
+                      return (
+                        <button
+                          key={tone.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedRingTone(tone.id);
+                            try {
+                              localStorage.setItem('voicebeam_ring_tone', tone.id);
+                            } catch {
+                              // ignore storage failures
+                            }
+                            if (!audioArmedRef.current && authUser) {
+                              void voiceEngine
+                                .enableBackgroundSession(`@${authUser.userId}`, lockStandbyRef.current)
+                                .then((ok) => {
+                                  if (ok) setAudioArmed(true);
+                                });
+                            }
+                            void voiceEngine.playRingBell(tone.id);
+                          }}
+                          className={`min-h-[36px] px-2 py-1.5 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-1 ${
+                            active
+                              ? 'border-amber-500 bg-amber-500/15 text-amber-900 dark:text-amber-200'
+                              : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/80 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
+                          }`}
+                        >
+                          <span className="text-[11px] font-semibold truncate">{tone.label}</span>
+                          <Volume2
+                            className={`w-3 h-3 shrink-0 ${
+                              active ? 'text-amber-500' : 'text-zinc-400 dark:text-zinc-500'
+                            }`}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="w-full max-w-md flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleSendRing()}
+                    disabled={isUploading}
+                    className="flex-1 min-h-[50px] rounded-2xl bg-amber-500 px-4 text-sm font-bold text-zinc-950 hover:bg-amber-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-amber-500/20 disabled:opacity-60"
+                  >
+                    <BellRing className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
+                      {isUploading
+                        ? 'Ringing...'
+                        : ringSentNotice
+                          ? ringSentNotice
+                          : `Send ${RING_TONES.find((t) => t.id === selectedRingTone)?.label || 'Ring'} Alert`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTxMode('live')}
+                    title="Switch to Direct Mic to talk right after ringing"
+                    className="min-h-[50px] px-3.5 rounded-2xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <Mic className="w-3.5 h-3.5 text-orange-500" />
+                    <span>Talk Live</span>
+                  </button>
+                </div>
+
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 text-center">
+                  Sends your chosen light notification tone &amp; push wake-up before you speak
                 </p>
               </div>
             )}
@@ -2092,11 +2482,15 @@ export default function App() {
         }}
         audioArmed={audioArmed}
         onToggleAudioArmed={() => void toggleArmSpeaker()}
+        lockStandby={lockStandby}
+        onToggleLockStandby={() => void toggleLockStandby()}
         onTestSpeaker={() => {
-          void voiceEngine.enableBackgroundSession(`@${currentUserId}`).then((ok) => {
-            if (ok) setAudioArmed(true);
-            void voiceEngine.playLoudTestTone();
-          });
+          void voiceEngine
+            .enableBackgroundSession(`@${currentUserId}`, lockStandbyRef.current)
+            .then((ok) => {
+              if (ok) setAudioArmed(true);
+              void voiceEngine.playLoudTestTone();
+            });
         }}
         autoClearPlayed={autoClearPlayed}
         onToggleAutoClear={() => setAutoClearPlayed((v) => !v)}

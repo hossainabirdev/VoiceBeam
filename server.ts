@@ -516,8 +516,9 @@ function broadcastTargeted(
   channelCode: string,
   payload: unknown,
   options?: { targetUserId?: string; senderId?: string; excludeWs?: WebSocket }
-): void {
+): number {
   const serialized = JSON.stringify(payload);
+  let recipientCount = 0;
   for (const client of clients.values()) {
     if (options?.excludeWs && client.ws === options.excludeWs) continue;
     if (
@@ -530,8 +531,12 @@ function broadcastTargeted(
       )
     ) {
       client.ws.send(serialized);
+      if (!options?.senderId || client.userId !== options.senderId) {
+        recipientCount += 1;
+      }
     }
   }
+  return recipientCount;
 }
 
 async function dispatchWebPush(message: VoiceMessageRecord): Promise<number> {
@@ -556,6 +561,7 @@ async function dispatchWebPush(message: VoiceMessageRecord): Promise<number> {
 
   const payload = JSON.stringify({
     type: 'voice:push',
+    kind: message.kind,
     msgId: message.id,
     channelCode: message.channelCode,
     targetType: message.targetType,
@@ -1186,7 +1192,19 @@ async function startServer() {
 
   app.post('/api/voice/ping', requireAuth, async (req: AuthedRequest, res) => {
     const account = req.authUser!;
-    const { channelCode, targetType, targetUserId } = req.body || {};
+    const { channelCode, targetType, targetUserId, toneId } = req.body || {};
+
+    const toneLabels: Record<string, string> = {
+      chime: 'Soft Chime',
+      ripple: 'Water Ripple',
+      breeze: 'Air Breeze',
+      pulse: 'Light Ping',
+      spark: 'Crystal Tap',
+      trill: 'Soft Doorbell',
+    };
+    const cleanToneId =
+      typeof toneId === 'string' && toneId in toneLabels ? toneId : 'chime';
+    const cleanToneLabel = toneLabels[cleanToneId];
 
     const cleanTargetType: VoiceTargetType =
       targetType === 'direct' ? 'direct' : 'channel';
@@ -1220,7 +1238,7 @@ async function startServer() {
     }
 
     const now = Date.now();
-    broadcastTargeted(
+    const onlineDelivered = broadcastTargeted(
       cleanTargetType,
       cleanChannel,
       {
@@ -1230,6 +1248,8 @@ async function startServer() {
         targetType: cleanTargetType,
         targetUserId: cleanTargetUserId,
         channelCode: cleanChannel,
+        toneId: cleanToneId,
+        toneLabel: cleanToneLabel,
         createdAt: now,
       },
       { targetUserId: cleanTargetUserId, senderId: account.userId }
@@ -1244,6 +1264,7 @@ async function startServer() {
     });
 
     let pushSent = 0;
+    let removedAny = false;
     if (targets.length > 0) {
       const scopeLabel =
         cleanTargetType === 'direct'
@@ -1258,6 +1279,8 @@ async function startServer() {
         senderId: account.userId,
         senderName: `${account.displayName} (@${account.userId})`,
         scopeLabel,
+        toneId: cleanToneId,
+        toneLabel: cleanToneLabel,
         createdAt: now,
       });
 
@@ -1276,13 +1299,17 @@ async function startServer() {
                 : undefined;
             if (statusCode === 404 || statusCode === 410) {
               delete store.subscriptions[key];
+              removedAny = true;
             }
           }
         })
       );
+      if (removedAny) {
+        persistStore();
+      }
     }
 
-    res.json({ ok: true, pushSent });
+    res.json({ ok: true, onlineDelivered, pushSent, toneId: cleanToneId });
   });
 
   app.get('/api/audio/:filename', requireAuth, (req: AuthedRequest, res) => {
@@ -1458,6 +1485,7 @@ async function startServer() {
             activeChannel,
             {
               type: 'live:start',
+              mode: data.mode === 'ptt' ? 'ptt' : 'live',
               senderId: client.userId,
               senderName: client.displayName,
               targetType,
@@ -1564,7 +1592,10 @@ async function startServer() {
 
         if (client.isTalking) {
           for (const other of clients.values()) {
-            if (other.ws.readyState === WebSocket.OPEN) {
+            if (other.ws.readyState !== WebSocket.OPEN) continue;
+            const sharedChannel =
+              client.channelCode && isChannelMember(other.userId, client.channelCode);
+            if (areFriends(client.userId, other.userId) || sharedChannel) {
               other.ws.send(
                 JSON.stringify({
                   type: 'live:stop',

@@ -182,12 +182,17 @@ sw.addEventListener('push', (event: SWPushEvent) => {
     (async () => {
       let data: {
         type?: string;
+        kind?: string;
         msgId?: string;
         channelCode?: string;
+        targetType?: string;
+        senderId?: string;
         scopeLabel?: string;
         senderName?: string;
         durationSec?: number;
         audioUrl?: string;
+        toneId?: string;
+        toneLabel?: string;
       } = {};
 
       try {
@@ -199,18 +204,30 @@ sw.addEventListener('push', (event: SWPushEvent) => {
       }
 
       const isRing = data.type === 'ring:push';
+      const isAlert = !isRing && data.kind === 'voice';
+      const targetType = data.targetType === 'channel' ? 'channel' : 'direct';
       const channelCode = data.channelCode || '';
       const scopeLabel = data.scopeLabel || channelCode || 'Direct Voice';
+      const senderId = data.senderId || '';
       const senderName = data.senderName || 'Friend';
       const durationSec = data.durationSec || 1;
       const audioUrl = data.audioUrl || '';
       const msgId = data.msgId || '';
+      const toneId = data.toneId || 'chime';
+      const toneLabel = data.toneLabel || 'Soft Chime';
 
-      // Pre-cache audio immediately in background so playback is instant
+      // Pre-cache audio immediately in background with credentials and cap cache size for mobile storage
       if (audioUrl) {
         try {
           const audioCache = await caches.open(AUDIO_CACHE);
-          await audioCache.add(audioUrl);
+          const audioRes = await fetch(audioUrl, { credentials: 'same-origin' });
+          if (audioRes.ok) {
+            await audioCache.put(audioUrl, audioRes.clone());
+            const keys = await audioCache.keys();
+            if (keys.length > 30) {
+              await Promise.all(keys.slice(0, keys.length - 30).map((k) => audioCache.delete(k)));
+            }
+          }
         } catch {
           // ignore if offline or transient error
         }
@@ -229,33 +246,51 @@ sw.addEventListener('push', (event: SWPushEvent) => {
       if (!hasVisibleClient) {
         await sw.registration.showNotification(`${senderName} · ${scopeLabel}`, {
           body: isRing
-            ? 'Ringing your VoiceBeam speaker — Tap to respond live'
-            : `Voice message (${durationSec}s) — Tap to hear now`,
+            ? `${toneLabel} alert — Tap to reply live`
+            : isAlert
+              ? `Voice Alert (${durationSec}s) — Tap to play loudly`
+              : `Voice clip (${durationSec}s) — Tap to hear now`,
           icon: '/pwa-192x192.png',
           badge: '/pwa-192x192.png',
           tag: `voxbeam-${channelCode || 'direct'}-${msgId}`,
           renotify: true,
           requireInteraction: true,
-          vibrate: isRing ? [300, 100, 300, 100, 420] : [220, 80, 220, 80, 320],
+          vibrate: isRing
+            ? [180, 70, 180]
+            : isAlert
+              ? [260, 80, 260, 80, 320]
+              : [220, 80, 220, 80, 320],
           data: {
+            isRing,
+            kind: data.kind || 'voice',
             msgId,
+            targetType,
+            senderId,
+            senderName,
             channelCode,
             audioUrl,
+            toneId,
+            toneLabel,
           },
           actions: [
-            { action: 'play', title: isRing ? 'Open VoiceBeam' : 'Play Voice' },
+            { action: 'play', title: isRing ? 'Reply Live' : isAlert ? 'Play Alert' : 'Play Voice' },
           ],
         });
       }
 
-      // Also notify any open background tabs so they can auto-play if audio session is active
+      // Also notify any open background tabs so they can auto-play or show the ring alert
       for (const client of windowClients) {
         client.postMessage({
           type: isRing ? 'sw:incoming-ring' : 'sw:incoming-push',
+          kind: data.kind || 'voice',
           msgId,
+          targetType,
+          senderId,
           channelCode,
           audioUrl,
           senderName,
+          toneId,
+          toneLabel,
         });
       }
     })()
@@ -265,13 +300,32 @@ sw.addEventListener('push', (event: SWPushEvent) => {
 sw.addEventListener('notificationclick', (event: SWNotificationEvent) => {
   event.notification.close();
   const data = event.notification.data || {};
+  const isRing = Boolean(data.isRing);
+  const kind = String(data.kind || 'voice');
+  const targetType = data.targetType === 'channel' ? 'channel' : 'direct';
+  const senderId = String(data.senderId || '');
+  const senderName = String(data.senderName || '');
   const channelCode = String(data.channelCode || '');
   const msgId = String(data.msgId || '');
   const audioUrl = String(data.audioUrl || '');
+  const toneId = String(data.toneId || 'chime');
+  const toneLabel = String(data.toneLabel || 'Soft Chime');
 
-  const targetUrl = channelCode
-    ? `/?channel=${encodeURIComponent(channelCode)}&play=${encodeURIComponent(msgId)}`
-    : `/?play=${encodeURIComponent(msgId)}`;
+  let targetUrl = '/';
+  if (isRing) {
+    const toneQuery = `&tone=${encodeURIComponent(toneId)}`;
+    if (targetType === 'channel' && channelCode) {
+      targetUrl = `/?channel=${encodeURIComponent(channelCode)}&ring=1&from=${encodeURIComponent(senderId)}${toneQuery}`;
+    } else if (senderId) {
+      targetUrl = `/?to=${encodeURIComponent(senderId)}&ring=1&from=${encodeURIComponent(senderId)}${toneQuery}`;
+    } else {
+      targetUrl = `/?ring=1${toneQuery}`;
+    }
+  } else {
+    targetUrl = channelCode
+      ? `/?channel=${encodeURIComponent(channelCode)}&play=${encodeURIComponent(msgId)}`
+      : `/?play=${encodeURIComponent(msgId)}`;
+  }
 
   event.waitUntil(
     (async () => {
@@ -284,12 +338,29 @@ sw.addEventListener('notificationclick', (event: SWNotificationEvent) => {
         if (client.focus) {
           await client.focus();
         }
-        client.postMessage({
-          type: 'sw:play-voice',
-          msgId,
-          channelCode,
-          audioUrl,
-        });
+        if (isRing) {
+          client.postMessage({
+            type: 'sw:incoming-ring',
+            msgId,
+            targetType,
+            senderId,
+            senderName,
+            channelCode,
+            toneId,
+            toneLabel,
+          });
+        } else {
+          client.postMessage({
+            type: 'sw:play-voice',
+            kind,
+            msgId,
+            targetType,
+            senderId,
+            senderName,
+            channelCode,
+            audioUrl,
+          });
+        }
         return;
       }
 

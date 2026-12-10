@@ -1,5 +1,13 @@
 export type VoiceTargetType = 'channel' | 'direct';
 
+export type RingToneId =
+  | 'chime'
+  | 'ripple'
+  | 'breeze'
+  | 'pulse'
+  | 'spark'
+  | 'trill';
+
 export type FriendRelationStatus =
   | 'none'
   | 'outgoing_pending'
@@ -68,6 +76,7 @@ export interface PeerDevice {
 }
 
 export interface LiveSpeaker {
+  mode?: 'live' | 'ptt';
   senderId: string;
   senderName: string;
   targetType: VoiceTargetType;

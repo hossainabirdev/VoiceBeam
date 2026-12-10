@@ -1,4 +1,33 @@
+import type { RingToneId } from '../types';
+
 const TARGET_SAMPLE_RATE = 16000;
+
+export const RING_TONES: ReadonlyArray<{
+  id: RingToneId;
+  label: string;
+  hint: string;
+}> = [
+  { id: 'chime', label: 'Soft Chime', hint: 'Warm two-note bell' },
+  { id: 'ripple', label: 'Water Ripple', hint: 'Gentle droplet flow' },
+  { id: 'breeze', label: 'Air Breeze', hint: 'Calm airy triad' },
+  { id: 'pulse', label: 'Light Ping', hint: 'Soft double tap' },
+  { id: 'spark', label: 'Crystal Tap', hint: 'Light glassy chime' },
+  { id: 'trill', label: 'Soft Doorbell', hint: 'Friendly twin tone' },
+];
+
+export function normalizeRingToneId(raw: unknown): RingToneId {
+  if (
+    raw === 'chime' ||
+    raw === 'ripple' ||
+    raw === 'breeze' ||
+    raw === 'pulse' ||
+    raw === 'spark' ||
+    raw === 'trill'
+  ) {
+    return raw;
+  }
+  return 'chime';
+}
 
 export function downsampleTo16kHz(
   input: Float32Array,
@@ -166,11 +195,53 @@ export class VoiceAudioEngine {
   private currentBoost = 3.0;
   private nextPlayTime = 0;
   private keepAliveAudio: HTMLAudioElement | null = null;
+  private backgroundStandby = false;
+  private idleSuspendTimer: number | null = null;
   private activePlaybackEl: HTMLAudioElement | null = null;
   private activeBufferSource: AudioBufferSourceNode | null = null;
   private progressTimer: number | null = null;
 
+  private cancelIdleSuspend(): void {
+    if (this.idleSuspendTimer !== null) {
+      window.clearTimeout(this.idleSuspendTimer);
+      this.idleSuspendTimer = null;
+    }
+  }
+
+  public scheduleIdleSuspend(delayMs = 12000): void {
+    this.cancelIdleSuspend();
+    if (this.backgroundStandby || this.activeBufferSource || this.activePlaybackEl) {
+      return;
+    }
+    this.idleSuspendTimer = window.setTimeout(() => {
+      this.idleSuspendTimer = null;
+      if (
+        !this.backgroundStandby &&
+        !this.activeBufferSource &&
+        !this.activePlaybackEl &&
+        this.ctx &&
+        this.ctx.state === 'running'
+      ) {
+        void this.ctx.suspend();
+      }
+    }, delayMs);
+  }
+
+  public suspendIfIdle(): void {
+    this.cancelIdleSuspend();
+    if (
+      !this.backgroundStandby &&
+      !this.activeBufferSource &&
+      !this.activePlaybackEl &&
+      this.ctx &&
+      this.ctx.state === 'running'
+    ) {
+      void this.ctx.suspend();
+    }
+  }
+
   public async unlockContext(): Promise<AudioContext> {
+    this.cancelIdleSuspend();
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
@@ -226,35 +297,99 @@ export class VoiceAudioEngine {
     }
   }
 
-  public async playRingBell(): Promise<void> {
+  public isReady(): boolean {
+    return Boolean(this.ctx && this.ctx.state === 'running');
+  }
+
+  public async playRingBell(toneId: RingToneId = 'chime'): Promise<boolean> {
     try {
       const ctx = await this.unlockContext();
+      if (ctx.state !== 'running') {
+        throw new Error('AudioContext suspended');
+      }
       const base = ctx.currentTime;
-      const notes = [
-        { freq: 880, offset: 0, dur: 0.14 },
-        { freq: 1174.66, offset: 0.14, dur: 0.18 },
-        { freq: 880, offset: 0.38, dur: 0.14 },
-        { freq: 1174.66, offset: 0.52, dur: 0.24 },
-      ];
+      const toneNotes: Record<
+        RingToneId,
+        Array<{ freq: number; offset: number; dur: number; type?: OscillatorType; vol?: number }>
+      > = {
+        chime: [
+          { freq: 659.25, offset: 0, dur: 0.22, type: 'sine', vol: 0.22 },
+          { freq: 880, offset: 0.14, dur: 0.34, type: 'sine', vol: 0.24 },
+        ],
+        ripple: [
+          { freq: 523.25, offset: 0, dur: 0.14, type: 'sine', vol: 0.18 },
+          { freq: 659.25, offset: 0.09, dur: 0.16, type: 'sine', vol: 0.2 },
+          { freq: 783.99, offset: 0.18, dur: 0.18, type: 'sine', vol: 0.2 },
+          { freq: 1046.5, offset: 0.27, dur: 0.28, type: 'sine', vol: 0.22 },
+        ],
+        breeze: [
+          { freq: 587.33, offset: 0, dur: 0.32, type: 'triangle', vol: 0.14 },
+          { freq: 739.99, offset: 0.07, dur: 0.32, type: 'sine', vol: 0.16 },
+          { freq: 880, offset: 0.14, dur: 0.38, type: 'sine', vol: 0.18 },
+        ],
+        pulse: [
+          { freq: 784, offset: 0, dur: 0.13, type: 'sine', vol: 0.2 },
+          { freq: 784, offset: 0.2, dur: 0.18, type: 'sine', vol: 0.22 },
+        ],
+        spark: [
+          { freq: 1174.66, offset: 0, dur: 0.12, type: 'sine', vol: 0.16 },
+          { freq: 1567.98, offset: 0.1, dur: 0.24, type: 'sine', vol: 0.18 },
+        ],
+        trill: [
+          { freq: 783.99, offset: 0, dur: 0.16, type: 'triangle', vol: 0.18 },
+          { freq: 659.25, offset: 0.16, dur: 0.26, type: 'triangle', vol: 0.2 },
+          { freq: 783.99, offset: 0.44, dur: 0.16, type: 'triangle', vol: 0.18 },
+          { freq: 659.25, offset: 0.6, dur: 0.28, type: 'triangle', vol: 0.2 },
+        ],
+      };
+
+      const notes = toneNotes[normalizeRingToneId(toneId)];
       for (const n of notes) {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = 'sine';
+        osc.type = n.type || 'sine';
         osc.frequency.setValueAtTime(n.freq, base + n.offset);
-        gain.gain.setValueAtTime(0.32, base + n.offset);
+        gain.gain.setValueAtTime(0.001, base + n.offset);
+        gain.gain.linearRampToValueAtTime(n.vol ?? 0.2, base + n.offset + 0.015);
         gain.gain.exponentialRampToValueAtTime(0.001, base + n.offset + n.dur);
         osc.connect(gain);
         gain.connect(this.outputBoostNode || ctx.destination);
         osc.start(base + n.offset);
-        osc.stop(base + n.offset + n.dur + 0.02);
+        osc.stop(base + n.offset + n.dur + 0.03);
       }
+      this.scheduleIdleSuspend();
+      return true;
     } catch {
-      // ignore ring bell errors
+      try {
+        const chime = new Audio('/chime.wav');
+        chime.volume = 0.85;
+        chime.setAttribute('playsinline', 'true');
+        await chime.play();
+        return true;
+      } catch {
+        return false;
+      }
     }
   }
 
-  public async enableBackgroundSession(label: string): Promise<boolean> {
-    await this.unlockContext();
+  public async enableBackgroundSession(label: string, keepLoop = false): Promise<boolean> {
+    this.backgroundStandby = keepLoop;
+    try {
+      const ctx = await this.unlockContext();
+      if (ctx.state !== 'running') {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+
+    if (!keepLoop) {
+      if (this.keepAliveAudio) {
+        this.keepAliveAudio.pause();
+      }
+      this.scheduleIdleSuspend();
+      return true;
+    }
 
     if (!this.keepAliveAudio) {
       const el = new Audio(createSilentLoopWavDataUri());
@@ -267,6 +402,7 @@ export class VoiceAudioEngine {
     try {
       await this.keepAliveAudio.play();
     } catch {
+      this.backgroundStandby = false;
       return false;
     }
 
@@ -291,6 +427,7 @@ export class VoiceAudioEngine {
   }
 
   public disableBackgroundSession(): void {
+    this.backgroundStandby = false;
     if (this.keepAliveAudio) {
       this.keepAliveAudio.pause();
     }
@@ -301,16 +438,19 @@ export class VoiceAudioEngine {
         // ignore
       }
     }
+    this.scheduleIdleSuspend(1500);
   }
 
-  public async playCue(kind: 'tx-start' | 'tx-end' | 'rx-start' | 'rx-end'): Promise<void> {
+  public async playCue(
+    kind: 'tx-start' | 'tx-end' | 'rx-start' | 'rx-end' | 'alert' | 'ring-out'
+  ): Promise<void> {
     try {
       const ctx = await this.unlockContext();
       const now = ctx.currentTime;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(kind === 'alert' ? this.outputBoostNode || ctx.destination : ctx.destination);
 
       if (kind === 'tx-start') {
         osc.frequency.setValueAtTime(660, now);
@@ -333,6 +473,23 @@ export class VoiceAudioEngine {
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
         osc.start(now);
         osc.stop(now + 0.19);
+      } else if (kind === 'alert') {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(784, now);
+        osc.frequency.setValueAtTime(1046.5, now + 0.09);
+        osc.frequency.setValueAtTime(1318.5, now + 0.18);
+        gain.gain.setValueAtTime(0.24, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+        osc.start(now);
+        osc.stop(now + 0.32);
+      } else if (kind === 'ring-out') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(987.77, now);
+        osc.frequency.setValueAtTime(1318.51, now + 0.1);
+        gain.gain.setValueAtTime(0.14, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+        osc.start(now);
+        osc.stop(now + 0.26);
       } else {
         osc.frequency.setValueAtTime(520, now);
         gain.gain.setValueAtTime(0.08, now);
@@ -370,18 +527,23 @@ export class VoiceAudioEngine {
 
   public resetLiveBuffer(): void {
     this.nextPlayTime = 0;
+    this.scheduleIdleSuspend();
   }
 
   public async playAudioUrl(
     url: string,
     onProgress?: (progress: number) => void,
-    onEnded?: () => void
-  ): Promise<void> {
+    onEnded?: () => void,
+    onBlocked?: () => void
+  ): Promise<boolean> {
     this.stopAudioPlayback();
 
     // Try Web Audio decoded loud-boost playback first for maximum speaker volume
     try {
       const ctx = await this.unlockContext();
+      if (ctx.state !== 'running') {
+        throw new Error('AudioContext suspended');
+      }
       const res = await fetch(url, { credentials: 'same-origin' });
       if (res.ok) {
         const arrayBuf = await res.arrayBuffer();
@@ -407,11 +569,12 @@ export class VoiceAudioEngine {
           if (this.activeBufferSource === src) {
             this.activeBufferSource = null;
           }
+          this.scheduleIdleSuspend();
           onEnded?.();
         };
 
         src.start();
-        return;
+        return true;
       }
     } catch {
       // Fallback to HTML5 Audio element
@@ -432,13 +595,20 @@ export class VoiceAudioEngine {
       if (this.activePlaybackEl === audio) {
         this.activePlaybackEl = null;
       }
+      this.scheduleIdleSuspend();
       onEnded?.();
     });
 
     try {
       await audio.play();
+      return true;
     } catch {
-      onEnded?.();
+      if (this.activePlaybackEl === audio) {
+        this.activePlaybackEl = null;
+      }
+      this.scheduleIdleSuspend();
+      onBlocked?.();
+      return false;
     }
   }
 
@@ -460,6 +630,7 @@ export class VoiceAudioEngine {
       this.activePlaybackEl.currentTime = 0;
       this.activePlaybackEl = null;
     }
+    this.scheduleIdleSuspend();
   }
 }
 
