@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ThemeMode } from '../hooks/useTheme';
+import { PermissionsHubSection } from './PermissionsHubSection';
 
 interface SettingsModalProps {
   open: boolean;
@@ -40,6 +41,8 @@ interface SettingsModalProps {
   onToggleWakeLock: () => void;
   onSaveProfile: (displayName: string) => void;
   onLogout: () => void;
+  onSubscribeWebPush?: () => Promise<boolean>;
+  onOpenPermissionWizard?: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -67,6 +70,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleWakeLock,
   onSaveProfile,
   onLogout,
+  onSubscribeWebPush,
+  onOpenPermissionWizard,
 }) => {
   const [nameInput, setNameInput] = useState(displayName);
   const [copiedIdLink, setCopiedIdLink] = useState(false);
@@ -445,6 +450,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
           </section>
+
+          {/* Section 4: Permissions Hub */}
+          <PermissionsHubSection
+            onSubscribeWebPush={onSubscribeWebPush}
+            onOpenWizard={onOpenPermissionWizard}
+          />
 
           <button
             type="button"

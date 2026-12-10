@@ -1,0 +1,18 @@
+<!-- Merge these entries into ios/App/App/Info.plist -->
+<key>NSMicrophoneUsageDescription</key>
+<string>VoiceBeam needs microphone access so you can speak live and send instant voice clips.</string>
+
+<key>UIBackgroundModes</key>
+<array>
+  <string>audio</string>
+  <string>voip</string>
+  <string>remote-notification</string>
+  <string>fetch</string>
+</array>
+
+<!--
+  APNs Payload Reminder:
+  Always include `"aps": { "sound": "default" }` (or `"chime.caf"`) for audible wake alerts.
+  To bypass iOS Silent/Focus/DND with Critical Alerts, apply for Apple's Critical Alerts
+  entitlement (`com.apple.developer.usernotifications.critical-alerts`) in Apple Developer Portal.
+-->

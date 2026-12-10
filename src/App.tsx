@@ -25,11 +25,14 @@ import { AuthScreen } from './components/AuthScreen';
 import { ContactInboxPanel } from './components/ContactInboxPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { PermissionWizard } from './components/PermissionWizard';
 import { SettingsModal } from './components/SettingsModal';
 import { VoiceMessageRow } from './components/VoiceMessageRow';
 import { useTheme } from './hooks/useTheme';
 import { useWebPush } from './hooks/useWebPush';
 import { apiFetch } from './lib/api';
+import { initNativeBridge } from './lib/nativeBridge';
+import { hasCompletedInitialPermissions } from './lib/permissions';
 import {
   RING_TONES,
   computeWaveformBars,
@@ -147,6 +150,8 @@ export default function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [forceWizardOpen, setForceWizardOpen] = useState(false);
+  const [wizardDoneForUser, setWizardDoneForUser] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -522,6 +527,84 @@ export default function App() {
     return () => {
       navigator.serviceWorker.removeEventListener('message', onSwMessage);
     };
+  }, [authUser, markClipCleared]);
+
+  // Native Capacitor bridge (FCM / CallStyle / iOS CallKit actions)
+  useEffect(() => {
+    if (!authUser) {
+      setWizardDoneForUser(false);
+      return;
+    }
+    setWizardDoneForUser(hasCompletedInitialPermissions(authUser.userId));
+
+    return initNativeBridge({
+      onIncomingAction: (payload) => {
+        if (payload.action === 'dismiss') {
+          setIncomingRing(null);
+          voiceEngine.stopAudioPlayback();
+          return;
+        }
+
+        if (payload.targetType === 'channel' && payload.channelCode) {
+          setChannelCode(payload.channelCode);
+          setTargetType('channel');
+          setTargetUserId('');
+        } else if (payload.senderId) {
+          setTargetType('direct');
+          setTargetUserId(payload.senderId);
+        }
+        setMobilePane('thread');
+
+        if (payload.action === 'reply_live') {
+          setTxMode('live');
+          setIncomingRing(null);
+          if (!audioArmedRef.current) {
+            void voiceEngine
+              .enableBackgroundSession(`@${authUser.userId}`, lockStandbyRef.current)
+              .then((ok) => {
+                if (ok) setAudioArmed(true);
+              });
+          }
+          return;
+        }
+
+        if (payload.action === 'incoming_ring') {
+          const toneId = normalizeRingToneId(payload.toneId);
+          setIncomingRing({
+            senderId: payload.senderId || '',
+            senderName: payload.senderName || 'Friend',
+            targetType: payload.targetType === 'channel' ? 'channel' : 'direct',
+            channelCode: payload.channelCode,
+            toneId,
+          });
+          void voiceEngine.playRingBell(toneId);
+          return;
+        }
+
+        if (payload.action === 'play_clip' && payload.audioUrl) {
+          const clipId = payload.msgId || `native-${Date.now()}`;
+          setPlayingId(clipId);
+          setPlayProgress(0);
+          void voiceEngine.unlockContext().then(() => {
+            void voiceEngine.playAudioUrl(
+              payload.audioUrl!,
+              (p) => setPlayProgress(p),
+              () => {
+                setPlayingId((curr) => (curr === clipId ? null : curr));
+                setPlayProgress(0);
+                if (autoClearRef.current && payload.msgId) {
+                  markClipCleared(payload.msgId);
+                }
+              },
+              () => {
+                setPlayingId((curr) => (curr === clipId ? null : curr));
+                setPlayProgress(0);
+              }
+            );
+          });
+        }
+      },
+    });
   }, [authUser, markClipCleared]);
 
   // Authenticated WebSocket connection
@@ -1843,6 +1926,19 @@ export default function App() {
     );
   }
 
+  if (forceWizardOpen || !wizardDoneForUser) {
+    return (
+      <PermissionWizard
+        userId={authUser.userId}
+        onSubscribeWebPush={subscribePush}
+        onComplete={() => {
+          setWizardDoneForUser(true);
+          setForceWizardOpen(false);
+        }}
+      />
+    );
+  }
+
   const activeFriends = friends.filter((u) => u.userId !== currentUserId);
   const selectedFriend = activeFriends.find((u) => u.userId === targetUserId);
   const selectedChannel = channels.find((c) => c.code === channelCode);
@@ -2741,6 +2837,11 @@ export default function App() {
           void handleUpdateProfile(nextName);
         }}
         onLogout={() => void handleLogout()}
+        onSubscribeWebPush={subscribePush}
+        onOpenPermissionWizard={() => {
+          setSettingsOpen(false);
+          setForceWizardOpen(true);
+        }}
       />
     </div>
   );

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>aps-environment</key>
+  <string>development</string>
+  <!--
+    CRITICAL ALERTS ENTITLEMENT (REQUIRES EXPLICIT APPLE APPROVAL):
+    Request this capability via https://developer.apple.com/contact/request/notifications-critical-alerts-entitlement/
+    Once approved by Apple and added to your provisioning profile, uncomment below:
+    <key>com.apple.developer.usernotifications.critical-alerts</key>
+    <true/>
+  -->
+</dict>
+</plist>
