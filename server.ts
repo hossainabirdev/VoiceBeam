@@ -779,6 +779,92 @@ async function startServer() {
     res.json({ ok: true, message: record, pushSent });
   });
 
+  app.post('/api/voice/ping', requireAuth, async (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const { channelCode, targetType, targetUserId } = req.body || {};
+
+    const cleanChannel = normalizeChannelCode(
+      String(channelCode || account.channelCode || 'LOBBY-1')
+    );
+    const cleanTargetType: VoiceTargetType =
+      targetType === 'direct' || targetType === 'all' ? targetType : 'channel';
+    const cleanTargetUserId =
+      cleanTargetType === 'direct' && targetUserId
+        ? normalizeUserId(String(targetUserId)) || undefined
+        : undefined;
+
+    if (cleanTargetType === 'direct' && !cleanTargetUserId) {
+      res.status(400).json({ error: 'Select a valid target User ID.' });
+      return;
+    }
+
+    const now = Date.now();
+    broadcastTargeted(
+      cleanTargetType,
+      cleanChannel,
+      {
+        type: 'ring:alert',
+        senderId: account.userId,
+        senderName: account.displayName,
+        targetType: cleanTargetType,
+        targetUserId: cleanTargetUserId,
+        channelCode: cleanChannel,
+        createdAt: now,
+      },
+      { targetUserId: cleanTargetUserId, senderId: account.userId }
+    );
+
+    const targets = Object.entries(store.subscriptions).filter(([, sub]) => {
+      if (sub.userId === account.userId) return false;
+      if (cleanTargetType === 'all') return true;
+      if (cleanTargetType === 'direct') return sub.userId === cleanTargetUserId;
+      return sub.channelCode === cleanChannel;
+    });
+
+    let pushSent = 0;
+    if (targets.length > 0) {
+      const scopeLabel =
+        cleanTargetType === 'direct'
+          ? 'Direct Ring'
+          : cleanTargetType === 'all'
+            ? 'Broadcast Ring'
+            : cleanChannel;
+      const payload = JSON.stringify({
+        type: 'ring:push',
+        msgId: `ring-${now}`,
+        channelCode: cleanChannel,
+        targetType: cleanTargetType,
+        targetUserId: cleanTargetUserId,
+        senderId: account.userId,
+        senderName: `${account.displayName} (@${account.userId})`,
+        scopeLabel,
+        createdAt: now,
+      });
+
+      await Promise.all(
+        targets.map(async ([key, subRecord]) => {
+          try {
+            await webPush.sendNotification(subRecord.subscription, payload, {
+              urgency: 'high',
+              TTL: 60,
+            });
+            pushSent += 1;
+          } catch (err: unknown) {
+            const statusCode =
+              typeof err === 'object' && err !== null && 'statusCode' in err
+                ? (err as { statusCode?: number }).statusCode
+                : undefined;
+            if (statusCode === 404 || statusCode === 410) {
+              delete store.subscriptions[key];
+            }
+          }
+        })
+      );
+    }
+
+    res.json({ ok: true, pushSent });
+  });
+
   app.get('/api/audio/:filename', requireAuth, (req: AuthedRequest, res) => {
     const account = req.authUser!;
     const safeName = path.basename(req.params.filename);

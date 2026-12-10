@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, Lock, Radio, User } from 'lucide-react';
+import { Eye, EyeOff, Lock, User } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AuthUser } from '../types';
+import { VoiceBeamMark } from './AcousticVisuals';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthScreenProps {
@@ -77,23 +78,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   return (
-    <div className="min-h-dvh w-full flex flex-col bg-zinc-950 text-zinc-100">
-      <header className="h-14 border-b border-zinc-800/80 px-4 sm:px-6 flex items-center justify-between max-w-5xl w-full mx-auto">
-        <div className="font-display text-lg font-extrabold tracking-tight text-zinc-100 flex items-center gap-2">
-          <Radio className="w-5 h-5 text-orange-500" />
+    <div className="min-h-dvh w-full flex flex-col bg-zinc-950 acoustic-grill text-zinc-100">
+      <header className="h-14 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between max-w-5xl w-full mx-auto">
+        <div className="font-display text-lg font-extrabold tracking-tight text-zinc-100 flex items-center gap-2.5 whitespace-nowrap shrink-0">
+          <VoiceBeamMark className="w-7 h-7 shrink-0" />
           <span>VoiceBeam</span>
         </div>
         <PWAInstallButton />
       </header>
 
-      <main className="flex-1 flex items-center justify-center px-4 py-8">
-        <div className="w-full max-w-md rounded-3xl border border-zinc-800 bg-zinc-900/80 p-6 sm:p-8 shadow-2xl">
+      <main className="flex-1 flex flex-col items-center justify-center px-4 py-8">
+        <div className="w-full max-w-md rounded-3xl border border-zinc-800 bg-zinc-900/95 p-6 sm:p-8 shadow-2xl shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
           <div className="mb-6">
             <h1 className="font-display text-2xl font-bold text-zinc-100 text-balance">
               {mode === 'register' ? 'Claim your VoiceBeam ID' : 'Sign in to VoiceBeam'}
             </h1>
-            <p className="mt-1.5 text-sm text-zinc-400">
-              Your User ID identifies your device so anyone can reach your speaker directly.
+            <p className="mt-1.5 text-sm text-zinc-400 leading-relaxed">
+              Your User ID identifies your device so anyone can speak directly out of your phone speaker.
             </p>
           </div>
 
@@ -214,6 +215,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </button>
           </form>
         </div>
+
+        <p className="mt-5 text-xs text-zinc-500 text-center max-w-md">
+          Direct @ID routing · Max speaker boost · Offline push wake-up
+        </p>
       </main>
     </div>
   );

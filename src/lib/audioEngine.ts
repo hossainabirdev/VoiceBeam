@@ -163,6 +163,7 @@ export function createSilentLoopWavDataUri(): string {
 export class VoiceAudioEngine {
   private ctx: AudioContext | null = null;
   private outputBoostNode: GainNode | null = null;
+  private currentBoost = 3.0;
   private nextPlayTime = 0;
   private keepAliveAudio: HTMLAudioElement | null = null;
   private activePlaybackEl: HTMLAudioElement | null = null;
@@ -176,16 +177,16 @@ export class VoiceAudioEngine {
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx();
 
-      // Loud speaker boost chain: Gain (2.5x) -> DynamicsCompressor limiter -> destination
+      // Loud speaker boost chain: Gain (configurable up to 3.5x) -> DynamicsCompressor limiter -> destination
       const gain = this.ctx.createGain();
-      gain.gain.value = 2.5;
+      gain.gain.value = this.currentBoost;
 
       const compressor = this.ctx.createDynamicsCompressor();
-      compressor.threshold.value = -14;
-      compressor.knee.value = 18;
-      compressor.ratio.value = 8;
-      compressor.attack.value = 0.003;
-      compressor.release.value = 0.12;
+      compressor.threshold.value = -12;
+      compressor.knee.value = 16;
+      compressor.ratio.value = 10;
+      compressor.attack.value = 0.002;
+      compressor.release.value = 0.1;
 
       gain.connect(compressor);
       compressor.connect(this.ctx.destination);
@@ -198,11 +199,57 @@ export class VoiceAudioEngine {
   }
 
   public setLoudnessBoost(boostFactor: number): void {
+    const clamped = Math.max(1, Math.min(3.5, boostFactor));
+    this.currentBoost = clamped;
     if (this.outputBoostNode && this.ctx) {
-      this.outputBoostNode.gain.setValueAtTime(
-        Math.max(1, Math.min(4, boostFactor)),
-        this.ctx.currentTime
-      );
+      this.outputBoostNode.gain.setValueAtTime(clamped, this.ctx.currentTime);
+    }
+  }
+
+  public async playLoudTestTone(): Promise<void> {
+    try {
+      const ctx = await this.unlockContext();
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.connect(gain);
+      gain.connect(this.outputBoostNode || ctx.destination);
+      osc.frequency.setValueAtTime(587.33, now);
+      osc.frequency.setValueAtTime(880, now + 0.12);
+      gain.gain.setValueAtTime(0.28, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+      osc.start(now);
+      osc.stop(now + 0.34);
+    } catch {
+      // ignore test tone errors
+    }
+  }
+
+  public async playRingBell(): Promise<void> {
+    try {
+      const ctx = await this.unlockContext();
+      const base = ctx.currentTime;
+      const notes = [
+        { freq: 880, offset: 0, dur: 0.14 },
+        { freq: 1174.66, offset: 0.14, dur: 0.18 },
+        { freq: 880, offset: 0.38, dur: 0.14 },
+        { freq: 1174.66, offset: 0.52, dur: 0.24 },
+      ];
+      for (const n of notes) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(n.freq, base + n.offset);
+        gain.gain.setValueAtTime(0.32, base + n.offset);
+        gain.gain.exponentialRampToValueAtTime(0.001, base + n.offset + n.dur);
+        osc.connect(gain);
+        gain.connect(this.outputBoostNode || ctx.destination);
+        osc.start(base + n.offset);
+        osc.stop(base + n.offset + n.dur + 0.02);
+      }
+    } catch {
+      // ignore ring bell errors
     }
   }
 
@@ -335,7 +382,7 @@ export class VoiceAudioEngine {
     // Try Web Audio decoded loud-boost playback first for maximum speaker volume
     try {
       const ctx = await this.unlockContext();
-      const res = await fetch(url);
+      const res = await fetch(url, { credentials: 'same-origin' });
       if (res.ok) {
         const arrayBuf = await res.arrayBuffer();
         const decoded = await ctx.decodeAudioData(arrayBuf);

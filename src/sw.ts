@@ -181,6 +181,7 @@ sw.addEventListener('push', (event: SWPushEvent) => {
   event.waitUntil(
     (async () => {
       let data: {
+        type?: string;
         msgId?: string;
         channelCode?: string;
         scopeLabel?: string;
@@ -197,6 +198,7 @@ sw.addEventListener('push', (event: SWPushEvent) => {
         // fallback defaults
       }
 
+      const isRing = data.type === 'ring:push';
       const channelCode = data.channelCode || 'LOBBY-1';
       const scopeLabel = data.scopeLabel || channelCode;
       const senderName = data.senderName || 'Remote Device';
@@ -226,20 +228,22 @@ sw.addEventListener('push', (event: SWPushEvent) => {
       // Notify backgrounded or closed clients
       if (!hasVisibleClient) {
         await sw.registration.showNotification(`${senderName} · ${scopeLabel}`, {
-          body: `Voice message (${durationSec}s) — Tap to hear now`,
+          body: isRing
+            ? 'Ringing your VoiceBeam speaker — Tap to respond live'
+            : `Voice message (${durationSec}s) — Tap to hear now`,
           icon: '/pwa-192x192.png',
           badge: '/pwa-192x192.png',
           tag: `voxbeam-${channelCode}-${msgId}`,
           renotify: true,
           requireInteraction: true,
-          vibrate: [220, 80, 220, 80, 320],
+          vibrate: isRing ? [300, 100, 300, 100, 420] : [220, 80, 220, 80, 320],
           data: {
             msgId,
             channelCode,
             audioUrl,
           },
           actions: [
-            { action: 'play', title: 'Play Voice' },
+            { action: 'play', title: isRing ? 'Open VoiceBeam' : 'Play Voice' },
           ],
         });
       }
@@ -247,10 +251,11 @@ sw.addEventListener('push', (event: SWPushEvent) => {
       // Also notify any open background tabs so they can auto-play if audio session is active
       for (const client of windowClients) {
         client.postMessage({
-          type: 'sw:incoming-push',
+          type: isRing ? 'sw:incoming-ring' : 'sw:incoming-push',
           msgId,
           channelCode,
           audioUrl,
+          senderName,
         });
       }
     })()

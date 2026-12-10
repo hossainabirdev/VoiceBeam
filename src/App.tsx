@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   BellOff,
+  BellRing,
   Check,
   ChevronDown,
   Copy,
@@ -19,6 +20,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { AcousticMeter, VoiceBeamMark } from './components/AcousticVisuals';
 import { AuthScreen } from './components/AuthScreen';
 import { BackgroundGuideModal } from './components/BackgroundGuideModal';
 import { ChannelSheet } from './components/ChannelSheet';
@@ -85,15 +87,29 @@ export default function App() {
   const [directoryUsers, setDirectoryUsers] = useState<UserDirectoryEntry[]>([]);
   const [messages, setMessages] = useState<VoiceMessage[]>([]);
   const [liveSpeaker, setLiveSpeaker] = useState<LiveSpeaker | null>(null);
+  const [incomingRing, setIncomingRing] = useState<{
+    senderId: string;
+    senderName: string;
+    targetType: VoiceTargetType;
+  } | null>(null);
 
-  const [txMode, setTxMode] = useState<'live' | 'ptt' | 'note'>('live');
+  const [txMode, setTxMode] = useState<'live' | 'ptt' | 'note' | 'ring'>('live');
   const [isRecording, setIsRecording] = useState(false);
   const [recordingMs, setRecordingMs] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
   const [micError, setMicError] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [ringSentNotice, setRingSentNotice] = useState<string | null>(null);
 
   const [audioArmed, setAudioArmed] = useState(false);
+  const [boostLevel, setBoostLevel] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('voicebeam_boost'));
+      return saved === 1.5 || saved === 2.5 || saved === 3.5 ? saved : 3.5;
+    } catch {
+      return 3.5;
+    }
+  });
   const [autoClearPlayed, setAutoClearPlayed] = useState(true);
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const [playingId, setPlayingId] = useState<string | null>(null);
@@ -146,6 +162,15 @@ export default function App() {
   useEffect(() => {
     audioArmedRef.current = audioArmed;
   }, [audioArmed]);
+
+  useEffect(() => {
+    voiceEngine.setLoudnessBoost(boostLevel);
+    try {
+      localStorage.setItem('voicebeam_boost', String(boostLevel));
+    } catch {
+      // ignore storage quota
+    }
+  }, [boostLevel]);
 
   useEffect(() => {
     autoClearRef.current = autoClearPlayed;
@@ -264,8 +289,22 @@ export default function App() {
         msgId?: string;
         channelCode?: string;
         audioUrl?: string;
+        senderName?: string;
       };
       if (!payload || !payload.type) return;
+
+      if (payload.type === 'sw:incoming-ring') {
+        navigator.vibrate?.([260, 80, 260]);
+        if (audioArmedRef.current) {
+          void voiceEngine.playRingBell();
+        }
+        setIncomingRing({
+          senderId: '',
+          senderName: payload.senderName || 'Remote User',
+          targetType: 'direct',
+        });
+        return;
+      }
 
       if (payload.type === 'sw:play-voice' && payload.audioUrl) {
         if (payload.msgId) playedPushIdsRef.current.add(payload.msgId);
@@ -378,8 +417,11 @@ export default function App() {
               startedAt: data.startedAt || Date.now(),
             });
             voiceEngine.resetLiveBuffer();
-            if (audioArmedRef.current && data.senderId !== authUser.userId) {
-              void voiceEngine.playCue('rx-start');
+            if (data.senderId !== authUser.userId) {
+              navigator.vibrate?.([140, 60, 140]);
+              if (audioArmedRef.current) {
+                void voiceEngine.playCue('rx-start');
+              }
             }
             return;
           }
@@ -403,12 +445,31 @@ export default function App() {
             return;
           }
 
+          if (data.type === 'ring:alert') {
+            if (data.senderId && data.senderId !== authUser.userId) {
+              navigator.vibrate?.([260, 80, 260, 80, 320]);
+              setIncomingRing({
+                senderId: data.senderId,
+                senderName: data.senderName || data.senderId,
+                targetType: data.targetType || 'channel',
+              });
+              if (audioArmedRef.current) {
+                void voiceEngine.playRingBell();
+              }
+            }
+            return;
+          }
+
           if (data.type === 'voice:message' && data.message) {
             const incoming = data.message as VoiceMessage;
             setMessages((prev) => {
               if (prev.some((m) => m.id === incoming.id)) return prev;
               return [...prev, incoming].slice(-50);
             });
+
+            if (incoming.senderId !== authUser.userId) {
+              navigator.vibrate?.([180, 60, 180]);
+            }
 
             if (
               incoming.senderId !== authUser.userId &&
@@ -614,8 +675,10 @@ export default function App() {
 
         const downsampled = downsampleTo16kHz(input, ctx.sampleRate);
 
-        if (txModeRef.current !== 'live') {
-          pcmChunksRef.current.push(downsampled);
+        pcmChunksRef.current.push(downsampled);
+        // Keep bounded (~25s rolling buffer) in Direct Mic mode so offline targets still get push wake-up
+        if (txModeRef.current === 'live' && pcmChunksRef.current.length > 320) {
+          pcmChunksRef.current.shift();
         }
 
         if (txModeRef.current === 'ptt' || txModeRef.current === 'live') {
@@ -715,10 +778,6 @@ export default function App() {
     setMicLevel(0);
     setRecordingMs(0);
 
-    if (modeAtStop === 'live') {
-      return;
-    }
-
     if (cancel || elapsedMs < 350 || capturedChunks.length === 0) {
       return;
     }
@@ -741,7 +800,7 @@ export default function App() {
           targetUserId: routeTargetId,
           durationMs: elapsedMs,
           audioBase64,
-          kind: modeAtStop === 'ptt' ? 'live-archive' : 'voice',
+          kind: modeAtStop === 'note' ? 'voice' : 'live-archive',
           waveform,
         }),
       });
@@ -854,10 +913,64 @@ export default function App() {
     }
   };
 
+  const handleSendRing = async () => {
+    if (!authUser || isUploading) return;
+    setMicError(null);
+    setRingSentNotice(null);
+
+    if (targetType === 'direct' && !targetUserId) {
+      setDirectoryOpen(true);
+      return;
+    }
+
+    if (!audioArmedRef.current) {
+      const armed = await voiceEngine.enableBackgroundSession(`@${authUser.userId}`);
+      if (armed) setAudioArmed(true);
+    }
+
+    setIsUploading(true);
+    try {
+      void voiceEngine.playCue('tx-start');
+      const res = await apiFetch('/api/voice/ping', {
+        method: 'POST',
+        body: JSON.stringify({
+          channelCode,
+          targetType,
+          targetUserId: targetType === 'direct' ? targetUserId : undefined,
+        }),
+      });
+      if (res.status === 401) {
+        setAuthUser(null);
+        return;
+      }
+      if (res.ok) {
+        setRingSentNotice(
+          targetType === 'direct'
+            ? `Rang @${targetUserId}`
+            : targetType === 'all'
+              ? 'Rang everyone'
+              : `Rang ${channelCode}`
+        );
+        window.setTimeout(() => setRingSentNotice(null), 2400);
+      }
+    } catch {
+      setMicError('Could not send ring alert. Check your internet connection.');
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const cycleBoostLevel = () => {
+    const next = boostLevel <= 1.6 ? 2.5 : boostLevel <= 2.6 ? 3.5 : 1.5;
+    setBoostLevel(next);
+    voiceEngine.setLoudnessBoost(next);
+    void voiceEngine.playLoudTestTone();
+  };
+
   if (authChecking) {
     return (
-      <div className="min-h-dvh w-full flex flex-col items-center justify-center bg-zinc-950 text-zinc-100 gap-3">
-        <Radio className="w-8 h-8 text-orange-500 animate-pulse" />
+      <div className="min-h-dvh w-full flex flex-col items-center justify-center bg-zinc-950 acoustic-grill text-zinc-100 gap-3">
+        <VoiceBeamMark className="w-9 h-9" />
         <p className="text-xs font-medium text-zinc-400">Checking account session...</p>
       </div>
     );
@@ -902,9 +1015,9 @@ export default function App() {
         <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-3">
           <a
             href={`/?channel=${encodeURIComponent(channelCode)}`}
-            className="font-display text-lg font-extrabold tracking-tight text-zinc-100 whitespace-nowrap shrink-0 flex items-center gap-2"
+            className="font-display text-lg font-extrabold tracking-tight text-zinc-100 whitespace-nowrap shrink-0 flex items-center gap-2.5"
           >
-            <Radio className="w-5 h-5 text-orange-500 shrink-0" />
+            <VoiceBeamMark className="w-6 h-6 shrink-0" />
             <span>VoiceBeam</span>
           </a>
 
@@ -981,13 +1094,17 @@ export default function App() {
           {liveSpeaker && liveSpeaker.senderId !== currentUserId && (
             <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-orange-500/50 bg-orange-500/15 px-4 py-3 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <span className="relative flex h-3 w-3 shrink-0">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-75" />
-                  <span className="relative inline-flex rounded-full h-3 w-3 bg-orange-500" />
-                </span>
+                <div className="w-8 h-8 rounded-xl bg-orange-500/20 border border-orange-500/40 flex items-center justify-center shrink-0">
+                  <Radio className="w-4 h-4 text-orange-400" />
+                </div>
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-orange-100 truncate">
-                    {liveSpeaker.senderName} (@{liveSpeaker.senderId}) is speaking live
+                    {liveSpeaker.senderName} (@{liveSpeaker.senderId}) ·{' '}
+                    {liveSpeaker.targetType === 'direct'
+                      ? 'Direct to you'
+                      : liveSpeaker.targetType === 'all'
+                        ? 'To Everyone'
+                        : 'Channel'}
                   </p>
                   <p className="text-xs text-orange-300/90">
                     {audioArmed
@@ -1005,6 +1122,49 @@ export default function App() {
                   Unmute
                 </button>
               )}
+            </div>
+          )}
+
+          {incomingRing && (
+            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-amber-500/50 bg-amber-500/15 px-4 py-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center shrink-0">
+                  <BellRing className="w-4 h-4 text-amber-400" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-amber-100 truncate">
+                    {incomingRing.senderName}
+                    {incomingRing.senderId ? ` (@${incomingRing.senderId})` : ''} rang your speaker
+                  </p>
+                  <p className="text-xs text-amber-300/90">
+                    Tap Reply Live to talk back right away
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {incomingRing.senderId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTargetType('direct');
+                      setTargetUserId(incomingRing.senderId);
+                      setTxMode('live');
+                      setIncomingRing(null);
+                    }}
+                    className="min-h-[38px] rounded-xl bg-amber-500 px-3 text-xs font-semibold text-zinc-950 whitespace-nowrap cursor-pointer"
+                  >
+                    Reply Live
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIncomingRing(null)}
+                  aria-label="Dismiss ring alert"
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-amber-200 hover:bg-amber-500/20 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -1069,7 +1229,7 @@ export default function App() {
         </section>
 
         {/* Left on Desktop / Bottom Thumb-Zone Transceiver Deck on Mobile */}
-        <section className="shrink-0 lg:col-span-5 lg:order-1 flex flex-col justify-between border-t border-zinc-800/90 lg:border lg:rounded-3xl bg-zinc-900/75 lg:bg-zinc-900/60 px-4 pt-3 pb-safe lg:p-6">
+        <section className="shrink-0 lg:col-span-5 lg:order-1 flex flex-col justify-between border-t border-zinc-800/90 lg:border lg:rounded-3xl bg-zinc-900/90 acoustic-grill px-4 pt-3 pb-safe lg:p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
           {/* Desktop User Directory */}
           <div className="hidden lg:block mb-4">
             <div className="flex items-center justify-between">
@@ -1081,14 +1241,14 @@ export default function App() {
                 {otherUsers.length} users
               </span>
             </div>
-            <div className="mt-2.5 space-y-1.5 max-h-40 overflow-y-auto pr-1">
+            <div className="mt-2.5 space-y-1.5 max-h-36 overflow-y-auto pr-1">
               <button
                 type="button"
                 onClick={() => setTargetType('all')}
                 className={`w-full flex items-center justify-between rounded-xl border px-3 py-2 text-xs transition-colors cursor-pointer ${
                   targetType === 'all'
                     ? 'border-orange-500 bg-orange-500/15 text-orange-200'
-                    : 'border-zinc-800 bg-zinc-950/60 text-zinc-200 hover:bg-zinc-800'
+                    : 'border-zinc-800 bg-zinc-950/75 text-zinc-200 hover:bg-zinc-800'
                 }`}
               >
                 <span className="flex items-center gap-2 font-semibold">
@@ -1113,7 +1273,7 @@ export default function App() {
                     className={`w-full flex items-center justify-between rounded-xl border px-3 py-2 text-xs transition-colors cursor-pointer ${
                       selected
                         ? 'border-orange-500 bg-orange-500/15 text-orange-100'
-                        : 'border-zinc-800 bg-zinc-950/60 text-zinc-200 hover:bg-zinc-800'
+                        : 'border-zinc-800 bg-zinc-950/75 text-zinc-200 hover:bg-zinc-800'
                     }`}
                   >
                     <span className="flex items-center gap-1.5 min-w-0">
@@ -1131,15 +1291,52 @@ export default function App() {
             </div>
           </div>
 
-          {/* Recipient & Speaker Bar */}
-          <div className="mb-2.5 flex items-center gap-2">
+          {/* 1-Tap Quick User Strip (Mobile + Quick Switch) */}
+          {otherUsers.length > 0 && (
+            <div className="mb-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              <button
+                type="button"
+                onClick={() => setTargetType('all')}
+                className={`min-h-[34px] px-3 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  targetType === 'all'
+                    ? 'border-orange-500 bg-orange-500/20 text-orange-200'
+                    : 'border-zinc-800 bg-zinc-950/80 text-zinc-300 hover:bg-zinc-800'
+                }`}
+              >
+                Everyone
+              </button>
+              {otherUsers.slice(0, 6).map((u) => {
+                const active = targetType === 'direct' && targetUserId === u.userId;
+                return (
+                  <button
+                    key={u.userId}
+                    type="button"
+                    onClick={() => {
+                      setTargetType('direct');
+                      setTargetUserId(u.userId);
+                    }}
+                    className={`min-h-[34px] px-3 rounded-lg border font-mono text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      active
+                        ? 'border-orange-500 bg-orange-500/20 text-orange-200'
+                        : 'border-zinc-800 bg-zinc-950/80 text-zinc-300 hover:bg-zinc-800'
+                    }`}
+                  >
+                    @{u.userId}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Recipient, Boost & Speaker Bar */}
+          <div className="mb-2.5 flex items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setDirectoryOpen(true)}
-              className="flex-1 min-h-[44px] flex items-center justify-between gap-2 rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2 text-xs font-medium text-zinc-100 hover:border-zinc-600 transition-colors cursor-pointer"
+              className="flex-1 min-w-0 min-h-[44px] flex items-center justify-between gap-2 rounded-xl border border-zinc-700 bg-zinc-950/90 px-3 py-2 text-xs font-medium text-zinc-100 hover:border-zinc-600 transition-colors cursor-pointer"
             >
-              <span className="flex items-center gap-2 min-w-0">
-                <span className="text-zinc-400 shrink-0">Send to:</span>
+              <span className="flex items-center gap-1.5 min-w-0">
+                <span className="text-zinc-400 shrink-0">To:</span>
                 <span className="font-semibold text-orange-400 truncate">
                   {targetSummary}
                 </span>
@@ -1149,9 +1346,18 @@ export default function App() {
 
             <button
               type="button"
+              onClick={cycleBoostLevel}
+              title="Switch speaker loudness mode"
+              className="min-h-[44px] px-2.5 flex items-center justify-center rounded-xl border border-zinc-700 bg-zinc-950/90 text-xs font-mono font-semibold text-orange-400 hover:bg-zinc-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {boostLevel >= 3.4 ? 'Max' : boostLevel >= 2.4 ? 'Loud' : 'Norm'}
+            </button>
+
+            <button
+              type="button"
               onClick={toggleArmSpeaker}
               aria-label={audioArmed ? 'Speaker armed' : 'Arm speaker'}
-              className={`min-h-[44px] min-w-[44px] px-3 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+              className={`min-h-[44px] min-w-[44px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
                 audioArmed
                   ? 'border-orange-500/50 bg-orange-500/15 text-orange-300'
                   : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
@@ -1178,7 +1384,7 @@ export default function App() {
               }}
               disabled={pushLoading}
               aria-label="Toggle closed-app push notifications"
-              className={`min-h-[44px] min-w-[44px] px-3 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+              className={`min-h-[44px] min-w-[44px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
                 pushSubscribed
                   ? 'border-zinc-700 bg-zinc-800 text-orange-400'
                   : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
@@ -1195,56 +1401,40 @@ export default function App() {
             </button>
           </div>
 
-          {/* Transmission Mode Switcher */}
+          {/* 4-Mode Transmission Switcher */}
           <div className="flex items-center justify-between gap-2 mb-2.5">
-            <div className="inline-flex items-center rounded-xl bg-zinc-950 p-1 border border-zinc-800">
-              <button
-                type="button"
-                onClick={() => {
-                  if (!isRecording) setTxMode('live');
-                }}
-                className={`min-h-[36px] px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  txMode === 'live'
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                Direct Mic
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!isRecording) setTxMode('ptt');
-                }}
-                className={`min-h-[36px] px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  txMode === 'ptt'
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                Hold Speak
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!isRecording) setTxMode('note');
-                }}
-                className={`min-h-[36px] px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                  txMode === 'note'
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                Voice Alert
-              </button>
+            <div className="grid grid-cols-4 flex-1 rounded-xl bg-zinc-950 p-1 border border-zinc-800">
+              {(
+                [
+                  { id: 'live', label: 'Direct Mic' },
+                  { id: 'ptt', label: 'Hold Speak' },
+                  { id: 'note', label: 'Voice Alert' },
+                  { id: 'ring', label: 'Ring Ping' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    if (!isRecording) setTxMode(m.id);
+                  }}
+                  className={`min-h-[36px] px-1.5 sm:px-2.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap truncate ${
+                    txMode === m.id
+                      ? 'bg-zinc-800 text-orange-300'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
             </div>
 
             <button
               type="button"
               onClick={() => setGuideModalOpen(true)}
-              className="min-h-[36px] px-2 text-xs font-medium text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer whitespace-nowrap"
+              className="min-h-[36px] px-2 text-xs font-medium text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              Help
+              Setup
             </button>
           </div>
 
@@ -1256,7 +1446,15 @@ export default function App() {
 
           {/* Primary Focal Anchor */}
           {txMode === 'live' ? (
-            <div className="flex flex-col items-center py-2 lg:py-4">
+            <div className="flex flex-col items-center py-2 lg:py-3">
+              <div className="mb-2.5 h-6 flex items-center justify-center gap-3">
+                <AcousticMeter level={micLevel} active={isRecording} />
+                {isRecording && (
+                  <span className="font-mono text-xs font-semibold text-orange-400">
+                    {formattedRecSec}s
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => {
@@ -1266,7 +1464,7 @@ export default function App() {
                     void startRecording();
                   }
                 }}
-                className={`w-full max-w-xs min-h-[60px] rounded-2xl px-5 text-sm font-bold transition-all flex items-center justify-center gap-3 cursor-pointer shadow-lg ${
+                className={`w-full max-w-xs min-h-[58px] rounded-2xl px-5 text-sm font-bold transition-all flex items-center justify-center gap-3 cursor-pointer shadow-lg ${
                   isRecording
                     ? 'bg-red-500 text-white hover:bg-red-400 shadow-red-500/20'
                     : 'bg-orange-500 text-zinc-950 hover:bg-orange-400 active:scale-[0.98] shadow-orange-500/20'
@@ -1285,9 +1483,11 @@ export default function App() {
                 )}
               </button>
               <p className="mt-2 text-xs text-zinc-400 text-center">
-                {isRecording
-                  ? `Broadcasting straight to ${targetSummary}`
-                  : 'Tap once — anything you say plays loudly on their phone'}
+                {isUploading
+                  ? 'Sending offline push alert...'
+                  : isRecording
+                    ? `Speaking live straight to ${targetSummary}`
+                    : 'Tap once — plays live & pushes wake-up alert if closed'}
               </p>
             </div>
           ) : txMode === 'ptt' ? (
@@ -1337,38 +1537,69 @@ export default function App() {
                     : 'Hold to speak live + send wake-up alert'}
               </p>
             </div>
+          ) : txMode === 'note' ? (
+            <div className="flex flex-col items-center py-2 lg:py-3">
+              <div className="mb-2.5 h-6 flex items-center justify-center gap-3">
+                <AcousticMeter level={micLevel} active={isRecording} />
+                {isRecording && (
+                  <span className="font-mono text-xs font-semibold text-orange-400">
+                    {formattedRecSec}s
+                  </span>
+                )}
+              </div>
+              <div className="w-full flex items-center justify-center gap-3">
+                {isRecording ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void stopAndSendRecording(true)}
+                      aria-label="Cancel recording"
+                      className="min-h-[48px] min-w-[48px] h-14 w-14 rounded-2xl border border-zinc-700 bg-zinc-800 text-zinc-300 hover:bg-zinc-700 flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void stopAndSendRecording(false)}
+                      className="flex-1 max-w-xs min-h-[56px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer"
+                    >
+                      <Send className="w-4 h-4" />
+                      <span>Send Loud Alert ({formattedRecSec}s)</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void startRecording()}
+                    disabled={isUploading}
+                    className="w-full max-w-xs min-h-[56px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <Mic className="w-5 h-5" />
+                    <span>{isUploading ? 'Delivering...' : 'Record Loud Voice Alert'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
           ) : (
-            <div className="flex items-center justify-center gap-3 py-2 lg:py-5">
-              {isRecording ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void stopAndSendRecording(true)}
-                    aria-label="Cancel recording"
-                    className="min-h-[48px] min-w-[48px] h-14 w-14 rounded-2xl border border-zinc-700 bg-zinc-800 text-zinc-300 hover:bg-zinc-700 flex items-center justify-center cursor-pointer"
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void stopAndSendRecording(false)}
-                    className="flex-1 max-w-xs min-h-[56px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer"
-                  >
-                    <Send className="w-4 h-4" />
-                    <span>Send Loud Alert ({formattedRecSec}s)</span>
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void startRecording()}
-                  disabled={isUploading}
-                  className="w-full max-w-xs min-h-[56px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
-                >
-                  <Mic className="w-5 h-5" />
-                  <span>{isUploading ? 'Delivering...' : 'Record Loud Voice Alert'}</span>
-                </button>
-              )}
+            <div className="flex flex-col items-center py-2 lg:py-4">
+              <button
+                type="button"
+                onClick={() => void handleSendRing()}
+                disabled={isUploading}
+                className="w-full max-w-xs min-h-[58px] rounded-2xl bg-amber-500 px-5 text-sm font-bold text-zinc-950 hover:bg-amber-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer shadow-lg shadow-amber-500/20 disabled:opacity-60"
+              >
+                <BellRing className="w-5 h-5" />
+                <span>
+                  {isUploading
+                    ? 'Ringing...'
+                    : ringSentNotice
+                      ? ringSentNotice
+                      : 'Ring Their Speaker Now'}
+                </span>
+              </button>
+              <p className="mt-2 text-xs text-zinc-400 text-center">
+                Plays an instant loud attention chime &amp; wakes closed phones
+              </p>
             </div>
           )}
         </section>
@@ -1408,6 +1639,18 @@ export default function App() {
         pushSubscribed={pushSubscribed}
         pushPermission={pushPermission}
         pushError={pushError}
+        boostLevel={boostLevel}
+        onChangeBoost={(lvl) => {
+          setBoostLevel(lvl);
+          voiceEngine.setLoudnessBoost(lvl);
+          void voiceEngine.playLoudTestTone();
+        }}
+        onTestSpeaker={() => {
+          void voiceEngine.enableBackgroundSession(`@${currentUserId}`).then((ok) => {
+            if (ok) setAudioArmed(true);
+            void voiceEngine.playLoudTestTone();
+          });
+        }}
         onToggleAudioArmed={() => void toggleArmSpeaker()}
         onToggleWakeLock={() => void toggleWakeLock()}
         onEnablePush={() => void subscribePush()}

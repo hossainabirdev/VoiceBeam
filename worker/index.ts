@@ -1126,6 +1126,91 @@ export class VoiceRelayDO extends DurableObject<Env> {
       return Response.json({ ok: true, message: record, pushSent });
     }
 
+    if (pathname === '/api/voice/ping' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as {
+        channelCode?: string;
+        targetType?: string;
+        targetUserId?: string;
+      };
+
+      const cleanChannel = normalizeChannelCode(
+        String(body.channelCode || account.channel_code || 'LOBBY-1')
+      );
+      const cleanTargetType: VoiceTargetType =
+        body.targetType === 'direct' || body.targetType === 'all' ? body.targetType : 'channel';
+      const cleanTargetUserId =
+        cleanTargetType === 'direct' && body.targetUserId
+          ? normalizeUserId(String(body.targetUserId)) || undefined
+          : undefined;
+
+      if (cleanTargetType === 'direct' && !cleanTargetUserId) {
+        return Response.json({ error: 'Select a valid target User ID.' }, { status: 400 });
+      }
+
+      const now = Date.now();
+      this.broadcastTargeted(
+        cleanTargetType,
+        cleanChannel,
+        {
+          type: 'ring:alert',
+          senderId: account.user_id,
+          senderName: account.display_name,
+          targetType: cleanTargetType,
+          targetUserId: cleanTargetUserId,
+          channelCode: cleanChannel,
+          createdAt: now,
+        },
+        { targetUserId: cleanTargetUserId, senderId: account.user_id }
+      );
+
+      const allSubs = this.sql.exec<SubRow>('SELECT * FROM subscriptions').toArray();
+      const targetSubs = allSubs.filter((s) => {
+        if (s.user_id === account.user_id) return false;
+        if (cleanTargetType === 'all') return true;
+        if (cleanTargetType === 'direct') return s.user_id === cleanTargetUserId;
+        return s.channel_code === cleanChannel;
+      });
+
+      let pushSent = 0;
+      if (targetSubs.length > 0) {
+        const vapid = await this.getVapidPair();
+        const scopeLabel =
+          cleanTargetType === 'direct'
+            ? 'Direct Ring'
+            : cleanTargetType === 'all'
+              ? 'Broadcast Ring'
+              : cleanChannel;
+        const pushPayload = JSON.stringify({
+          type: 'ring:push',
+          msgId: `ring-${now}`,
+          channelCode: cleanChannel,
+          targetType: cleanTargetType,
+          targetUserId: cleanTargetUserId,
+          senderId: account.user_id,
+          senderName: `${account.display_name} (@${account.user_id})`,
+          scopeLabel,
+          createdAt: now,
+        });
+
+        await Promise.all(
+          targetSubs.map(async (sub) => {
+            try {
+              const status = await sendWebPushNotification(sub, pushPayload, vapid);
+              if (status >= 200 && status < 300) {
+                pushSent += 1;
+              } else if (status === 404 || status === 410) {
+                this.sql.exec('DELETE FROM subscriptions WHERE user_id = ?', sub.user_id);
+              }
+            } catch {
+              // ignore transient push delivery errors
+            }
+          })
+        );
+      }
+
+      return Response.json({ ok: true, pushSent });
+    }
+
     if (pathname.startsWith('/api/audio/') && request.method === 'GET') {
       const filename = pathname.slice('/api/audio/'.length);
       if (!/^[a-zA-Z0-9_-]+\.wav$/.test(filename)) {

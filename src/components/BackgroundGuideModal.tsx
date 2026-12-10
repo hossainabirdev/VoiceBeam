@@ -10,6 +10,9 @@ interface BackgroundGuideModalProps {
   pushSubscribed: boolean;
   pushPermission: PushPermissionState;
   pushError: string | null;
+  boostLevel: number;
+  onChangeBoost: (level: number) => void;
+  onTestSpeaker: () => void;
   onToggleAudioArmed: () => void;
   onToggleWakeLock: () => void;
   onEnablePush: () => void;
@@ -23,6 +26,9 @@ export const BackgroundGuideModal: React.FC<BackgroundGuideModalProps> = ({
   pushSubscribed,
   pushPermission,
   pushError,
+  boostLevel,
+  onChangeBoost,
+  onTestSpeaker,
   onToggleAudioArmed,
   onToggleWakeLock,
   onEnablePush,
@@ -77,6 +83,36 @@ export const BackgroundGuideModal: React.FC<BackgroundGuideModalProps> = ({
                 }`}
               >
                 {audioArmed ? 'Armed' : 'Arm Speaker'}
+              </button>
+            </div>
+
+            <div className="mt-3 pt-3 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center rounded-xl bg-zinc-900 p-1 border border-zinc-800">
+                {[
+                  { label: 'Normal', val: 1.5 },
+                  { label: 'Loud', val: 2.5 },
+                  { label: 'Max', val: 3.5 },
+                ].map((opt) => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => onChangeBoost(opt.val)}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      Math.abs(boostLevel - opt.val) < 0.2
+                        ? 'bg-orange-500 text-zinc-950'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={onTestSpeaker}
+                className="min-h-[38px] px-3 rounded-xl border border-zinc-700 bg-zinc-900 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 transition-colors cursor-pointer"
+              >
+                Test Speaker
               </button>
             </div>
           </div>
