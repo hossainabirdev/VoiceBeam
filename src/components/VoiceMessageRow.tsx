@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, Square, Radio } from 'lucide-react';
+import { Play, Radio, Square } from 'lucide-react';
 import type { VoiceMessage } from '../types';
 
 interface VoiceMessageRowProps {
@@ -44,22 +44,20 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
   const activeBarCutoff = Math.floor(progress * bars.length);
 
   const routeLabel =
-    message.targetType === 'all'
-      ? 'to Everyone'
-      : message.targetType === 'direct'
-        ? message.targetUserId === currentUserId
-          ? 'Direct to You'
-          : `Direct to @${message.targetUserId}`
-        : `in ${message.channelCode}`;
+    message.targetType === 'direct'
+      ? message.targetUserId === currentUserId
+        ? 'to You'
+        : `to @${message.targetUserId}`
+      : `in ${message.channelCode}`;
 
   return (
     <div
       className={`group flex items-center gap-3.5 rounded-2xl border px-3.5 py-3 transition-colors ${
         isPlaying
-          ? 'border-orange-500/50 bg-zinc-900'
+          ? 'border-orange-500/60 bg-orange-50/70 dark:bg-zinc-900'
           : isOwn
-            ? 'border-zinc-800/90 bg-zinc-900/70 hover:bg-zinc-900'
-            : 'border-zinc-800 bg-zinc-900/95 hover:border-zinc-700'
+            ? 'border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/70 hover:bg-zinc-50 dark:hover:bg-zinc-900'
+            : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/95 hover:border-zinc-300 dark:hover:border-zinc-700'
       }`}
     >
       <button
@@ -70,8 +68,8 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
           isPlaying
             ? 'bg-orange-500 text-zinc-950 shadow-sm shadow-orange-500/20'
             : isOwn
-              ? 'bg-zinc-800 text-zinc-100 hover:bg-zinc-700'
-              : 'bg-orange-500/15 text-orange-400 hover:bg-orange-500/25'
+              ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+              : 'bg-orange-500/15 text-orange-600 dark:text-orange-400 hover:bg-orange-500/25'
         }`}
       >
         {isPlaying ? (
@@ -84,20 +82,20 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0 text-sm">
-            <span className="font-semibold text-zinc-100 truncate">
+            <span className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
               {isOwn ? `${message.senderName} (You)` : message.senderName}
             </span>
-            <span className="font-mono text-[11px] text-orange-400 shrink-0">
+            <span className="font-mono text-[11px] text-orange-600 dark:text-orange-400 shrink-0">
               @{message.senderId}
             </span>
-            <span className="text-xs text-zinc-400 truncate">
+            <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate hidden sm:inline">
               {routeLabel}
             </span>
             {message.kind === 'live-archive' && (
-              <Radio className="w-3 h-3 text-orange-400 shrink-0" />
+              <Radio className="w-3 h-3 text-orange-500 dark:text-orange-400 shrink-0" />
             )}
           </div>
-          <div className="flex items-center gap-1.5 text-xs text-zinc-400 font-mono shrink-0">
+          <div className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400 font-mono shrink-0">
             <span>{formatDuration(message.durationMs)}</span>
             <span aria-hidden="true">·</span>
             <span>{formatClock(message.createdAt)}</span>
@@ -118,12 +116,12 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
                 key={idx}
                 className={`flex-1 rounded-full transition-colors ${
                   played
-                    ? 'bg-orange-400'
+                    ? 'bg-orange-500 dark:bg-orange-400'
                     : isPlaying
-                      ? 'bg-zinc-700'
+                      ? 'bg-zinc-300 dark:bg-zinc-700'
                       : isOwn
-                        ? 'bg-zinc-600 group-hover:bg-zinc-500'
-                        : 'bg-orange-500/40 group-hover:bg-orange-500/60'
+                        ? 'bg-zinc-300 dark:bg-zinc-600 group-hover:bg-zinc-400 dark:group-hover:bg-zinc-500'
+                        : 'bg-orange-500/45 group-hover:bg-orange-500/70'
                 }`}
                 style={{ height: `${heightPct}%` }}
               />

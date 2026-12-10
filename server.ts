@@ -27,7 +27,7 @@ const SESSION_SECRET =
 const SESSION_COOKIE_NAME = 'voxbeam_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
 
-type VoiceTargetType = 'all' | 'channel' | 'direct';
+type VoiceTargetType = 'channel' | 'direct';
 
 interface AccountRecord {
   userId: string;
@@ -61,8 +61,26 @@ interface VoiceMessageRecord {
   waveform: number[];
 }
 
+interface FriendshipRecord {
+  pairKey: string;
+  fromId: string;
+  toId: string;
+  status: 'pending' | 'accepted';
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface ChannelRecord {
+  code: string;
+  creatorId: string;
+  createdAt: number;
+  members: string[];
+}
+
 interface StoreData {
   accounts: Record<string, AccountRecord>;
+  friendships: Record<string, FriendshipRecord>;
+  channels: Record<string, ChannelRecord>;
   messages: VoiceMessageRecord[];
   subscriptions: Record<string, PushSubRecord>;
 }
@@ -102,6 +120,8 @@ function loadStore(): StoreData {
       const parsed = JSON.parse(fs.readFileSync(STORE_FILE, 'utf-8'));
       return {
         accounts: parsed.accounts || {},
+        friendships: parsed.friendships || {},
+        channels: parsed.channels || {},
         messages: Array.isArray(parsed.messages) ? parsed.messages : [],
         subscriptions: parsed.subscriptions || {},
       };
@@ -109,7 +129,7 @@ function loadStore(): StoreData {
       // fallback to empty
     }
   }
-  return { accounts: {}, messages: [], subscriptions: {} };
+  return { accounts: {}, friendships: {}, channels: {}, messages: [], subscriptions: {} };
 }
 
 const store: StoreData = loadStore();
@@ -122,14 +142,14 @@ function persistStore(): void {
   }
 }
 
-function normalizeChannelCode(raw: string): string {
-  return (
-    raw
-      .trim()
-      .toUpperCase()
-      .replace(/[^A-Z0-9-]/g, '')
-      .slice(0, 24) || 'LOBBY-1'
-  );
+function normalizeChannelCode(raw: string): string | null {
+  const cleaned = raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '')
+    .slice(0, 24);
+  if (cleaned.length < 3) return null;
+  return cleaned;
 }
 
 function normalizeUserId(raw: string): string | null {
@@ -303,6 +323,36 @@ function pruneAudioFiles(): void {
   }
 }
 
+function getPairKey(a: string, b: string): string {
+  return a < b ? `${a}::${b}` : `${b}::${a}`;
+}
+
+function getFriendship(a: string, b: string): FriendshipRecord | undefined {
+  if (!a || !b || a === b) return undefined;
+  return store.friendships[getPairKey(a, b)];
+}
+
+function areFriends(a: string, b: string): boolean {
+  return getFriendship(a, b)?.status === 'accepted';
+}
+
+function isChannelMember(userId: string, channelCode: string): boolean {
+  if (!userId || !channelCode) return false;
+  const ch = store.channels[channelCode];
+  return Boolean(ch && ch.members.includes(userId));
+}
+
+function getChannelsForUser(userId: string) {
+  return Object.values(store.channels)
+    .filter((ch) => ch.members.includes(userId))
+    .map((ch) => ({
+      code: ch.code,
+      memberCount: ch.members.length,
+      isCreator: ch.creatorId === userId,
+    }))
+    .sort((a, b) => a.code.localeCompare(b.code));
+}
+
 interface ConnectedClient {
   ws: WebSocket;
   userId: string;
@@ -314,7 +364,7 @@ interface ConnectedClient {
 
 const clients = new Map<WebSocket, ConnectedClient>();
 
-function buildUserDirectory() {
+function buildFriendsStateForUser(ownerId: string) {
   const onlineByUser = new Map<string, ConnectedClient>();
   for (const client of clients.values()) {
     if (client.ws.readyState === WebSocket.OPEN) {
@@ -322,49 +372,95 @@ function buildUserDirectory() {
     }
   }
 
-  const list = Object.values(store.accounts).map((acc) => {
-    const active = onlineByUser.get(acc.userId);
-    const sub = store.subscriptions[acc.userId];
-    return {
-      userId: acc.userId,
-      displayName: active?.displayName || acc.displayName,
-      online: Boolean(active),
-      isTalking: Boolean(active?.isTalking),
-      hasPush: Boolean(sub),
-      channelCode: active?.channelCode || acc.channelCode || 'LOBBY-1',
-      lastSeenAt: active ? Date.now() : acc.lastSeenAt || 0,
-    };
-  });
+  const friends: Array<{
+    userId: string;
+    displayName: string;
+    online: boolean;
+    isTalking: boolean;
+    hasPush: boolean;
+    channelCode: string;
+    lastSeenAt: number;
+  }> = [];
+  const incoming: Array<{ userId: string; displayName: string; createdAt: number }> = [];
+  const outgoing: Array<{ userId: string; displayName: string; createdAt: number }> = [];
 
-  list.sort((a, b) => {
+  for (const f of Object.values(store.friendships)) {
+    if (f.fromId !== ownerId && f.toId !== ownerId) continue;
+    const otherId = f.fromId === ownerId ? f.toId : f.fromId;
+    const acc = store.accounts[otherId];
+    if (!acc) continue;
+
+    if (f.status === 'accepted') {
+      const active = onlineByUser.get(acc.userId);
+      const sub = store.subscriptions[acc.userId];
+      friends.push({
+        userId: acc.userId,
+        displayName: active?.displayName || acc.displayName,
+        online: Boolean(active),
+        isTalking: Boolean(active?.isTalking),
+        hasPush: Boolean(sub),
+        channelCode: '',
+        lastSeenAt: active ? Date.now() : acc.lastSeenAt || 0,
+      });
+    } else if (f.toId === ownerId) {
+      incoming.push({
+        userId: acc.userId,
+        displayName: acc.displayName,
+        createdAt: f.createdAt,
+      });
+    } else {
+      outgoing.push({
+        userId: acc.userId,
+        displayName: acc.displayName,
+        createdAt: f.createdAt,
+      });
+    }
+  }
+
+  friends.sort((a, b) => {
     if (a.online !== b.online) return a.online ? -1 : 1;
     return b.lastSeenAt - a.lastSeenAt;
   });
+  incoming.sort((a, b) => b.createdAt - a.createdAt);
+  outgoing.sort((a, b) => b.createdAt - a.createdAt);
 
-  return list;
+  return { friends, incoming, outgoing };
 }
 
-function getMessagesForUser(userId: string, channelCode: string): VoiceMessageRecord[] {
+function getMessagesForUser(userId: string): VoiceMessageRecord[] {
+  const joinedChannels = new Set(
+    Object.values(store.channels)
+      .filter((ch) => ch.members.includes(userId))
+      .map((ch) => ch.code)
+  );
   return store.messages
     .filter((m) => {
-      if (m.targetType === 'all') return true;
       if (m.targetType === 'direct') {
-        return m.senderId === userId || m.targetUserId === userId;
+        const peerId = m.senderId === userId ? m.targetUserId : m.senderId;
+        return Boolean(
+          (m.senderId === userId || m.targetUserId === userId) &&
+            peerId &&
+            areFriends(userId, peerId)
+        );
       }
-      return m.channelCode === channelCode;
+      return joinedChannels.has(m.channelCode);
     })
-    .slice(-50);
+    .slice(-60);
 }
 
 function canUserAccessMessage(
   user: AccountRecord,
   m: VoiceMessageRecord
 ): boolean {
-  if (m.targetType === 'all') return true;
   if (m.targetType === 'direct') {
-    return m.senderId === user.userId || m.targetUserId === user.userId;
+    const peerId = m.senderId === user.userId ? m.targetUserId : m.senderId;
+    return Boolean(
+      (m.senderId === user.userId || m.targetUserId === user.userId) &&
+        peerId &&
+        areFriends(user.userId, peerId)
+    );
   }
-  return m.channelCode === user.channelCode;
+  return isChannelMember(user.userId, m.channelCode);
 }
 
 function canClientReceive(
@@ -375,21 +471,44 @@ function canClientReceive(
   senderId?: string
 ): boolean {
   if (client.ws.readyState !== WebSocket.OPEN) return false;
-  if (targetType === 'all') return true;
   if (targetType === 'direct') {
+    if (!targetUserId || !senderId || !areFriends(senderId, targetUserId)) return false;
     return client.userId === targetUserId || client.userId === senderId;
   }
-  return client.channelCode === channelCode;
+  return (
+    Boolean(channelCode) &&
+    isChannelMember(client.userId, channelCode)
+  );
 }
 
-function broadcastDirectory(): void {
-  const users = buildUserDirectory();
-  const payload = JSON.stringify({ type: 'users:update', users });
+function broadcastFriendsForAffected(userIds?: string[]): void {
+  const filterSet = userIds ? new Set(userIds) : null;
   for (const client of clients.values()) {
-    if (client.ws.readyState === WebSocket.OPEN) {
-      client.ws.send(payload);
-    }
+    if (client.ws.readyState !== WebSocket.OPEN) continue;
+    if (filterSet && !filterSet.has(client.userId)) continue;
+    const state = buildFriendsStateForUser(client.userId);
+    client.ws.send(
+      JSON.stringify({
+        type: 'users:update',
+        users: state.friends,
+        incomingRequests: state.incoming,
+        outgoingRequests: state.outgoing,
+      })
+    );
   }
+}
+
+function broadcastDirectory(changedUserId?: string): void {
+  if (!changedUserId) {
+    broadcastFriendsForAffected();
+    return;
+  }
+  const affected: string[] = [changedUserId];
+  for (const f of Object.values(store.friendships)) {
+    if (f.fromId === changedUserId) affected.push(f.toId);
+    else if (f.toId === changedUserId) affected.push(f.fromId);
+  }
+  broadcastFriendsForAffected(affected);
 }
 
 function broadcastTargeted(
@@ -418,9 +537,13 @@ function broadcastTargeted(
 async function dispatchWebPush(message: VoiceMessageRecord): Promise<number> {
   const targets = Object.entries(store.subscriptions).filter(([, sub]) => {
     if (sub.userId === message.senderId) return false;
-    if (message.targetType === 'all') return true;
-    if (message.targetType === 'direct') return sub.userId === message.targetUserId;
-    return sub.channelCode === message.channelCode;
+    if (message.targetType === 'direct') {
+      return (
+        sub.userId === message.targetUserId &&
+        areFriends(message.senderId, sub.userId)
+      );
+    }
+    return isChannelMember(sub.userId, message.channelCode);
   });
 
   if (targets.length === 0) return 0;
@@ -429,9 +552,7 @@ async function dispatchWebPush(message: VoiceMessageRecord): Promise<number> {
   const scopeLabel =
     message.targetType === 'direct'
       ? 'Direct Voice'
-      : message.targetType === 'all'
-        ? 'Broadcast'
-        : message.channelCode;
+      : message.channelCode;
 
   const payload = JSON.stringify({
     type: 'voice:push',
@@ -548,7 +669,7 @@ async function startServer() {
   });
 
   app.post('/api/auth/register', (req, res) => {
-    const { userId, displayName, password, channelCode } = req.body || {};
+    const { userId, displayName, password } = req.body || {};
     const cleanId = normalizeUserId(String(userId || ''));
     if (!cleanId) {
       res.status(400).json({
@@ -570,21 +691,19 @@ async function startServer() {
     }
 
     const cleanName = String(displayName || cleanId).trim().slice(0, 32) || cleanId;
-    const cleanChannel = normalizeChannelCode(String(channelCode || 'LOBBY-1'));
     const now = Date.now();
 
     const account: AccountRecord = {
       userId: cleanId,
       displayName: cleanName,
       passwordHash: hashPassword(password),
-      channelCode: cleanChannel,
+      channelCode: '',
       createdAt: now,
       lastSeenAt: now,
     };
 
     store.accounts[cleanId] = account;
     persistStore();
-    broadcastDirectory();
 
     const token = signSessionToken(cleanId);
     setSessionCookie(req, res, token);
@@ -627,8 +746,13 @@ async function startServer() {
     if (typeof displayName === 'string' && displayName.trim()) {
       account.displayName = displayName.trim().slice(0, 32);
     }
-    if (typeof channelCode === 'string' && channelCode.trim()) {
-      account.channelCode = normalizeChannelCode(channelCode);
+    if (typeof channelCode === 'string') {
+      const requested = normalizeChannelCode(channelCode);
+      if (requested && isChannelMember(account.userId, requested)) {
+        account.channelCode = requested;
+      } else if (!channelCode.trim()) {
+        account.channelCode = '';
+      }
     }
     account.lastSeenAt = Date.now();
 
@@ -646,12 +770,270 @@ async function startServer() {
     }
 
     persistStore();
-    broadcastDirectory();
+    broadcastDirectory(account.userId);
     res.json({ user: toPublicUser(account) });
   });
 
-  app.get('/api/users', requireAuth, (_req, res) => {
-    res.json({ users: buildUserDirectory() });
+  app.get('/api/friends', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    res.json(buildFriendsStateForUser(account.userId));
+  });
+
+  app.get('/api/users/lookup', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const cleanId = normalizeUserId(String(req.query.id || ''));
+    if (!cleanId) {
+      res.status(400).json({ error: 'Enter the exact real username (3–20 characters).' });
+      return;
+    }
+    if (cleanId === account.userId) {
+      res.status(400).json({ error: 'That is your own username.' });
+      return;
+    }
+    const found = store.accounts[cleanId];
+    if (!found) {
+      res.status(404).json({ error: `No account exists with exact username @${cleanId}.` });
+      return;
+    }
+
+    const rel = getFriendship(account.userId, cleanId);
+    const relationStatus = !rel
+      ? 'none'
+      : rel.status === 'accepted'
+        ? 'accepted'
+        : rel.fromId === account.userId
+          ? 'outgoing_pending'
+          : 'incoming_pending';
+
+    let online = false;
+    let isTalking = false;
+    if (relationStatus === 'accepted') {
+      for (const client of clients.values()) {
+        if (client.ws.readyState === WebSocket.OPEN && client.userId === cleanId) {
+          online = true;
+          if (client.isTalking) isTalking = true;
+        }
+      }
+    }
+
+    res.json({
+      user: {
+        userId: found.userId,
+        displayName: found.displayName,
+        relationStatus,
+        ...(relationStatus === 'accepted'
+          ? {
+              online,
+              isTalking,
+              hasPush: Boolean(store.subscriptions[found.userId]),
+            }
+          : {}),
+      },
+    });
+  });
+
+  app.post('/api/friends/request', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const cleanId = normalizeUserId(String(req.body?.userId || ''));
+    if (!cleanId) {
+      res.status(400).json({ error: 'Enter the exact real username (3–20 characters).' });
+      return;
+    }
+    if (cleanId === account.userId) {
+      res.status(400).json({ error: 'You cannot send a friend request to yourself.' });
+      return;
+    }
+    const found = store.accounts[cleanId];
+    if (!found) {
+      res.status(404).json({ error: `No account exists with exact username @${cleanId}.` });
+      return;
+    }
+
+    const key = getPairKey(account.userId, cleanId);
+    const existing = store.friendships[key];
+    const now = Date.now();
+
+    if (existing) {
+      if (existing.status === 'accepted') {
+        res.json({ ok: true, status: 'accepted', ...buildFriendsStateForUser(account.userId) });
+        return;
+      }
+      if (existing.toId === account.userId) {
+        // Mutual request: auto-accept incoming request
+        existing.status = 'accepted';
+        existing.updatedAt = now;
+        persistStore();
+        broadcastFriendsForAffected([account.userId, cleanId]);
+        res.json({ ok: true, status: 'accepted', ...buildFriendsStateForUser(account.userId) });
+        return;
+      }
+      res.json({ ok: true, status: 'outgoing_pending', ...buildFriendsStateForUser(account.userId) });
+      return;
+    }
+
+    store.friendships[key] = {
+      pairKey: key,
+      fromId: account.userId,
+      toId: cleanId,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    };
+    persistStore();
+    broadcastFriendsForAffected([account.userId, cleanId]);
+    res.json({ ok: true, status: 'outgoing_pending', ...buildFriendsStateForUser(account.userId) });
+  });
+
+  app.post('/api/friends/accept', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const cleanId = normalizeUserId(String(req.body?.userId || ''));
+    if (!cleanId) {
+      res.status(400).json({ error: 'Invalid username.' });
+      return;
+    }
+    const key = getPairKey(account.userId, cleanId);
+    const existing = store.friendships[key];
+    if (!existing || existing.status !== 'pending' || existing.toId !== account.userId) {
+      res.status(404).json({ error: 'No pending friend request from that user.' });
+      return;
+    }
+    existing.status = 'accepted';
+    existing.updatedAt = Date.now();
+    persistStore();
+    broadcastFriendsForAffected([account.userId, cleanId]);
+    res.json({ ok: true, ...buildFriendsStateForUser(account.userId) });
+  });
+
+  app.post('/api/friends/decline', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const cleanId = normalizeUserId(String(req.body?.userId || ''));
+    if (!cleanId) {
+      res.status(400).json({ error: 'Invalid username.' });
+      return;
+    }
+    const key = getPairKey(account.userId, cleanId);
+    const existing = store.friendships[key];
+    if (existing && existing.status === 'pending') {
+      delete store.friendships[key];
+      persistStore();
+      broadcastFriendsForAffected([account.userId, cleanId]);
+    }
+    res.json({ ok: true, ...buildFriendsStateForUser(account.userId) });
+  });
+
+  app.delete('/api/friends/:userId', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const cleanId = normalizeUserId(String(req.params.userId || ''));
+    if (!cleanId) {
+      res.status(400).json({ error: 'Invalid username.' });
+      return;
+    }
+    const key = getPairKey(account.userId, cleanId);
+    if (store.friendships[key]) {
+      delete store.friendships[key];
+      persistStore();
+      broadcastFriendsForAffected([account.userId, cleanId]);
+    }
+    res.json({ ok: true, ...buildFriendsStateForUser(account.userId) });
+  });
+
+  app.get('/api/channels', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    res.json({ channels: getChannelsForUser(account.userId) });
+  });
+
+  app.post('/api/channels/create', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const cleanCode = normalizeChannelCode(String(req.body?.code || ''));
+    if (!cleanCode || cleanCode.length < 4) {
+      res.status(400).json({ error: 'Channel name must be 4–24 characters (letters, numbers, or -).' });
+      return;
+    }
+    if (store.channels[cleanCode]) {
+      res.status(409).json({
+        error: `Channel #${cleanCode} already exists. Use "Join Exact Channel" to join it.`,
+      });
+      return;
+    }
+    store.channels[cleanCode] = {
+      code: cleanCode,
+      creatorId: account.userId,
+      createdAt: Date.now(),
+      members: [account.userId],
+    };
+    account.channelCode = cleanCode;
+    for (const client of clients.values()) {
+      if (client.userId === account.userId) {
+        client.channelCode = cleanCode;
+      }
+    }
+    persistStore();
+    res.status(201).json({
+      ok: true,
+      channelCode: cleanCode,
+      channels: getChannelsForUser(account.userId),
+    });
+  });
+
+  app.post('/api/channels/join', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const cleanCode = normalizeChannelCode(String(req.body?.code || ''));
+    if (!cleanCode) {
+      res.status(400).json({ error: 'Enter the exact full channel name.' });
+      return;
+    }
+    const ch = store.channels[cleanCode];
+    if (!ch) {
+      res.status(404).json({
+        error: `No channel found with exact name #${cleanCode}.`,
+      });
+      return;
+    }
+    if (!ch.members.includes(account.userId)) {
+      ch.members.push(account.userId);
+    }
+    account.channelCode = cleanCode;
+    for (const client of clients.values()) {
+      if (client.userId === account.userId) {
+        client.channelCode = cleanCode;
+      }
+    }
+    persistStore();
+    res.json({
+      ok: true,
+      channelCode: cleanCode,
+      channels: getChannelsForUser(account.userId),
+    });
+  });
+
+  app.post('/api/channels/leave', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const cleanCode = normalizeChannelCode(String(req.body?.code || ''));
+    if (!cleanCode) {
+      res.status(400).json({ error: 'Invalid channel name.' });
+      return;
+    }
+    const ch = store.channels[cleanCode];
+    if (ch) {
+      ch.members = ch.members.filter((m) => m !== account.userId);
+      if (ch.members.length === 0) {
+        delete store.channels[cleanCode];
+      }
+    }
+    const remaining = getChannelsForUser(account.userId);
+    const nextCode = account.channelCode === cleanCode ? (remaining[0]?.code || '') : account.channelCode;
+    account.channelCode = nextCode;
+    for (const client of clients.values()) {
+      if (client.userId === account.userId) {
+        client.channelCode = nextCode;
+      }
+    }
+    persistStore();
+    res.json({
+      ok: true,
+      channelCode: nextCode,
+      channels: remaining,
+    });
   });
 
   app.post('/api/push/subscribe', requireAuth, (req: AuthedRequest, res) => {
@@ -661,7 +1043,8 @@ async function startServer() {
       res.status(400).json({ error: 'Missing required subscription endpoint' });
       return;
     }
-    const cleanChannel = normalizeChannelCode(String(channelCode || account.channelCode || 'LOBBY-1'));
+    const requested = normalizeChannelCode(String(channelCode || account.channelCode || ''));
+    const cleanChannel = requested && isChannelMember(account.userId, requested) ? requested : '';
 
     store.subscriptions[account.userId] = {
       userId: account.userId,
@@ -672,7 +1055,7 @@ async function startServer() {
     };
 
     persistStore();
-    broadcastDirectory();
+    broadcastDirectory(account.userId);
     res.json({ ok: true, userId: account.userId, channelCode: cleanChannel });
   });
 
@@ -680,7 +1063,7 @@ async function startServer() {
     const account = req.authUser!;
     delete store.subscriptions[account.userId];
     persistStore();
-    broadcastDirectory();
+    broadcastDirectory(account.userId);
     res.json({ ok: true });
   });
 
@@ -702,17 +1085,39 @@ async function startServer() {
       return;
     }
 
-    const cleanChannel = normalizeChannelCode(String(channelCode || account.channelCode || 'LOBBY-1'));
     const cleanTargetType: VoiceTargetType =
-      targetType === 'direct' || targetType === 'all' ? targetType : 'channel';
+      targetType === 'direct' ? 'direct' : 'channel';
+    const cleanChannel =
+      cleanTargetType === 'channel'
+        ? normalizeChannelCode(String(channelCode || account.channelCode || '')) || ''
+        : '';
     const cleanTargetUserId =
       cleanTargetType === 'direct' && targetUserId
         ? normalizeUserId(String(targetUserId)) || undefined
         : undefined;
 
-    if (cleanTargetType === 'direct' && !cleanTargetUserId) {
-      res.status(400).json({ error: 'Select a valid target User ID.' });
-      return;
+    if (cleanTargetType === 'direct') {
+      if (!cleanTargetUserId) {
+        res.status(400).json({ error: 'Select a valid target username.' });
+        return;
+      }
+      if (!store.accounts[cleanTargetUserId]) {
+        res.status(404).json({ error: `Username @${cleanTargetUserId} does not exist.` });
+        return;
+      }
+      if (!areFriends(account.userId, cleanTargetUserId)) {
+        res.status(403).json({
+          error: `Send a friend request and wait for @${cleanTargetUserId} to accept before talking.`,
+        });
+        return;
+      }
+    } else {
+      if (!cleanChannel || !isChannelMember(account.userId, cleanChannel)) {
+        res.status(403).json({
+          error: 'Create or join this channel by exact name before sending voice here.',
+        });
+        return;
+      }
     }
 
     const msgId =
@@ -783,19 +1188,35 @@ async function startServer() {
     const account = req.authUser!;
     const { channelCode, targetType, targetUserId } = req.body || {};
 
-    const cleanChannel = normalizeChannelCode(
-      String(channelCode || account.channelCode || 'LOBBY-1')
-    );
     const cleanTargetType: VoiceTargetType =
-      targetType === 'direct' || targetType === 'all' ? targetType : 'channel';
+      targetType === 'direct' ? 'direct' : 'channel';
+    const cleanChannel =
+      cleanTargetType === 'channel'
+        ? normalizeChannelCode(String(channelCode || account.channelCode || '')) || ''
+        : '';
     const cleanTargetUserId =
       cleanTargetType === 'direct' && targetUserId
         ? normalizeUserId(String(targetUserId)) || undefined
         : undefined;
 
-    if (cleanTargetType === 'direct' && !cleanTargetUserId) {
-      res.status(400).json({ error: 'Select a valid target User ID.' });
-      return;
+    if (cleanTargetType === 'direct') {
+      if (!cleanTargetUserId) {
+        res.status(400).json({ error: 'Select a valid target username.' });
+        return;
+      }
+      if (!areFriends(account.userId, cleanTargetUserId)) {
+        res.status(403).json({
+          error: `Friend request must be accepted by @${cleanTargetUserId} before ringing.`,
+        });
+        return;
+      }
+    } else {
+      if (!cleanChannel || !isChannelMember(account.userId, cleanChannel)) {
+        res.status(403).json({
+          error: 'Create or join this channel by exact name before ringing.',
+        });
+        return;
+      }
     }
 
     const now = Date.now();
@@ -816,9 +1237,10 @@ async function startServer() {
 
     const targets = Object.entries(store.subscriptions).filter(([, sub]) => {
       if (sub.userId === account.userId) return false;
-      if (cleanTargetType === 'all') return true;
-      if (cleanTargetType === 'direct') return sub.userId === cleanTargetUserId;
-      return sub.channelCode === cleanChannel;
+      if (cleanTargetType === 'direct') {
+        return sub.userId === cleanTargetUserId && areFriends(account.userId, sub.userId);
+      }
+      return isChannelMember(sub.userId, cleanChannel);
     });
 
     let pushSent = 0;
@@ -826,9 +1248,7 @@ async function startServer() {
       const scopeLabel =
         cleanTargetType === 'direct'
           ? 'Direct Ring'
-          : cleanTargetType === 'all'
-            ? 'Broadcast Ring'
-            : cleanChannel;
+          : cleanChannel;
       const payload = JSON.stringify({
         type: 'ring:push',
         msgId: `ring-${now}`,
@@ -891,15 +1311,27 @@ async function startServer() {
 
   app.delete('/api/messages', requireAuth, (req: AuthedRequest, res) => {
     const account = req.authUser!;
-    const channelCode = normalizeChannelCode(String(req.query.channel || account.channelCode || 'LOBBY-1'));
+    const channelCode = normalizeChannelCode(String(req.query.channel || account.channelCode || ''));
+    const peerId = req.query.peer ? normalizeUserId(String(req.query.peer)) : null;
+
     store.messages = store.messages.filter((m) => {
+      if (peerId) {
+        if (
+          m.targetType === 'direct' &&
+          ((m.senderId === account.userId && m.targetUserId === peerId) ||
+            (m.senderId === peerId && m.targetUserId === account.userId))
+        ) {
+          return false;
+        }
+        return true;
+      }
       if (m.targetType === 'direct') {
-        return m.senderId !== account.userId && m.targetUserId !== account.userId;
+        return true;
       }
-      if (m.targetType === 'all') {
-        return m.senderId !== account.userId;
+      if (channelCode && isChannelMember(account.userId, channelCode)) {
+        return m.channelCode !== channelCode;
       }
-      return m.channelCode !== channelCode;
+      return true;
     });
     persistStore();
     pruneAudioFiles();
@@ -908,7 +1340,7 @@ async function startServer() {
         client.ws.send(
           JSON.stringify({
             type: 'messages:sync',
-            messages: getMessagesForUser(client.userId, client.channelCode),
+            messages: getMessagesForUser(client.userId),
           })
         );
       }
@@ -935,11 +1367,16 @@ async function startServer() {
       return;
     }
 
+    const validChannel =
+      account.channelCode && isChannelMember(account.userId, account.channelCode)
+        ? account.channelCode
+        : '';
+
     const initialClient: ConnectedClient = {
       ws,
       userId: account.userId,
       displayName: account.displayName,
-      channelCode: account.channelCode || 'LOBBY-1',
+      channelCode: validChannel,
       isTalking: false,
       joinedAt: Date.now(),
     };
@@ -948,16 +1385,20 @@ async function startServer() {
     account.lastSeenAt = Date.now();
     persistStore();
 
+    const friendsState = buildFriendsStateForUser(account.userId);
     ws.send(
       JSON.stringify({
         type: 'session:init',
         userId: account.userId,
         channelCode: initialClient.channelCode,
-        users: buildUserDirectory(),
-        messages: getMessagesForUser(account.userId, initialClient.channelCode),
+        users: friendsState.friends,
+        incomingRequests: friendsState.incoming,
+        outgoingRequests: friendsState.outgoing,
+        channels: getChannelsForUser(account.userId),
+        messages: getMessagesForUser(account.userId),
       })
     );
-    broadcastDirectory();
+    broadcastDirectory(account.userId);
 
     ws.on('message', (rawData) => {
       try {
@@ -968,75 +1409,97 @@ async function startServer() {
         if (!client) return;
 
         if (data.type === 'join') {
-          const channelCode = normalizeChannelCode(
-            String(data.channelCode || account.channelCode || 'LOBBY-1')
-          );
-          client.channelCode = channelCode;
-          account.channelCode = channelCode;
+          const requested = normalizeChannelCode(String(data.channelCode || ''));
+          const nextChannel =
+            requested && isChannelMember(client.userId, requested) ? requested : '';
+          client.channelCode = nextChannel;
+          account.channelCode = nextChannel;
           account.lastSeenAt = Date.now();
           persistStore();
 
+          const state = buildFriendsStateForUser(client.userId);
           ws.send(
             JSON.stringify({
               type: 'session:init',
               userId: client.userId,
-              channelCode,
-              users: buildUserDirectory(),
-              messages: getMessagesForUser(client.userId, channelCode),
+              channelCode: nextChannel,
+              users: state.friends,
+              incomingRequests: state.incoming,
+              outgoingRequests: state.outgoing,
+              channels: getChannelsForUser(client.userId),
+              messages: getMessagesForUser(client.userId),
             })
           );
-          broadcastDirectory();
+          broadcastDirectory(client.userId);
           return;
         }
 
         if (data.type === 'ptt:start') {
-          client.isTalking = true;
           const targetType: VoiceTargetType =
-            data.targetType === 'direct' || data.targetType === 'all'
-              ? data.targetType
-              : 'channel';
+            data.targetType === 'direct' ? 'direct' : 'channel';
           const targetUserId =
             targetType === 'direct' && data.targetUserId
               ? normalizeUserId(String(data.targetUserId)) || undefined
               : undefined;
+          const activeChannel =
+            targetType === 'channel'
+              ? normalizeChannelCode(String(data.channelCode || client.channelCode || '')) || ''
+              : '';
 
+          if (targetType === 'direct') {
+            if (!targetUserId || !areFriends(client.userId, targetUserId)) return;
+          } else {
+            if (!activeChannel || !isChannelMember(client.userId, activeChannel)) return;
+          }
+
+          client.isTalking = true;
           broadcastTargeted(
             targetType,
-            client.channelCode,
+            activeChannel,
             {
               type: 'live:start',
               senderId: client.userId,
               senderName: client.displayName,
               targetType,
               targetUserId,
+              channelCode: activeChannel,
               startedAt: Date.now(),
             },
             { targetUserId, senderId: client.userId, excludeWs: ws }
           );
-          broadcastDirectory();
+          broadcastDirectory(client.userId);
           return;
         }
 
         if (data.type === 'ptt:chunk') {
           if (typeof data.pcmBase64 !== 'string') return;
           const targetType: VoiceTargetType =
-            data.targetType === 'direct' || data.targetType === 'all'
-              ? data.targetType
-              : 'channel';
+            data.targetType === 'direct' ? 'direct' : 'channel';
           const targetUserId =
             targetType === 'direct' && data.targetUserId
               ? normalizeUserId(String(data.targetUserId)) || undefined
               : undefined;
+          const activeChannel =
+            targetType === 'channel'
+              ? normalizeChannelCode(String(data.channelCode || client.channelCode || '')) || ''
+              : '';
+
+          if (targetType === 'direct') {
+            if (!targetUserId || !areFriends(client.userId, targetUserId)) return;
+          } else {
+            if (!activeChannel || !isChannelMember(client.userId, activeChannel)) return;
+          }
 
           broadcastTargeted(
             targetType,
-            client.channelCode,
+            activeChannel,
             {
               type: 'live:chunk',
               senderId: client.userId,
               senderName: client.displayName,
               targetType,
               targetUserId,
+              channelCode: activeChannel,
               pcmBase64: data.pcmBase64,
               sampleRate: Number(data.sampleRate) || 16000,
               seq: Number(data.seq) || 0,
@@ -1049,27 +1512,35 @@ async function startServer() {
         if (data.type === 'ptt:stop') {
           client.isTalking = false;
           const targetType: VoiceTargetType =
-            data.targetType === 'direct' || data.targetType === 'all'
-              ? data.targetType
-              : 'channel';
+            data.targetType === 'direct' ? 'direct' : 'channel';
           const targetUserId =
             targetType === 'direct' && data.targetUserId
               ? normalizeUserId(String(data.targetUserId)) || undefined
               : undefined;
+          const activeChannel =
+            targetType === 'channel'
+              ? normalizeChannelCode(String(data.channelCode || client.channelCode || '')) || ''
+              : '';
 
-          broadcastTargeted(
-            targetType,
-            client.channelCode,
-            {
-              type: 'live:stop',
-              senderId: client.userId,
-              senderName: client.displayName,
+          if (
+            (targetType === 'direct' && targetUserId && areFriends(client.userId, targetUserId)) ||
+            (targetType === 'channel' && activeChannel && isChannelMember(client.userId, activeChannel))
+          ) {
+            broadcastTargeted(
               targetType,
-              targetUserId,
-            },
-            { targetUserId, senderId: client.userId, excludeWs: ws }
-          );
-          broadcastDirectory();
+              activeChannel,
+              {
+                type: 'live:stop',
+                senderId: client.userId,
+                senderName: client.displayName,
+                targetType,
+                targetUserId,
+                channelCode: activeChannel,
+              },
+              { targetUserId, senderId: client.userId, excludeWs: ws }
+            );
+          }
+          broadcastDirectory(client.userId);
           return;
         }
 
@@ -1092,18 +1563,19 @@ async function startServer() {
         }
 
         if (client.isTalking) {
-          broadcastTargeted(
-            'all',
-            client.channelCode,
-            {
-              type: 'live:stop',
-              senderId: client.userId,
-              senderName: client.displayName,
-            },
-            { senderId: client.userId }
-          );
+          for (const other of clients.values()) {
+            if (other.ws.readyState === WebSocket.OPEN) {
+              other.ws.send(
+                JSON.stringify({
+                  type: 'live:stop',
+                  senderId: client.userId,
+                  senderName: client.displayName,
+                })
+              );
+            }
+          }
         }
-        broadcastDirectory();
+        broadcastDirectory(client.userId);
       }
     });
   });

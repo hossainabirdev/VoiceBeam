@@ -71,7 +71,7 @@ export const AcousticMeter: React.FC<{
           <span
             key={idx}
             className={`w-1 h-full rounded-full origin-center transition-transform duration-75 ${
-              active ? 'bg-orange-400' : 'bg-zinc-700'
+              active ? 'bg-orange-500 dark:bg-orange-400' : 'bg-zinc-300 dark:bg-zinc-700'
             }`}
             style={{ transform: `scaleY(${scale.toFixed(2)})` }}
           />

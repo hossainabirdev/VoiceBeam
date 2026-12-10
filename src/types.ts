@@ -1,4 +1,10 @@
-export type VoiceTargetType = 'all' | 'channel' | 'direct';
+export type VoiceTargetType = 'channel' | 'direct';
+
+export type FriendRelationStatus =
+  | 'none'
+  | 'outgoing_pending'
+  | 'incoming_pending'
+  | 'accepted';
 
 export interface AuthUser {
   userId: string;
@@ -16,6 +22,27 @@ export interface UserDirectoryEntry {
   hasPush: boolean;
   channelCode: string;
   lastSeenAt: number;
+}
+
+export interface UserLookupResult {
+  userId: string;
+  displayName: string;
+  relationStatus: FriendRelationStatus;
+  online?: boolean;
+  isTalking?: boolean;
+  hasPush?: boolean;
+}
+
+export interface FriendRequestEntry {
+  userId: string;
+  displayName: string;
+  createdAt: number;
+}
+
+export interface ChannelSummary {
+  code: string;
+  memberCount: number;
+  isCreator: boolean;
 }
 
 export interface VoiceMessage {
@@ -45,5 +72,6 @@ export interface LiveSpeaker {
   senderName: string;
   targetType: VoiceTargetType;
   targetUserId?: string;
+  channelCode?: string;
   startedAt: number;
 }

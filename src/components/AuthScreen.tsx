@@ -1,18 +1,21 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, Lock, User } from 'lucide-react';
+import { Eye, EyeOff, Lock, Moon, Sun, User } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import type { AuthUser } from '../types';
+import type { ThemeMode } from '../hooks/useTheme';
 import { VoiceBeamMark } from './AcousticVisuals';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthScreenProps {
   onAuthenticated: (user: AuthUser) => void;
-  defaultChannel: string;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   onAuthenticated,
-  defaultChannel,
+  theme,
+  onToggleTheme,
 }) => {
   const [mode, setMode] = useState<'login' | 'register'>('register');
   const [userId, setUserId] = useState('');
@@ -51,7 +54,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               userId: cleanId,
               displayName: displayName.trim() || cleanId,
               password,
-              channelCode: defaultChannel,
             }
           : {
               userId: cleanId,
@@ -78,27 +80,39 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   return (
-    <div className="min-h-dvh w-full flex flex-col bg-zinc-950 acoustic-grill text-zinc-100">
-      <header className="h-14 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between max-w-5xl w-full mx-auto">
-        <div className="font-display text-lg font-extrabold tracking-tight text-zinc-100 flex items-center gap-2.5 whitespace-nowrap shrink-0">
-          <VoiceBeamMark className="w-7 h-7 shrink-0" />
-          <span>VoiceBeam</span>
+    <div className="min-h-dvh w-full flex flex-col bg-zinc-50 dark:bg-zinc-950 acoustic-grill text-zinc-950 dark:text-zinc-100">
+      <header className="h-14 border-b border-zinc-200 dark:border-zinc-800/80 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md px-4 sm:px-6">
+        <div className="h-full max-w-5xl w-full mx-auto flex items-center justify-between gap-3">
+          <div className="font-display text-lg font-extrabold tracking-tight text-zinc-950 dark:text-zinc-100 flex items-center gap-2.5 whitespace-nowrap shrink-0">
+            <VoiceBeamMark className="w-7 h-7 shrink-0" />
+            <span>VoiceBeam</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton />
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
         </div>
-        <PWAInstallButton />
       </header>
 
       <main className="flex-1 flex flex-col items-center justify-center px-4 py-8">
-        <div className="w-full max-w-md rounded-3xl border border-zinc-800 bg-zinc-900/95 p-6 sm:p-8 shadow-2xl shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+        <div className="w-full max-w-md rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/95 p-6 sm:p-8 shadow-xl dark:shadow-2xl dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
           <div className="mb-6">
-            <h1 className="font-display text-2xl font-bold text-zinc-100 text-balance">
-              {mode === 'register' ? 'Claim your VoiceBeam ID' : 'Sign in to VoiceBeam'}
+            <h1 className="font-display text-2xl font-bold text-zinc-950 dark:text-zinc-100 text-balance">
+              {mode === 'register' ? 'Claim your private VoiceBeam username' : 'Sign in to VoiceBeam'}
             </h1>
-            <p className="mt-1.5 text-sm text-zinc-400 leading-relaxed">
-              Your User ID identifies your device so anyone can speak directly out of your phone speaker.
+            <p className="mt-1.5 text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
+              Your account stays completely private—no public rooms or user lists. Voice works only with accepted friends or private channels you join by exact name.
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-1 rounded-xl bg-zinc-950 p-1 border border-zinc-800 mb-5">
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-zinc-100 dark:bg-zinc-950 p-1 border border-zinc-200 dark:border-zinc-800 mb-5">
             <button
               type="button"
               onClick={() => {
@@ -107,8 +121,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               }}
               className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                 mode === 'register'
-                  ? 'bg-zinc-800 text-zinc-100'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
               }`}
             >
               Create Account
@@ -121,8 +135,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               }}
               className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                 mode === 'login'
-                  ? 'bg-zinc-800 text-zinc-100'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
               }`}
             >
               Sign In
@@ -131,11 +145,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1.5">
-                Unique User ID
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                Unique Real Username
               </label>
-              <div className="flex items-center rounded-xl border border-zinc-700 bg-zinc-950 focus-within:border-orange-500">
-                <span className="pl-3.5 font-mono text-sm font-bold text-orange-400">@</span>
+              <div className="flex items-center rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 focus-within:border-orange-500">
+                <span className="pl-3.5 font-mono text-sm font-bold text-orange-600 dark:text-orange-400">@</span>
                 <input
                   type="text"
                   required
@@ -144,36 +158,36 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   maxLength={20}
                   autoComplete="username"
                   placeholder="USER_01"
-                  className="w-full min-h-[44px] bg-transparent px-2 py-2.5 font-mono text-sm font-semibold text-zinc-100 placeholder:text-zinc-600 focus:outline-none"
+                  className="w-full min-h-[44px] bg-transparent px-2 py-2.5 font-mono text-sm font-semibold text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none"
                 />
               </div>
             </div>
 
             {mode === 'register' && (
               <div>
-                <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
                   Display Name
                 </label>
                 <div className="relative">
-                  <User className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <User className="w-4 h-4 text-zinc-400 dark:text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                     maxLength={32}
                     placeholder="My Phone"
-                    className="w-full min-h-[44px] rounded-xl border border-zinc-700 bg-zinc-950 pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-orange-500 focus:outline-none"
+                    className="w-full min-h-[44px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 pl-10 pr-3.5 py-2.5 text-sm text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:border-orange-500 focus:outline-none"
                   />
                 </div>
               </div>
             )}
 
             <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
                 Password
               </label>
               <div className="relative">
-                <Lock className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Lock className="w-4 h-4 text-zinc-400 dark:text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
@@ -183,13 +197,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   onChange={(e) => setPassword(e.target.value)}
                   autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                   placeholder="At least 6 characters"
-                  className="w-full min-h-[44px] rounded-xl border border-zinc-700 bg-zinc-950 pl-10 pr-11 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-orange-500 focus:outline-none"
+                  className="w-full min-h-[44px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 pl-10 pr-11 py-2.5 text-sm text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:border-orange-500 focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] flex items-center justify-center text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -197,7 +211,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </div>
 
             {error && (
-              <p role="alert" className="text-xs text-amber-400 bg-amber-950/50 border border-amber-500/30 rounded-xl px-3.5 py-2.5">
+              <p role="alert" className="text-xs text-amber-800 dark:text-amber-300 bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-500/30 rounded-xl px-3.5 py-2.5">
                 {error}
               </p>
             )}
@@ -216,8 +230,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </form>
         </div>
 
-        <p className="mt-5 text-xs text-zinc-500 text-center max-w-md">
-          Direct @ID routing · Max speaker boost · Offline push wake-up
+        <p className="mt-5 text-xs text-zinc-500 dark:text-zinc-400 text-center max-w-md">
+          Exact username search · Friend requests · Private channels · Auto-clears after listening
         </p>
       </main>
     </div>

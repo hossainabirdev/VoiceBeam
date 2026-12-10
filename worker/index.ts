@@ -8,7 +8,7 @@ export interface Env {
   VAPID_PRIVATE_KEY?: string;
 }
 
-type VoiceTargetType = 'all' | 'channel' | 'direct';
+type VoiceTargetType = 'channel' | 'direct';
 
 type AccountRow = {
   user_id: string;
@@ -42,6 +42,27 @@ type MessageRow = {
   audio_url: string;
   kind: 'voice' | 'live-archive';
   waveform: string;
+};
+
+type FriendshipRow = {
+  pair_key: string;
+  from_id: string;
+  to_id: string;
+  status: 'pending' | 'accepted';
+  created_at: number;
+  updated_at: number;
+};
+
+type ChannelRow = {
+  code: string;
+  creator_id: string;
+  created_at: number;
+};
+
+type ChannelMemberRow = {
+  channel_code: string;
+  user_id: string;
+  joined_at: number;
 };
 
 interface VoiceMessageRecord {
@@ -230,14 +251,14 @@ function parseCookies(cookieHeader: string | null): Record<string, string> {
   return result;
 }
 
-function normalizeChannelCode(raw: string): string {
-  return (
-    raw
-      .trim()
-      .toUpperCase()
-      .replace(/[^A-Z0-9-]/g, '')
-      .slice(0, 24) || 'LOBBY-1'
-  );
+function normalizeChannelCode(raw: string): string | null {
+  const cleaned = raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '')
+    .slice(0, 24);
+  if (cleaned.length < 3) return null;
+  return cleaned;
 }
 
 function normalizeUserId(raw: string): string | null {
@@ -453,12 +474,85 @@ export class VoiceRelayDO extends DurableObject<Env> {
         kind TEXT NOT NULL,
         waveform TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS friendships (
+        pair_key TEXT PRIMARY KEY,
+        from_id TEXT NOT NULL,
+        to_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS channels (
+        code TEXT PRIMARY KEY,
+        creator_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS channel_members (
+        channel_code TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        joined_at INTEGER NOT NULL,
+        PRIMARY KEY (channel_code, user_id)
+      );
       CREATE TABLE IF NOT EXISTS audio_clips (
         id TEXT PRIMARY KEY,
         data BLOB NOT NULL,
         created_at INTEGER NOT NULL
       );
     `);
+  }
+
+  private getPairKey(a: string, b: string): string {
+    return a < b ? `${a}::${b}` : `${b}::${a}`;
+  }
+
+  private getFriendship(a: string, b: string): FriendshipRow | undefined {
+    if (!a || !b || a === b) return undefined;
+    return this.sql
+      .exec<FriendshipRow>('SELECT * FROM friendships WHERE pair_key = ?', this.getPairKey(a, b))
+      .toArray()[0];
+  }
+
+  private areFriends(a: string, b: string): boolean {
+    return this.getFriendship(a, b)?.status === 'accepted';
+  }
+
+  private isChannelMember(userId: string, channelCode: string): boolean {
+    if (!userId || !channelCode) return false;
+    const row = this.sql
+      .exec<{ user_id: string }>(
+        'SELECT user_id FROM channel_members WHERE channel_code = ? AND user_id = ?',
+        channelCode,
+        userId
+      )
+      .toArray()[0];
+    return Boolean(row);
+  }
+
+  private getChannelsForUser(userId: string) {
+    const joinedRows = this.sql
+      .exec<{ code: string; creator_id: string }>(
+        `SELECT c.code, c.creator_id
+         FROM channels c
+         INNER JOIN channel_members m ON c.code = m.channel_code
+         WHERE m.user_id = ?
+         ORDER BY c.code ASC`,
+        userId
+      )
+      .toArray();
+
+    return joinedRows.map((ch) => {
+      const cntRow = this.sql
+        .exec<{ cnt: number }>(
+          'SELECT COUNT(*) as cnt FROM channel_members WHERE channel_code = ?',
+          ch.code
+        )
+        .toArray()[0];
+      return {
+        code: ch.code,
+        memberCount: cntRow?.cnt || 1,
+        isCreator: ch.creator_id === userId,
+      };
+    });
   }
 
   private getSessionSecret(): string {
@@ -572,24 +666,45 @@ export class VoiceRelayDO extends DurableObject<Env> {
     };
   }
 
-  private getMessagesForUser(userId: string, channelCode: string): VoiceMessageRecord[] {
+  private getMessagesForUser(userId: string): VoiceMessageRecord[] {
     const rows = this.sql
-      .exec<MessageRow>(
-        `SELECT * FROM messages
-         WHERE target_type = 'all'
-            OR (target_type = 'direct' AND (sender_id = ? OR target_user_id = ?))
-            OR (target_type = 'channel' AND channel_code = ?)
-         ORDER BY created_at DESC LIMIT 50`,
-        userId,
-        userId,
-        channelCode
-      )
+      .exec<MessageRow>('SELECT * FROM messages ORDER BY created_at DESC LIMIT 120')
       .toArray()
       .reverse();
-    return rows.map((r) => this.rowToMessage(r));
+
+    return rows
+      .filter((r) => this.canUserAccessMessage(userId, r))
+      .slice(-60)
+      .map((r) => this.rowToMessage(r));
   }
 
-  private buildUserDirectory() {
+  private canUserAccessMessage(userId: string, m: MessageRow): boolean {
+    if (m.target_type === 'direct') {
+      const peerId = m.sender_id === userId ? m.target_user_id : m.sender_id;
+      return Boolean(
+        (m.sender_id === userId || m.target_user_id === userId) &&
+          peerId &&
+          this.areFriends(userId, peerId)
+      );
+    }
+    return Boolean(m.channel_code) && this.isChannelMember(userId, m.channel_code);
+  }
+
+  private canClientReceive(
+    att: WsAttachment,
+    targetType: VoiceTargetType,
+    channelCode: string,
+    targetUserId?: string,
+    senderId?: string
+  ): boolean {
+    if (targetType === 'direct') {
+      if (!targetUserId || !senderId || !this.areFriends(senderId, targetUserId)) return false;
+      return att.userId === targetUserId || att.userId === senderId;
+    }
+    return Boolean(channelCode) && this.isChannelMember(att.userId, channelCode);
+  }
+
+  private buildFriendsStateForUser(ownerId: string) {
     const onlineByUser = new Map<string, WsAttachment>();
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as WsAttachment | null;
@@ -598,7 +713,14 @@ export class VoiceRelayDO extends DurableObject<Env> {
       }
     }
 
-    const accounts = this.sql.exec<AccountRow>('SELECT * FROM accounts').toArray();
+    const fRows = this.sql
+      .exec<FriendshipRow>(
+        'SELECT * FROM friendships WHERE from_id = ? OR to_id = ?',
+        ownerId,
+        ownerId
+      )
+      .toArray();
+
     const subs = new Set(
       this.sql
         .exec<{ user_id: string }>('SELECT user_id FROM subscriptions')
@@ -606,38 +728,100 @@ export class VoiceRelayDO extends DurableObject<Env> {
         .map((s) => s.user_id)
     );
 
-    const list = accounts.map((acc) => {
-      const active = onlineByUser.get(acc.user_id);
-      return {
-        userId: acc.user_id,
-        displayName: active?.displayName || acc.display_name,
-        online: Boolean(active),
-        isTalking: Boolean(active?.isTalking),
-        hasPush: subs.has(acc.user_id),
-        channelCode: active?.channelCode || acc.channel_code || 'LOBBY-1',
-        lastSeenAt: active ? Date.now() : acc.last_seen_at || 0,
-      };
-    });
+    const friends: Array<{
+      userId: string;
+      displayName: string;
+      online: boolean;
+      isTalking: boolean;
+      hasPush: boolean;
+      channelCode: string;
+      lastSeenAt: number;
+    }> = [];
+    const incoming: Array<{ userId: string; displayName: string; createdAt: number }> = [];
+    const outgoing: Array<{ userId: string; displayName: string; createdAt: number }> = [];
 
-    list.sort((a, b) => {
+    for (const f of fRows) {
+      const otherId = f.from_id === ownerId ? f.to_id : f.from_id;
+      const acc = this.sql
+        .exec<AccountRow>('SELECT * FROM accounts WHERE user_id = ?', otherId)
+        .toArray()[0];
+      if (!acc) continue;
+
+      if (f.status === 'accepted') {
+        const active = onlineByUser.get(acc.user_id);
+        friends.push({
+          userId: acc.user_id,
+          displayName: active?.displayName || acc.display_name,
+          online: Boolean(active),
+          isTalking: Boolean(active?.isTalking),
+          hasPush: subs.has(acc.user_id),
+          channelCode: '',
+          lastSeenAt: active ? Date.now() : acc.last_seen_at || 0,
+        });
+      } else if (f.to_id === ownerId) {
+        incoming.push({
+          userId: acc.user_id,
+          displayName: acc.display_name,
+          createdAt: f.created_at,
+        });
+      } else {
+        outgoing.push({
+          userId: acc.user_id,
+          displayName: acc.display_name,
+          createdAt: f.created_at,
+        });
+      }
+    }
+
+    friends.sort((a, b) => {
       if (a.online !== b.online) return a.online ? -1 : 1;
       return b.lastSeenAt - a.lastSeenAt;
     });
-    return list;
+    incoming.sort((a, b) => b.createdAt - a.createdAt);
+    outgoing.sort((a, b) => b.createdAt - a.createdAt);
+
+    return { friends, incoming, outgoing };
   }
 
-  private broadcastDirectory(): void {
-    const payload = JSON.stringify({
-      type: 'users:update',
-      users: this.buildUserDirectory(),
-    });
+  private broadcastFriendsForAffected(userIds?: string[]): void {
+    const filterSet = userIds ? new Set(userIds) : null;
     for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as WsAttachment | null;
+      if (!att) continue;
+      if (filterSet && !filterSet.has(att.userId)) continue;
+      const state = this.buildFriendsStateForUser(att.userId);
       try {
-        ws.send(payload);
+        ws.send(
+          JSON.stringify({
+            type: 'users:update',
+            users: state.friends,
+            incomingRequests: state.incoming,
+            outgoingRequests: state.outgoing,
+          })
+        );
       } catch {
         // ignore closed sockets
       }
     }
+  }
+
+  private broadcastDirectory(changedUserId?: string): void {
+    if (!changedUserId) {
+      this.broadcastFriendsForAffected();
+      return;
+    }
+    const rows = this.sql
+      .exec<{ from_id: string; to_id: string }>(
+        'SELECT from_id, to_id FROM friendships WHERE from_id = ? OR to_id = ?',
+        changedUserId,
+        changedUserId
+      )
+      .toArray();
+    const affected = [changedUserId];
+    for (const r of rows) {
+      affected.push(r.from_id === changedUserId ? r.to_id : r.from_id);
+    }
+    this.broadcastFriendsForAffected(affected);
   }
 
   private broadcastTargeted(
@@ -651,12 +835,15 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (options?.excludeWs && ws === options.excludeWs) continue;
       const att = ws.deserializeAttachment() as WsAttachment | null;
       if (!att) continue;
-      const matches =
-        targetType === 'all' ||
-        (targetType === 'direct' &&
-          (att.userId === options?.targetUserId || att.userId === options?.senderId)) ||
-        (targetType === 'channel' && att.channelCode === channelCode);
-      if (matches) {
+      if (
+        this.canClientReceive(
+          att,
+          targetType,
+          channelCode,
+          options?.targetUserId,
+          options?.senderId
+        )
+      ) {
         try {
           ws.send(serialized);
         } catch {
@@ -680,10 +867,15 @@ export class VoiceRelayDO extends DurableObject<Env> {
       const pair = new WebSocketPair();
       const [clientWs, serverWs] = Object.values(pair);
 
+      const validChannel =
+        account.channel_code && this.isChannelMember(account.user_id, account.channel_code)
+          ? account.channel_code
+          : '';
+
       const att: WsAttachment = {
         userId: account.user_id,
         displayName: account.display_name,
-        channelCode: account.channel_code || 'LOBBY-1',
+        channelCode: validChannel,
         isTalking: false,
       };
 
@@ -696,16 +888,20 @@ export class VoiceRelayDO extends DurableObject<Env> {
         account.user_id
       );
 
+      const friendsState = this.buildFriendsStateForUser(account.user_id);
       serverWs.send(
         JSON.stringify({
           type: 'session:init',
           userId: account.user_id,
           channelCode: att.channelCode,
-          users: this.buildUserDirectory(),
-          messages: this.getMessagesForUser(account.user_id, att.channelCode),
+          users: friendsState.friends,
+          incomingRequests: friendsState.incoming,
+          outgoingRequests: friendsState.outgoing,
+          channels: this.getChannelsForUser(account.user_id),
+          messages: this.getMessagesForUser(account.user_id),
         })
       );
-      this.broadcastDirectory();
+      this.broadcastDirectory(account.user_id);
 
       return new Response(null, { status: 101, webSocket: clientWs });
     }
@@ -767,7 +963,6 @@ export class VoiceRelayDO extends DurableObject<Env> {
       }
 
       const cleanName = String(body.displayName || cleanId).trim().slice(0, 32) || cleanId;
-      const cleanChannel = normalizeChannelCode(String(body.channelCode || 'LOBBY-1'));
       const pwHash = await hashPassword(body.password);
       const now = Date.now();
 
@@ -776,20 +971,19 @@ export class VoiceRelayDO extends DurableObject<Env> {
         cleanId,
         cleanName,
         pwHash,
-        cleanChannel,
+        '',
         now,
         now
       );
 
       const token = await signSessionToken(cleanId, this.getSessionSecret());
-      this.broadcastDirectory();
 
       return Response.json(
         {
           user: {
             userId: cleanId,
             displayName: cleanName,
-            channelCode: cleanChannel,
+            channelCode: '',
             createdAt: now,
             lastSeenAt: now,
           },
@@ -868,10 +1062,16 @@ export class VoiceRelayDO extends DurableObject<Env> {
         typeof body.displayName === 'string' && body.displayName.trim()
           ? body.displayName.trim().slice(0, 32)
           : account.display_name;
-      const nextChannel =
-        typeof body.channelCode === 'string' && body.channelCode.trim()
-          ? normalizeChannelCode(body.channelCode)
-          : account.channel_code;
+
+      let nextChannel = account.channel_code;
+      if (typeof body.channelCode === 'string') {
+        const requested = normalizeChannelCode(body.channelCode);
+        if (requested && this.isChannelMember(account.user_id, requested)) {
+          nextChannel = requested;
+        } else if (!body.channelCode.trim()) {
+          nextChannel = '';
+        }
+      }
 
       const now = Date.now();
       this.sql.exec(
@@ -898,7 +1098,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         }
       }
 
-      this.broadcastDirectory();
+      this.broadcastDirectory(account.user_id);
       return Response.json({
         user: {
           userId: account.user_id,
@@ -910,8 +1110,336 @@ export class VoiceRelayDO extends DurableObject<Env> {
       });
     }
 
-    if (pathname === '/api/users' && request.method === 'GET') {
-      return Response.json({ users: this.buildUserDirectory() });
+    if (pathname === '/api/friends' && request.method === 'GET') {
+      return Response.json(this.buildFriendsStateForUser(account.user_id));
+    }
+
+    if (pathname === '/api/users/lookup' && request.method === 'GET') {
+      const cleanId = normalizeUserId(String(url.searchParams.get('id') || ''));
+      if (!cleanId) {
+        return Response.json(
+          { error: 'Enter the exact real username (3–20 characters).' },
+          { status: 400 }
+        );
+      }
+      if (cleanId === account.user_id) {
+        return Response.json({ error: 'That is your own username.' }, { status: 400 });
+      }
+      const found = this.sql
+        .exec<AccountRow>('SELECT * FROM accounts WHERE user_id = ?', cleanId)
+        .toArray()[0];
+      if (!found) {
+        return Response.json(
+          { error: `No account exists with exact username @${cleanId}.` },
+          { status: 404 }
+        );
+      }
+
+      const rel = this.getFriendship(account.user_id, cleanId);
+      const relationStatus = !rel
+        ? 'none'
+        : rel.status === 'accepted'
+          ? 'accepted'
+          : rel.from_id === account.user_id
+            ? 'outgoing_pending'
+            : 'incoming_pending';
+
+      let online = false;
+      let isTalking = false;
+      let hasPush = false;
+      if (relationStatus === 'accepted') {
+        for (const ws of this.ctx.getWebSockets(cleanId)) {
+          const att = ws.deserializeAttachment() as WsAttachment | null;
+          if (att?.userId === cleanId) {
+            online = true;
+            if (att.isTalking) isTalking = true;
+          }
+        }
+        const subRow = this.sql
+          .exec<{ user_id: string }>('SELECT user_id FROM subscriptions WHERE user_id = ?', cleanId)
+          .toArray()[0];
+        hasPush = Boolean(subRow);
+      }
+
+      return Response.json({
+        user: {
+          userId: found.user_id,
+          displayName: found.display_name,
+          relationStatus,
+          ...(relationStatus === 'accepted' ? { online, isTalking, hasPush } : {}),
+        },
+      });
+    }
+
+    if (pathname === '/api/friends/request' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as { userId?: string };
+      const cleanId = normalizeUserId(String(body.userId || ''));
+      if (!cleanId) {
+        return Response.json(
+          { error: 'Enter the exact real username (3–20 characters).' },
+          { status: 400 }
+        );
+      }
+      if (cleanId === account.user_id) {
+        return Response.json(
+          { error: 'You cannot send a friend request to yourself.' },
+          { status: 400 }
+        );
+      }
+      const found = this.sql
+        .exec<{ user_id: string }>('SELECT user_id FROM accounts WHERE user_id = ?', cleanId)
+        .toArray()[0];
+      if (!found) {
+        return Response.json(
+          { error: `No account exists with exact username @${cleanId}.` },
+          { status: 404 }
+        );
+      }
+
+      const key = this.getPairKey(account.user_id, cleanId);
+      const existing = this.getFriendship(account.user_id, cleanId);
+      const now = Date.now();
+
+      if (existing) {
+        if (existing.status === 'accepted') {
+          return Response.json({
+            ok: true,
+            status: 'accepted',
+            ...this.buildFriendsStateForUser(account.user_id),
+          });
+        }
+        if (existing.to_id === account.user_id) {
+          this.sql.exec(
+            'UPDATE friendships SET status = ?, updated_at = ? WHERE pair_key = ?',
+            'accepted',
+            now,
+            key
+          );
+          this.broadcastFriendsForAffected([account.user_id, cleanId]);
+          return Response.json({
+            ok: true,
+            status: 'accepted',
+            ...this.buildFriendsStateForUser(account.user_id),
+          });
+        }
+        return Response.json({
+          ok: true,
+          status: 'outgoing_pending',
+          ...this.buildFriendsStateForUser(account.user_id),
+        });
+      }
+
+      this.sql.exec(
+        'INSERT INTO friendships (pair_key, from_id, to_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        key,
+        account.user_id,
+        cleanId,
+        'pending',
+        now,
+        now
+      );
+      this.broadcastFriendsForAffected([account.user_id, cleanId]);
+      return Response.json({
+        ok: true,
+        status: 'outgoing_pending',
+        ...this.buildFriendsStateForUser(account.user_id),
+      });
+    }
+
+    if (pathname === '/api/friends/accept' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as { userId?: string };
+      const cleanId = normalizeUserId(String(body.userId || ''));
+      if (!cleanId) {
+        return Response.json({ error: 'Invalid username.' }, { status: 400 });
+      }
+      const key = this.getPairKey(account.user_id, cleanId);
+      const existing = this.getFriendship(account.user_id, cleanId);
+      if (!existing || existing.status !== 'pending' || existing.to_id !== account.user_id) {
+        return Response.json(
+          { error: 'No pending friend request from that user.' },
+          { status: 404 }
+        );
+      }
+      this.sql.exec(
+        'UPDATE friendships SET status = ?, updated_at = ? WHERE pair_key = ?',
+        'accepted',
+        Date.now(),
+        key
+      );
+      this.broadcastFriendsForAffected([account.user_id, cleanId]);
+      return Response.json({ ok: true, ...this.buildFriendsStateForUser(account.user_id) });
+    }
+
+    if (pathname === '/api/friends/decline' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as { userId?: string };
+      const cleanId = normalizeUserId(String(body.userId || ''));
+      if (!cleanId) {
+        return Response.json({ error: 'Invalid username.' }, { status: 400 });
+      }
+      const key = this.getPairKey(account.user_id, cleanId);
+      const existing = this.getFriendship(account.user_id, cleanId);
+      if (existing && existing.status === 'pending') {
+        this.sql.exec('DELETE FROM friendships WHERE pair_key = ?', key);
+        this.broadcastFriendsForAffected([account.user_id, cleanId]);
+      }
+      return Response.json({ ok: true, ...this.buildFriendsStateForUser(account.user_id) });
+    }
+
+    if (pathname.startsWith('/api/friends/') && request.method === 'DELETE') {
+      const rawId = decodeURIComponent(pathname.slice('/api/friends/'.length));
+      const cleanId = normalizeUserId(rawId);
+      if (!cleanId) {
+        return Response.json({ error: 'Invalid username.' }, { status: 400 });
+      }
+      const key = this.getPairKey(account.user_id, cleanId);
+      const existing = this.getFriendship(account.user_id, cleanId);
+      if (existing) {
+        this.sql.exec('DELETE FROM friendships WHERE pair_key = ?', key);
+        this.broadcastFriendsForAffected([account.user_id, cleanId]);
+      }
+      return Response.json({ ok: true, ...this.buildFriendsStateForUser(account.user_id) });
+    }
+
+    if (pathname === '/api/channels' && request.method === 'GET') {
+      return Response.json({ channels: this.getChannelsForUser(account.user_id) });
+    }
+
+    if (pathname === '/api/channels/create' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as { code?: string };
+      const cleanCode = normalizeChannelCode(String(body.code || ''));
+      if (!cleanCode || cleanCode.length < 4) {
+        return Response.json(
+          { error: 'Channel name must be 4–24 characters (letters, numbers, or -).' },
+          { status: 400 }
+        );
+      }
+      const existing = this.sql
+        .exec<ChannelRow>('SELECT * FROM channels WHERE code = ?', cleanCode)
+        .toArray()[0];
+      if (existing) {
+        return Response.json(
+          { error: `Channel #${cleanCode} already exists. Use "Join Exact Channel" to join it.` },
+          { status: 409 }
+        );
+      }
+
+      const now = Date.now();
+      this.sql.exec(
+        'INSERT INTO channels (code, creator_id, created_at) VALUES (?, ?, ?)',
+        cleanCode,
+        account.user_id,
+        now
+      );
+      this.sql.exec(
+        'INSERT INTO channel_members (channel_code, user_id, joined_at) VALUES (?, ?, ?)',
+        cleanCode,
+        account.user_id,
+        now
+      );
+      this.sql.exec(
+        'UPDATE accounts SET channel_code = ? WHERE user_id = ?',
+        cleanCode,
+        account.user_id
+      );
+      for (const ws of this.ctx.getWebSockets(account.user_id)) {
+        const att = ws.deserializeAttachment() as WsAttachment | null;
+        if (att) {
+          att.channelCode = cleanCode;
+          ws.serializeAttachment(att);
+        }
+      }
+      return Response.json(
+        {
+          ok: true,
+          channelCode: cleanCode,
+          channels: this.getChannelsForUser(account.user_id),
+        },
+        { status: 201 }
+      );
+    }
+
+    if (pathname === '/api/channels/join' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as { code?: string };
+      const cleanCode = normalizeChannelCode(String(body.code || ''));
+      if (!cleanCode) {
+        return Response.json({ error: 'Enter the exact full channel name.' }, { status: 400 });
+      }
+      const existing = this.sql
+        .exec<ChannelRow>('SELECT * FROM channels WHERE code = ?', cleanCode)
+        .toArray()[0];
+      if (!existing) {
+        return Response.json(
+          { error: `No channel found with exact name #${cleanCode}.` },
+          { status: 404 }
+        );
+      }
+      this.sql.exec(
+        'INSERT OR IGNORE INTO channel_members (channel_code, user_id, joined_at) VALUES (?, ?, ?)',
+        cleanCode,
+        account.user_id,
+        Date.now()
+      );
+      this.sql.exec(
+        'UPDATE accounts SET channel_code = ? WHERE user_id = ?',
+        cleanCode,
+        account.user_id
+      );
+      for (const ws of this.ctx.getWebSockets(account.user_id)) {
+        const att = ws.deserializeAttachment() as WsAttachment | null;
+        if (att) {
+          att.channelCode = cleanCode;
+          ws.serializeAttachment(att);
+        }
+      }
+      return Response.json({
+        ok: true,
+        channelCode: cleanCode,
+        channels: this.getChannelsForUser(account.user_id),
+      });
+    }
+
+    if (pathname === '/api/channels/leave' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as { code?: string };
+      const cleanCode = normalizeChannelCode(String(body.code || ''));
+      if (!cleanCode) {
+        return Response.json({ error: 'Invalid channel name.' }, { status: 400 });
+      }
+      this.sql.exec(
+        'DELETE FROM channel_members WHERE channel_code = ? AND user_id = ?',
+        cleanCode,
+        account.user_id
+      );
+      const cntRow = this.sql
+        .exec<{ cnt: number }>(
+          'SELECT COUNT(*) as cnt FROM channel_members WHERE channel_code = ?',
+          cleanCode
+        )
+        .toArray()[0];
+      if (!cntRow || cntRow.cnt === 0) {
+        this.sql.exec('DELETE FROM channels WHERE code = ?', cleanCode);
+      }
+
+      const remaining = this.getChannelsForUser(account.user_id);
+      const nextCode =
+        account.channel_code === cleanCode ? remaining[0]?.code || '' : account.channel_code;
+
+      this.sql.exec(
+        'UPDATE accounts SET channel_code = ? WHERE user_id = ?',
+        nextCode,
+        account.user_id
+      );
+      for (const ws of this.ctx.getWebSockets(account.user_id)) {
+        const att = ws.deserializeAttachment() as WsAttachment | null;
+        if (att) {
+          att.channelCode = nextCode;
+          ws.serializeAttachment(att);
+        }
+      }
+      return Response.json({
+        ok: true,
+        channelCode: nextCode,
+        channels: remaining,
+      });
     }
 
     if (pathname === '/api/push/subscribe' && request.method === 'POST') {
@@ -929,9 +1457,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
       ) {
         return Response.json({ error: 'Missing required subscription fields' }, { status: 400 });
       }
-      const cleanChannel = normalizeChannelCode(
-        String(body.channelCode || account.channel_code || 'LOBBY-1')
-      );
+      const requested = normalizeChannelCode(String(body.channelCode || account.channel_code || ''));
+      const cleanChannel =
+        requested && this.isChannelMember(account.user_id, requested) ? requested : '';
       this.sql.exec(
         `INSERT OR REPLACE INTO subscriptions (user_id, display_name, channel_code, endpoint, p256dh, auth, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -943,13 +1471,13 @@ export class VoiceRelayDO extends DurableObject<Env> {
         body.subscription.keys.auth,
         Date.now()
       );
-      this.broadcastDirectory();
+      this.broadcastDirectory(account.user_id);
       return Response.json({ ok: true, userId: account.user_id, channelCode: cleanChannel });
     }
 
     if (pathname === '/api/push/unsubscribe' && request.method === 'POST') {
       this.sql.exec('DELETE FROM subscriptions WHERE user_id = ?', account.user_id);
-      this.broadcastDirectory();
+      this.broadcastDirectory(account.user_id);
       return Response.json({ ok: true });
     }
 
@@ -969,18 +1497,45 @@ export class VoiceRelayDO extends DurableObject<Env> {
         return Response.json({ error: 'Invalid voice payload' }, { status: 400 });
       }
 
-      const cleanChannel = normalizeChannelCode(
-        String(body.channelCode || account.channel_code || 'LOBBY-1')
-      );
       const cleanTargetType: VoiceTargetType =
-        body.targetType === 'direct' || body.targetType === 'all' ? body.targetType : 'channel';
+        body.targetType === 'direct' ? 'direct' : 'channel';
+      const cleanChannel =
+        cleanTargetType === 'channel'
+          ? normalizeChannelCode(String(body.channelCode || account.channel_code || '')) || ''
+          : '';
       const cleanTargetUserId =
         cleanTargetType === 'direct' && body.targetUserId
           ? normalizeUserId(String(body.targetUserId)) || undefined
           : undefined;
 
-      if (cleanTargetType === 'direct' && !cleanTargetUserId) {
-        return Response.json({ error: 'Select a valid target User ID.' }, { status: 400 });
+      if (cleanTargetType === 'direct') {
+        if (!cleanTargetUserId) {
+          return Response.json({ error: 'Select a valid target username.' }, { status: 400 });
+        }
+        const targetExists = this.sql
+          .exec<{ user_id: string }>('SELECT user_id FROM accounts WHERE user_id = ?', cleanTargetUserId)
+          .toArray()[0];
+        if (!targetExists) {
+          return Response.json(
+            { error: `Username @${cleanTargetUserId} does not exist.` },
+            { status: 404 }
+          );
+        }
+        if (!this.areFriends(account.user_id, cleanTargetUserId)) {
+          return Response.json(
+            {
+              error: `Send a friend request and wait for @${cleanTargetUserId} to accept before talking.`,
+            },
+            { status: 403 }
+          );
+        }
+      } else {
+        if (!cleanChannel || !this.isChannelMember(account.user_id, cleanChannel)) {
+          return Response.json(
+            { error: 'Create or join this channel by exact name before sending voice here.' },
+            { status: 403 }
+          );
+        }
       }
 
       const msgId =
@@ -1079,9 +1634,13 @@ export class VoiceRelayDO extends DurableObject<Env> {
       const allSubs = this.sql.exec<SubRow>('SELECT * FROM subscriptions').toArray();
       const targetSubs = allSubs.filter((s) => {
         if (s.user_id === account.user_id) return false;
-        if (cleanTargetType === 'all') return true;
-        if (cleanTargetType === 'direct') return s.user_id === cleanTargetUserId;
-        return s.channel_code === cleanChannel;
+        if (cleanTargetType === 'direct') {
+          return (
+            s.user_id === cleanTargetUserId &&
+            this.areFriends(account.user_id, s.user_id)
+          );
+        }
+        return this.isChannelMember(s.user_id, cleanChannel);
       });
 
       let pushSent = 0;
@@ -1090,9 +1649,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         const scopeLabel =
           cleanTargetType === 'direct'
             ? 'Direct Voice'
-            : cleanTargetType === 'all'
-              ? 'Broadcast'
-              : cleanChannel;
+            : cleanChannel;
         const pushPayload = JSON.stringify({
           type: 'voice:push',
           msgId,
@@ -1133,18 +1690,36 @@ export class VoiceRelayDO extends DurableObject<Env> {
         targetUserId?: string;
       };
 
-      const cleanChannel = normalizeChannelCode(
-        String(body.channelCode || account.channel_code || 'LOBBY-1')
-      );
       const cleanTargetType: VoiceTargetType =
-        body.targetType === 'direct' || body.targetType === 'all' ? body.targetType : 'channel';
+        body.targetType === 'direct' ? 'direct' : 'channel';
+      const cleanChannel =
+        cleanTargetType === 'channel'
+          ? normalizeChannelCode(String(body.channelCode || account.channel_code || '')) || ''
+          : '';
       const cleanTargetUserId =
         cleanTargetType === 'direct' && body.targetUserId
           ? normalizeUserId(String(body.targetUserId)) || undefined
           : undefined;
 
-      if (cleanTargetType === 'direct' && !cleanTargetUserId) {
-        return Response.json({ error: 'Select a valid target User ID.' }, { status: 400 });
+      if (cleanTargetType === 'direct') {
+        if (!cleanTargetUserId) {
+          return Response.json({ error: 'Select a valid target username.' }, { status: 400 });
+        }
+        if (!this.areFriends(account.user_id, cleanTargetUserId)) {
+          return Response.json(
+            {
+              error: `Friend request must be accepted by @${cleanTargetUserId} before ringing.`,
+            },
+            { status: 403 }
+          );
+        }
+      } else {
+        if (!cleanChannel || !this.isChannelMember(account.user_id, cleanChannel)) {
+          return Response.json(
+            { error: 'Create or join this channel by exact name before ringing.' },
+            { status: 403 }
+          );
+        }
       }
 
       const now = Date.now();
@@ -1166,9 +1741,13 @@ export class VoiceRelayDO extends DurableObject<Env> {
       const allSubs = this.sql.exec<SubRow>('SELECT * FROM subscriptions').toArray();
       const targetSubs = allSubs.filter((s) => {
         if (s.user_id === account.user_id) return false;
-        if (cleanTargetType === 'all') return true;
-        if (cleanTargetType === 'direct') return s.user_id === cleanTargetUserId;
-        return s.channel_code === cleanChannel;
+        if (cleanTargetType === 'direct') {
+          return (
+            s.user_id === cleanTargetUserId &&
+            this.areFriends(account.user_id, s.user_id)
+          );
+        }
+        return this.isChannelMember(s.user_id, cleanChannel);
       });
 
       let pushSent = 0;
@@ -1177,9 +1756,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         const scopeLabel =
           cleanTargetType === 'direct'
             ? 'Direct Ring'
-            : cleanTargetType === 'all'
-              ? 'Broadcast Ring'
-              : cleanChannel;
+            : cleanChannel;
         const pushPayload = JSON.stringify({
           type: 'ring:push',
           msgId: `ring-${now}`,
@@ -1221,15 +1798,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
         .exec<MessageRow>('SELECT * FROM messages WHERE id = ?', msgId)
         .toArray()[0];
 
-      if (msg) {
-        const allowed =
-          msg.target_type === 'all' ||
-          (msg.target_type === 'direct' &&
-            (msg.sender_id === account.user_id || msg.target_user_id === account.user_id)) ||
-          (msg.target_type === 'channel' && msg.channel_code === account.channel_code);
-        if (!allowed) {
-          return new Response(null, { status: 403 });
-        }
+      if (msg && !this.canUserAccessMessage(account.user_id, msg)) {
+        return new Response(null, { status: 403 });
       }
 
       const clip = this.sql
@@ -1248,18 +1818,28 @@ export class VoiceRelayDO extends DurableObject<Env> {
 
     if (pathname === '/api/messages' && request.method === 'DELETE') {
       const ch = normalizeChannelCode(
-        url.searchParams.get('channel') || account.channel_code || 'LOBBY-1'
+        url.searchParams.get('channel') || account.channel_code || ''
       );
-      this.sql.exec(
-        `DELETE FROM messages
-         WHERE (target_type = 'direct' AND (sender_id = ? OR target_user_id = ?))
-            OR (target_type = 'all' AND sender_id = ?)
-            OR (target_type = 'channel' AND channel_code = ?)`,
-        account.user_id,
-        account.user_id,
-        account.user_id,
-        ch
-      );
+      const peer = url.searchParams.get('peer');
+      const cleanPeer = peer ? normalizeUserId(peer) : null;
+
+      if (cleanPeer) {
+        this.sql.exec(
+          `DELETE FROM messages
+           WHERE target_type = 'direct'
+             AND ((sender_id = ? AND target_user_id = ?) OR (sender_id = ? AND target_user_id = ?))`,
+          account.user_id,
+          cleanPeer,
+          cleanPeer,
+          account.user_id
+        );
+      } else if (ch && this.isChannelMember(account.user_id, ch)) {
+        this.sql.exec(
+          `DELETE FROM messages
+           WHERE target_type = 'channel' AND channel_code = ?`,
+          ch
+        );
+      }
       this.sql.exec('DELETE FROM audio_clips WHERE id NOT IN (SELECT id FROM messages)');
 
       for (const ws of this.ctx.getWebSockets()) {
@@ -1269,7 +1849,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           ws.send(
             JSON.stringify({
               type: 'messages:sync',
-              messages: this.getMessagesForUser(att.userId, att.channelCode),
+              messages: this.getMessagesForUser(att.userId),
             })
           );
         } catch {
@@ -1297,7 +1877,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
     if (!type) return;
 
     if (type === 'join') {
-      const nextChannel = normalizeChannelCode(String(data.channelCode || att.channelCode));
+      const requested = normalizeChannelCode(String(data.channelCode || ''));
+      const nextChannel =
+        requested && this.isChannelMember(att.userId, requested) ? requested : '';
       att.channelCode = nextChannel;
       ws.serializeAttachment(att);
 
@@ -1308,69 +1890,91 @@ export class VoiceRelayDO extends DurableObject<Env> {
         att.userId
       );
 
+      const friendsState = this.buildFriendsStateForUser(att.userId);
       ws.send(
         JSON.stringify({
           type: 'session:init',
           userId: att.userId,
           channelCode: nextChannel,
-          users: this.buildUserDirectory(),
-          messages: this.getMessagesForUser(att.userId, nextChannel),
+          users: friendsState.friends,
+          incomingRequests: friendsState.incoming,
+          outgoingRequests: friendsState.outgoing,
+          channels: this.getChannelsForUser(att.userId),
+          messages: this.getMessagesForUser(att.userId),
         })
       );
-      this.broadcastDirectory();
+      this.broadcastDirectory(att.userId);
       return;
     }
 
     if (type === 'ptt:start') {
-      att.isTalking = true;
-      ws.serializeAttachment(att);
-
       const targetType: VoiceTargetType =
-        data.targetType === 'direct' || data.targetType === 'all'
-          ? data.targetType
-          : 'channel';
+        data.targetType === 'direct' ? 'direct' : 'channel';
       const targetUserId =
         targetType === 'direct' && data.targetUserId
           ? normalizeUserId(String(data.targetUserId)) || undefined
           : undefined;
+      const activeChannel =
+        targetType === 'channel'
+          ? normalizeChannelCode(String(data.channelCode || att.channelCode || '')) || ''
+          : '';
+
+      if (targetType === 'direct') {
+        if (!targetUserId || !this.areFriends(att.userId, targetUserId)) return;
+      } else {
+        if (!activeChannel || !this.isChannelMember(att.userId, activeChannel)) return;
+      }
+
+      att.isTalking = true;
+      ws.serializeAttachment(att);
 
       this.broadcastTargeted(
         targetType,
-        att.channelCode,
+        activeChannel,
         {
           type: 'live:start',
           senderId: att.userId,
           senderName: att.displayName,
           targetType,
           targetUserId,
+          channelCode: activeChannel,
           startedAt: Date.now(),
         },
         { targetUserId, senderId: att.userId, excludeWs: ws }
       );
-      this.broadcastDirectory();
+      this.broadcastDirectory(att.userId);
       return;
     }
 
     if (type === 'ptt:chunk') {
       if (typeof data.pcmBase64 !== 'string') return;
       const targetType: VoiceTargetType =
-        data.targetType === 'direct' || data.targetType === 'all'
-          ? data.targetType
-          : 'channel';
+        data.targetType === 'direct' ? 'direct' : 'channel';
       const targetUserId =
         targetType === 'direct' && data.targetUserId
           ? normalizeUserId(String(data.targetUserId)) || undefined
           : undefined;
+      const activeChannel =
+        targetType === 'channel'
+          ? normalizeChannelCode(String(data.channelCode || att.channelCode || '')) || ''
+          : '';
+
+      if (targetType === 'direct') {
+        if (!targetUserId || !this.areFriends(att.userId, targetUserId)) return;
+      } else {
+        if (!activeChannel || !this.isChannelMember(att.userId, activeChannel)) return;
+      }
 
       this.broadcastTargeted(
         targetType,
-        att.channelCode,
+        activeChannel,
         {
           type: 'live:chunk',
           senderId: att.userId,
           senderName: att.displayName,
           targetType,
           targetUserId,
+          channelCode: activeChannel,
           pcmBase64: data.pcmBase64,
           sampleRate: Number(data.sampleRate) || 16000,
           seq: Number(data.seq) || 0,
@@ -1385,27 +1989,35 @@ export class VoiceRelayDO extends DurableObject<Env> {
       ws.serializeAttachment(att);
 
       const targetType: VoiceTargetType =
-        data.targetType === 'direct' || data.targetType === 'all'
-          ? data.targetType
-          : 'channel';
+        data.targetType === 'direct' ? 'direct' : 'channel';
       const targetUserId =
         targetType === 'direct' && data.targetUserId
           ? normalizeUserId(String(data.targetUserId)) || undefined
           : undefined;
+      const activeChannel =
+        targetType === 'channel'
+          ? normalizeChannelCode(String(data.channelCode || att.channelCode || '')) || ''
+          : '';
 
-      this.broadcastTargeted(
-        targetType,
-        att.channelCode,
-        {
-          type: 'live:stop',
-          senderId: att.userId,
-          senderName: att.displayName,
+      if (
+        (targetType === 'direct' && targetUserId && this.areFriends(att.userId, targetUserId)) ||
+        (targetType === 'channel' && activeChannel && this.isChannelMember(att.userId, activeChannel))
+      ) {
+        this.broadcastTargeted(
           targetType,
-          targetUserId,
-        },
-        { targetUserId, senderId: att.userId, excludeWs: ws }
-      );
-      this.broadcastDirectory();
+          activeChannel,
+          {
+            type: 'live:stop',
+            senderId: att.userId,
+            senderName: att.displayName,
+            targetType,
+            targetUserId,
+            channelCode: activeChannel,
+          },
+          { targetUserId, senderId: att.userId, excludeWs: ws }
+        );
+      }
+      this.broadcastDirectory(att.userId);
       return;
     }
 
@@ -1423,18 +2035,20 @@ export class VoiceRelayDO extends DurableObject<Env> {
         att.userId
       );
       if (att.isTalking) {
-        this.broadcastTargeted(
-          'all',
-          att.channelCode,
-          {
-            type: 'live:stop',
-            senderId: att.userId,
-            senderName: att.displayName,
-          },
-          { senderId: att.userId }
-        );
+        const payload = JSON.stringify({
+          type: 'live:stop',
+          senderId: att.userId,
+          senderName: att.displayName,
+        });
+        for (const other of this.ctx.getWebSockets()) {
+          try {
+            other.send(payload);
+          } catch {
+            // ignore
+          }
+        }
       }
-      this.broadcastDirectory();
+      this.broadcastDirectory(att.userId);
     }
   }
 

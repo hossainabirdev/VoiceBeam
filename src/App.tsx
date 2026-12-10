@@ -1,33 +1,33 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Bell,
   BellOff,
   BellRing,
   Check,
-  ChevronDown,
   Copy,
-  Globe,
+  Hash,
   Mic,
   MicOff,
+  Moon,
   Radio,
   Send,
-  Settings2,
-  ShieldCheck,
+  Settings,
+  Sun,
   Trash2,
   User,
-  Users,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { AcousticMeter, VoiceBeamMark } from './components/AcousticVisuals';
 import { AuthScreen } from './components/AuthScreen';
-import { BackgroundGuideModal } from './components/BackgroundGuideModal';
-import { ChannelSheet } from './components/ChannelSheet';
+import { ContactInboxPanel } from './components/ContactInboxPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { UserDirectorySheet } from './components/UserDirectorySheet';
+import { SettingsModal } from './components/SettingsModal';
 import { VoiceMessageRow } from './components/VoiceMessageRow';
+import { useTheme } from './hooks/useTheme';
 import { useWebPush } from './hooks/useWebPush';
 import { apiFetch } from './lib/api';
 import {
@@ -39,58 +39,62 @@ import {
 } from './lib/audioEngine';
 import type {
   AuthUser,
+  ChannelSummary,
+  FriendRequestEntry,
   LiveSpeaker,
   UserDirectoryEntry,
+  UserLookupResult,
   VoiceMessage,
   VoiceTargetType,
 } from './types';
 
-function getInitialChannel(): string {
+function getUrlChannelParam(): string {
   const params = new URLSearchParams(window.location.search);
   const urlChannel = params.get('channel');
-  if (urlChannel) {
-    const clean = urlChannel
-      .trim()
-      .toUpperCase()
-      .replace(/[^A-Z0-9-]/g, '')
-      .slice(0, 24);
-    if (clean) return clean;
-  }
-  return 'LOBBY-1';
+  if (!urlChannel) return '';
+  return urlChannel
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '')
+    .slice(0, 24);
 }
 
-function getInitialTarget(): { type: VoiceTargetType; userId: string } {
+function getUrlDirectParam(): string {
   const params = new URLSearchParams(window.location.search);
   const directId = params.get('to') || params.get('call');
-  if (directId) {
-    const clean = directId
-      .trim()
-      .toUpperCase()
-      .replace(/^@+/, '')
-      .replace(/[^A-Z0-9_-]/g, '')
-      .slice(0, 20);
-    if (clean) return { type: 'direct', userId: clean };
-  }
-  return { type: 'all', userId: '' };
+  if (!directId) return '';
+  return directId
+    .trim()
+    .toUpperCase()
+    .replace(/^@+/, '')
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 20);
 }
 
 export default function App() {
+  const { theme, setTheme, toggleTheme } = useTheme();
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
-  const [channelCode, setChannelCode] = useState<string>(() => getInitialChannel());
+  const [channelCode, setChannelCode] = useState<string>('');
 
-  const initialTarget = getInitialTarget();
-  const [targetType, setTargetType] = useState<VoiceTargetType>(initialTarget.type);
-  const [targetUserId, setTargetUserId] = useState<string>(initialTarget.userId);
+  const [targetType, setTargetType] = useState<VoiceTargetType>('direct');
+  const [targetUserId, setTargetUserId] = useState<string>('');
+  const [mobilePane, setMobilePane] = useState<'inbox' | 'thread'>('inbox');
+  const [prefillLookupId, setPrefillLookupId] = useState<string>('');
+  const [prefillChannelCode, setPrefillChannelCode] = useState<string>('');
 
   const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'reconnecting'>('connecting');
-  const [directoryUsers, setDirectoryUsers] = useState<UserDirectoryEntry[]>([]);
+  const [friends, setFriends] = useState<UserDirectoryEntry[]>([]);
+  const [incomingRequests, setIncomingRequests] = useState<FriendRequestEntry[]>([]);
+  const [outgoingRequests, setOutgoingRequests] = useState<FriendRequestEntry[]>([]);
+  const [channels, setChannels] = useState<ChannelSummary[]>([]);
   const [messages, setMessages] = useState<VoiceMessage[]>([]);
   const [liveSpeaker, setLiveSpeaker] = useState<LiveSpeaker | null>(null);
   const [incomingRing, setIncomingRing] = useState<{
     senderId: string;
     senderName: string;
     targetType: VoiceTargetType;
+    channelCode?: string;
   } | null>(null);
 
   const [txMode, setTxMode] = useState<'live' | 'ptt' | 'note' | 'ring'>('live');
@@ -119,9 +123,7 @@ export default function App() {
     return params.get('play');
   });
 
-  const [identitySheetOpen, setIdentitySheetOpen] = useState(false);
-  const [directoryOpen, setDirectoryOpen] = useState(false);
-  const [guideModalOpen, setGuideModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -131,8 +133,22 @@ export default function App() {
   const audioArmedRef = useRef(audioArmed);
   const autoClearRef = useRef(autoClearPlayed);
   const playedPushIdsRef = useRef<Set<string>>(new Set());
+  const clearedIdsRef = useRef<Set<string>>(
+    (() => {
+      try {
+        const raw = localStorage.getItem('voicebeam_cleared_ids');
+        const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+        return new Set(
+          Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+        );
+      } catch {
+        return new Set<string>();
+      }
+    })()
+  );
+  const urlParamsHandledRef = useRef(false);
 
-  // Recording refs
+  // Recording & latest-state refs
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const recordCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
@@ -145,6 +161,9 @@ export default function App() {
   const txModeRef = useRef(txMode);
   const targetTypeRef = useRef(targetType);
   const targetUserIdRef = useRef(targetUserId);
+  const channelCodeRef = useRef(channelCode);
+  const friendsRef = useRef(friends);
+  const channelsRef = useRef(channels);
   const feedBottomRef = useRef<HTMLDivElement | null>(null);
 
   const currentUserId = authUser?.userId || '';
@@ -183,7 +202,25 @@ export default function App() {
   useEffect(() => {
     targetTypeRef.current = targetType;
     targetUserIdRef.current = targetUserId;
-  }, [targetType, targetUserId]);
+    channelCodeRef.current = channelCode;
+  }, [targetType, targetUserId, channelCode]);
+
+  useEffect(() => {
+    friendsRef.current = friends;
+    channelsRef.current = channels;
+  }, [friends, channels]);
+
+  const markClipCleared = useCallback((msgId: string) => {
+    if (!msgId) return;
+    clearedIdsRef.current.add(msgId);
+    try {
+      const latest = Array.from(clearedIdsRef.current).slice(-200);
+      localStorage.setItem('voicebeam_cleared_ids', JSON.stringify(latest));
+    } catch {
+      // ignore storage failures
+    }
+    setMessages((prev) => prev.filter((m) => m.id !== msgId));
+  }, []);
 
   // Verify existing HttpOnly session on boot
   useEffect(() => {
@@ -195,9 +232,6 @@ export default function App() {
           const data = (await res.json()) as { user?: AuthUser };
           if (active && data.user) {
             setAuthUser(data.user);
-            if (!new URLSearchParams(window.location.search).get('channel')) {
-              setChannelCode(data.user.channelCode || 'LOBBY-1');
-            }
           }
         }
       } catch {
@@ -214,9 +248,32 @@ export default function App() {
   useEffect(() => {
     if (!authUser) return;
     const url = new URL(window.location.href);
-    url.searchParams.set('channel', channelCode);
+    if (channelCode) {
+      url.searchParams.set('channel', channelCode);
+    } else {
+      url.searchParams.delete('channel');
+    }
     window.history.replaceState({}, '', url.toString());
   }, [authUser, channelCode]);
+
+  const refreshFriends = useCallback(async () => {
+    if (!authUser) return;
+    try {
+      const res = await apiFetch('/api/friends');
+      if (res.ok) {
+        const data = (await res.json()) as {
+          friends?: UserDirectoryEntry[];
+          incoming?: FriendRequestEntry[];
+          outgoing?: FriendRequestEntry[];
+        };
+        if (Array.isArray(data.friends)) setFriends(data.friends);
+        if (Array.isArray(data.incoming)) setIncomingRequests(data.incoming);
+        if (Array.isArray(data.outgoing)) setOutgoingRequests(data.outgoing);
+      }
+    } catch {
+      // ignore offline
+    }
+  }, [authUser]);
 
   // Auto-arm loud background speaker on first user interaction once signed in
   useEffect(() => {
@@ -259,12 +316,12 @@ export default function App() {
           setPlayingId((curr) => (curr === message.id ? null : curr));
           setPlayProgress(0);
           if (clearAfter && autoClearRef.current) {
-            setMessages((prev) => prev.filter((m) => m.id !== message.id));
+            markClipCleared(message.id);
           }
         }
       );
     },
-    [playingId]
+    [playingId, markClipCleared]
   );
 
   useEffect(() => {
@@ -273,6 +330,19 @@ export default function App() {
     if (!match) return;
 
     setPendingPlayId(null);
+    if (match.targetType === 'direct') {
+      const peerId = match.senderId === authUser.userId ? match.targetUserId : match.senderId;
+      if (peerId && friendsRef.current.some((f) => f.userId === peerId)) {
+        setTargetType('direct');
+        setTargetUserId(peerId);
+        setMobilePane('thread');
+      }
+    } else if (match.channelCode && channelsRef.current.some((c) => c.code === match.channelCode)) {
+      setChannelCode(match.channelCode);
+      setTargetType('channel');
+      setMobilePane('thread');
+    }
+
     const url = new URL(window.location.href);
     url.searchParams.delete('play');
     window.history.replaceState({}, '', url.toString());
@@ -300,7 +370,7 @@ export default function App() {
         }
         setIncomingRing({
           senderId: '',
-          senderName: payload.senderName || 'Remote User',
+          senderName: payload.senderName || 'Friend',
           targetType: 'direct',
         });
         return;
@@ -317,7 +387,7 @@ export default function App() {
             setPlayingId(null);
             setPlayProgress(0);
             if (autoClearRef.current && payload.msgId) {
-              setMessages((prev) => prev.filter((m) => m.id !== payload.msgId));
+              markClipCleared(payload.msgId);
             }
           }
         );
@@ -338,7 +408,7 @@ export default function App() {
             setPlayingId(null);
             setPlayProgress(0);
             if (autoClearRef.current && payload.msgId) {
-              setMessages((prev) => prev.filter((m) => m.id !== payload.msgId));
+              markClipCleared(payload.msgId);
             }
           }
         );
@@ -349,7 +419,7 @@ export default function App() {
     return () => {
       navigator.serviceWorker.removeEventListener('message', onSwMessage);
     };
-  }, [authUser]);
+  }, [authUser, markClipCleared]);
 
   // Authenticated WebSocket connection
   useEffect(() => {
@@ -372,12 +442,6 @@ export default function App() {
         }
         attempt = 0;
         setWsStatus('connected');
-        ws.send(
-          JSON.stringify({
-            type: 'join',
-            channelCode,
-          })
-        );
 
         if (pingTimerRef.current) window.clearInterval(pingTimerRef.current);
         pingTimerRef.current = window.setInterval(() => {
@@ -393,27 +457,115 @@ export default function App() {
           if (!data || typeof data.type !== 'string') return;
 
           if (data.type === 'session:init') {
-            setDirectoryUsers(Array.isArray(data.users) ? data.users : []);
-            setMessages(Array.isArray(data.messages) ? data.messages : []);
+            const nextFriends = (Array.isArray(data.users) ? data.users : []) as UserDirectoryEntry[];
+            const nextIncoming = (
+              Array.isArray(data.incomingRequests) ? data.incomingRequests : []
+            ) as FriendRequestEntry[];
+            const nextOutgoing = (
+              Array.isArray(data.outgoingRequests) ? data.outgoingRequests : []
+            ) as FriendRequestEntry[];
+            const nextChannels = (
+              Array.isArray(data.channels) ? data.channels : []
+            ) as ChannelSummary[];
+            const nextChannelCode =
+              typeof data.channelCode === 'string' &&
+              nextChannels.some((c) => c.code === data.channelCode)
+                ? data.channelCode
+                : nextChannels[0]?.code || '';
+
+            setFriends(nextFriends);
+            setIncomingRequests(nextIncoming);
+            setOutgoingRequests(nextOutgoing);
+            setChannels(nextChannels);
+            setChannelCode(nextChannelCode);
+
+            const incomingMsgs = (Array.isArray(data.messages) ? data.messages : []) as VoiceMessage[];
+            setMessages(
+              autoClearRef.current
+                ? incomingMsgs.filter((m) => !clearedIdsRef.current.has(m.id))
+                : incomingMsgs
+            );
+
+            // Handle deep-link ?to= or ?channel= safely (never auto-adds or auto-joins)
+            if (!urlParamsHandledRef.current) {
+              urlParamsHandledRef.current = true;
+              const urlTo = getUrlDirectParam();
+              const urlChannel = getUrlChannelParam();
+
+              if (urlTo && urlTo !== authUser.userId) {
+                if (nextFriends.some((f) => f.userId === urlTo)) {
+                  setTargetType('direct');
+                  setTargetUserId(urlTo);
+                  setMobilePane('thread');
+                } else {
+                  setPrefillLookupId(urlTo);
+                  setMobilePane('inbox');
+                }
+              } else if (urlChannel) {
+                if (nextChannels.some((c) => c.code === urlChannel)) {
+                  setChannelCode(urlChannel);
+                  setTargetType('channel');
+                  setTargetUserId('');
+                  setMobilePane('thread');
+                } else {
+                  setPrefillChannelCode(urlChannel);
+                  setMobilePane('inbox');
+                }
+              }
+            }
             return;
           }
 
           if (data.type === 'users:update') {
-            setDirectoryUsers(Array.isArray(data.users) ? data.users : []);
+            if (Array.isArray(data.users)) {
+              const updatedFriends = data.users as UserDirectoryEntry[];
+              setFriends(updatedFriends);
+              if (
+                targetTypeRef.current === 'direct' &&
+                targetUserIdRef.current &&
+                !updatedFriends.some((f) => f.userId === targetUserIdRef.current)
+              ) {
+                setTargetUserId('');
+                setMobilePane('inbox');
+              }
+            }
+            if (Array.isArray(data.incomingRequests)) {
+              setIncomingRequests(data.incomingRequests as FriendRequestEntry[]);
+            }
+            if (Array.isArray(data.outgoingRequests)) {
+              setOutgoingRequests(data.outgoingRequests as FriendRequestEntry[]);
+            }
             return;
           }
 
           if (data.type === 'messages:sync') {
-            setMessages(Array.isArray(data.messages) ? data.messages : []);
+            const incomingMsgs = (Array.isArray(data.messages) ? data.messages : []) as VoiceMessage[];
+            setMessages(
+              autoClearRef.current
+                ? incomingMsgs.filter((m) => !clearedIdsRef.current.has(m.id))
+                : incomingMsgs
+            );
             return;
           }
 
           if (data.type === 'live:start') {
+            const tType: VoiceTargetType = data.targetType === 'channel' ? 'channel' : 'direct';
+            if (tType === 'direct' && !friendsRef.current.some((f) => f.userId === data.senderId)) {
+              return;
+            }
+            if (
+              tType === 'channel' &&
+              (!data.channelCode || !channelsRef.current.some((c) => c.code === data.channelCode))
+            ) {
+              return;
+            }
+
             setLiveSpeaker({
               senderId: data.senderId,
               senderName: data.senderName,
-              targetType: data.targetType || 'channel',
+              targetType: tType,
               targetUserId: data.targetUserId,
+              channelCode: data.channelCode,
               startedAt: data.startedAt || Date.now(),
             });
             voiceEngine.resetLiveBuffer();
@@ -422,11 +574,23 @@ export default function App() {
               if (audioArmedRef.current) {
                 void voiceEngine.playCue('rx-start');
               }
+              void refreshFriends();
             }
             return;
           }
 
           if (data.type === 'live:chunk') {
+            const tType: VoiceTargetType = data.targetType === 'channel' ? 'channel' : 'direct';
+            if (tType === 'direct' && !friendsRef.current.some((f) => f.userId === data.senderId)) {
+              return;
+            }
+            if (
+              tType === 'channel' &&
+              (!data.channelCode || !channelsRef.current.some((c) => c.code === data.channelCode))
+            ) {
+              return;
+            }
+
             if (
               audioArmedRef.current &&
               data.senderId !== authUser.userId &&
@@ -447,21 +611,49 @@ export default function App() {
 
           if (data.type === 'ring:alert') {
             if (data.senderId && data.senderId !== authUser.userId) {
+              const tType: VoiceTargetType = data.targetType === 'channel' ? 'channel' : 'direct';
+              if (tType === 'direct' && !friendsRef.current.some((f) => f.userId === data.senderId)) {
+                return;
+              }
+              if (
+                tType === 'channel' &&
+                (!data.channelCode || !channelsRef.current.some((c) => c.code === data.channelCode))
+              ) {
+                return;
+              }
+
               navigator.vibrate?.([260, 80, 260, 80, 320]);
               setIncomingRing({
                 senderId: data.senderId,
                 senderName: data.senderName || data.senderId,
-                targetType: data.targetType || 'channel',
+                targetType: tType,
+                channelCode: data.channelCode,
               });
               if (audioArmedRef.current) {
                 void voiceEngine.playRingBell();
               }
+              void refreshFriends();
             }
             return;
           }
 
           if (data.type === 'voice:message' && data.message) {
             const incoming = data.message as VoiceMessage;
+            if (incoming.senderId !== authUser.userId) {
+              if (
+                incoming.targetType === 'direct' &&
+                !friendsRef.current.some((f) => f.userId === incoming.senderId)
+              ) {
+                return;
+              }
+              if (
+                incoming.targetType === 'channel' &&
+                !channelsRef.current.some((c) => c.code === incoming.channelCode)
+              ) {
+                return;
+              }
+            }
+
             setMessages((prev) => {
               if (prev.some((m) => m.id === incoming.id)) return prev;
               return [...prev, incoming].slice(-50);
@@ -488,7 +680,7 @@ export default function App() {
                     setPlayingId((curr) => (curr === incoming.id ? null : curr));
                     setPlayProgress(0);
                     if (autoClearRef.current) {
-                      setMessages((prev) => prev.filter((m) => m.id !== incoming.id));
+                      markClipCleared(incoming.id);
                     }
                   }
                 );
@@ -529,11 +721,11 @@ export default function App() {
         wsRef.current = null;
       }
     };
-  }, [authUser, channelCode]);
+  }, [authUser, refreshFriends, markClipCleared]);
 
   useEffect(() => {
     feedBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+  }, [messages.length, targetType, targetUserId, channelCode]);
 
   const toggleArmSpeaker = async () => {
     if (audioArmed) {
@@ -604,12 +796,30 @@ export default function App() {
     }
   };
 
+  const isTargetAuthorized = (): boolean => {
+    if (targetTypeRef.current === 'direct') {
+      return Boolean(
+        targetUserIdRef.current &&
+          friendsRef.current.some((f) => f.userId === targetUserIdRef.current)
+      );
+    }
+    return Boolean(
+      channelCodeRef.current &&
+        channelsRef.current.some((c) => c.code === channelCodeRef.current)
+    );
+  };
+
   const startRecording = async () => {
     if (isRecordingRef.current || !authUser) return;
     setMicError(null);
 
-    if (targetTypeRef.current === 'direct' && !targetUserIdRef.current) {
-      setDirectoryOpen(true);
+    if (!isTargetAuthorized()) {
+      setMobilePane('inbox');
+      setMicError(
+        targetTypeRef.current === 'direct'
+          ? 'Find an exact username and get your friend request accepted first.'
+          : 'Create or join a private channel by exact name first.'
+      );
       return;
     }
 
@@ -657,6 +867,7 @@ export default function App() {
               type: 'ptt:start',
               targetType: targetTypeRef.current,
               targetUserId: targetUserIdRef.current,
+              channelCode: channelCodeRef.current,
             })
           );
         }
@@ -676,7 +887,6 @@ export default function App() {
         const downsampled = downsampleTo16kHz(input, ctx.sampleRate);
 
         pcmChunksRef.current.push(downsampled);
-        // Keep bounded (~25s rolling buffer) in Direct Mic mode so offline targets still get push wake-up
         if (txModeRef.current === 'live' && pcmChunksRef.current.length > 320) {
           pcmChunksRef.current.shift();
         }
@@ -699,6 +909,7 @@ export default function App() {
                 type: 'ptt:chunk',
                 targetType: targetTypeRef.current,
                 targetUserId: targetUserIdRef.current,
+                channelCode: channelCodeRef.current,
                 pcmBase64: int16ToBase64(merged),
                 sampleRate: 16000,
                 seq: ++liveSeqRef.current,
@@ -739,6 +950,7 @@ export default function App() {
     const modeAtStop = txModeRef.current;
     const routeType = targetTypeRef.current;
     const routeTargetId = targetUserIdRef.current;
+    const routeChannel = channelCodeRef.current;
 
     if (modeAtStop === 'ptt' || modeAtStop === 'live') {
       if (liveBatchRef.current.length > 0 && wsRef.current?.readyState === WebSocket.OPEN) {
@@ -755,6 +967,7 @@ export default function App() {
             type: 'ptt:chunk',
             targetType: routeType,
             targetUserId: routeTargetId,
+            channelCode: routeChannel,
             pcmBase64: int16ToBase64(merged),
             sampleRate: 16000,
             seq: ++liveSeqRef.current,
@@ -767,6 +980,7 @@ export default function App() {
             type: 'ptt:stop',
             targetType: routeType,
             targetUserId: routeTargetId,
+            channelCode: routeChannel,
           })
         );
       }
@@ -795,7 +1009,7 @@ export default function App() {
         method: 'POST',
         body: JSON.stringify({
           id: msgId,
-          channelCode,
+          channelCode: routeChannel,
           targetType: routeType,
           targetUserId: routeTargetId,
           durationMs: elapsedMs,
@@ -808,14 +1022,19 @@ export default function App() {
         setAuthUser(null);
         return;
       }
-      if (res.ok) {
-        const data = (await res.json()) as { message?: VoiceMessage };
-        if (data.message && !autoClearRef.current) {
-          setMessages((prev) => {
-            if (prev.some((m) => m.id === data.message!.id)) return prev;
-            return [...prev, data.message!].slice(-50);
-          });
-        }
+      const data = (await res.json().catch(() => ({}))) as {
+        message?: VoiceMessage;
+        error?: string;
+      };
+      if (!res.ok) {
+        setMicError(data.error || 'Voice could not be sent.');
+        return;
+      }
+      if (data.message && !autoClearRef.current) {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === data.message!.id)) return prev;
+          return [...prev, data.message!].slice(-50);
+        });
       }
     } catch {
       setMicError('Could not deliver voice clip. Check your internet connection.');
@@ -830,7 +1049,7 @@ export default function App() {
       if (e.code !== 'Space' || e.repeat) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if (identitySheetOpen || directoryOpen || guideModalOpen) return;
+      if (settingsOpen) return;
       if (txModeRef.current !== 'ptt') return;
       e.preventDefault();
       void startRecording();
@@ -851,16 +1070,15 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [authUser, identitySheetOpen, directoryOpen, guideModalOpen]);
+  }, [authUser, settingsOpen]);
 
-  const handleUpdateProfile = async (nextDisplayName: string, nextChannel: string) => {
-    setChannelCode(nextChannel);
+  const handleUpdateProfile = async (nextDisplayName: string) => {
     try {
       const res = await apiFetch('/api/auth/profile', {
         method: 'POST',
         body: JSON.stringify({
           displayName: nextDisplayName,
-          channelCode: nextChannel,
+          channelCode,
         }),
       });
       if (res.ok) {
@@ -885,9 +1103,218 @@ export default function App() {
     } catch {
       // ignore
     }
+    urlParamsHandledRef.current = false;
     setAuthUser(null);
     setMessages([]);
-    setDirectoryUsers([]);
+    setFriends([]);
+    setIncomingRequests([]);
+    setOutgoingRequests([]);
+    setChannels([]);
+    setChannelCode('');
+    setTargetUserId('');
+    setMobilePane('inbox');
+  };
+
+  const handleLookupUser = useCallback(
+    async (uid: string): Promise<{ user?: UserLookupResult; error?: string }> => {
+      try {
+        const res = await apiFetch(`/api/users/lookup?id=${encodeURIComponent(uid)}`);
+        const data = (await res.json()) as { user?: UserLookupResult; error?: string };
+        if (!res.ok || !data.user) {
+          return { error: data.error || `No account exists with exact username @${uid}.` };
+        }
+        return { user: data.user };
+      } catch {
+        return { error: 'Network error while searching username.' };
+      }
+    },
+    []
+  );
+
+  const applyFriendsPayload = (data: {
+    friends?: UserDirectoryEntry[];
+    incoming?: FriendRequestEntry[];
+    outgoing?: FriendRequestEntry[];
+  }) => {
+    if (Array.isArray(data.friends)) setFriends(data.friends);
+    if (Array.isArray(data.incoming)) setIncomingRequests(data.incoming);
+    if (Array.isArray(data.outgoing)) setOutgoingRequests(data.outgoing);
+  };
+
+  const handleSendFriendRequest = async (
+    uid: string
+  ): Promise<{ ok: boolean; status?: string; error?: string }> => {
+    try {
+      const res = await apiFetch('/api/friends/request', {
+        method: 'POST',
+        body: JSON.stringify({ userId: uid }),
+      });
+      const data = (await res.json()) as {
+        status?: string;
+        friends?: UserDirectoryEntry[];
+        incoming?: FriendRequestEntry[];
+        outgoing?: FriendRequestEntry[];
+        error?: string;
+      };
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Could not send friend request.' };
+      }
+      applyFriendsPayload(data);
+      return { ok: true, status: data.status };
+    } catch {
+      return { ok: false, error: 'Network error while sending friend request.' };
+    }
+  };
+
+  const handleAcceptFriendRequest = async (
+    uid: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await apiFetch('/api/friends/accept', {
+        method: 'POST',
+        body: JSON.stringify({ userId: uid }),
+      });
+      const data = (await res.json()) as {
+        friends?: UserDirectoryEntry[];
+        incoming?: FriendRequestEntry[];
+        outgoing?: FriendRequestEntry[];
+        error?: string;
+      };
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Could not accept friend request.' };
+      }
+      applyFriendsPayload(data);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error while accepting friend request.' };
+    }
+  };
+
+  const handleDeclineFriendRequest = async (uid: string) => {
+    try {
+      const res = await apiFetch('/api/friends/decline', {
+        method: 'POST',
+        body: JSON.stringify({ userId: uid }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          friends?: UserDirectoryEntry[];
+          incoming?: FriendRequestEntry[];
+          outgoing?: FriendRequestEntry[];
+        };
+        applyFriendsPayload(data);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleRemoveFriend = async (uid: string) => {
+    try {
+      const res = await apiFetch(`/api/friends/${encodeURIComponent(uid)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          friends?: UserDirectoryEntry[];
+          incoming?: FriendRequestEntry[];
+          outgoing?: FriendRequestEntry[];
+        };
+        applyFriendsPayload(data);
+        if (targetType === 'direct' && targetUserId === uid) {
+          setTargetUserId('');
+          setMobilePane('inbox');
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCreateChannel = async (
+    code: string
+  ): Promise<{ ok: boolean; channelCode?: string; error?: string }> => {
+    try {
+      const res = await apiFetch('/api/channels/create', {
+        method: 'POST',
+        body: JSON.stringify({ code }),
+      });
+      const data = (await res.json()) as {
+        channelCode?: string;
+        channels?: ChannelSummary[];
+        error?: string;
+      };
+      if (!res.ok || !data.channelCode) {
+        return { ok: false, error: data.error || 'Could not create channel.' };
+      }
+      if (Array.isArray(data.channels)) setChannels(data.channels);
+      setChannelCode(data.channelCode);
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'join', channelCode: data.channelCode }));
+      }
+      return { ok: true, channelCode: data.channelCode };
+    } catch {
+      return { ok: false, error: 'Network error while creating channel.' };
+    }
+  };
+
+  const handleJoinChannel = async (
+    code: string
+  ): Promise<{ ok: boolean; channelCode?: string; error?: string }> => {
+    try {
+      const res = await apiFetch('/api/channels/join', {
+        method: 'POST',
+        body: JSON.stringify({ code }),
+      });
+      const data = (await res.json()) as {
+        channelCode?: string;
+        channels?: ChannelSummary[];
+        error?: string;
+      };
+      if (!res.ok || !data.channelCode) {
+        return { ok: false, error: data.error || 'No channel exists with that exact name.' };
+      }
+      if (Array.isArray(data.channels)) setChannels(data.channels);
+      setChannelCode(data.channelCode);
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'join', channelCode: data.channelCode }));
+      }
+      return { ok: true, channelCode: data.channelCode };
+    } catch {
+      return { ok: false, error: 'Network error while joining channel.' };
+    }
+  };
+
+  const handleLeaveChannel = async (code: string) => {
+    try {
+      const res = await apiFetch('/api/channels/leave', {
+        method: 'POST',
+        body: JSON.stringify({ code }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          channelCode?: string;
+          channels?: ChannelSummary[];
+        };
+        const remaining = Array.isArray(data.channels) ? data.channels : [];
+        const nextCode = typeof data.channelCode === 'string' ? data.channelCode : '';
+        setChannels(remaining);
+        setChannelCode(nextCode);
+        setMessages((prev) =>
+          prev.filter((m) => !(m.targetType === 'channel' && m.channelCode === code))
+        );
+        if (targetType === 'channel' && channelCode === code) {
+          setTargetType('direct');
+          setTargetUserId('');
+          setMobilePane('inbox');
+        }
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'join', channelCode: nextCode }));
+        }
+      }
+    } catch {
+      // ignore
+    }
   };
 
   const handleCopyDirectLink = async () => {
@@ -898,16 +1325,34 @@ export default function App() {
       setCopiedInvite(true);
       setTimeout(() => setCopiedInvite(false), 1800);
     } catch {
-      setIdentitySheetOpen(true);
+      setSettingsOpen(true);
     }
   };
 
-  const handleClearMessages = async () => {
+  const handleClearCurrentThread = async () => {
     try {
-      await apiFetch(`/api/messages?channel=${encodeURIComponent(channelCode)}`, {
-        method: 'DELETE',
-      });
-      setMessages([]);
+      if (targetType === 'direct' && targetUserId) {
+        await apiFetch(`/api/messages?peer=${encodeURIComponent(targetUserId)}`, {
+          method: 'DELETE',
+        });
+        setMessages((prev) =>
+          prev.filter(
+            (m) =>
+              !(
+                m.targetType === 'direct' &&
+                ((m.senderId === currentUserId && m.targetUserId === targetUserId) ||
+                  (m.senderId === targetUserId && m.targetUserId === currentUserId))
+              )
+          )
+        );
+      } else if (targetType === 'channel' && channelCode) {
+        await apiFetch(`/api/messages?channel=${encodeURIComponent(channelCode)}`, {
+          method: 'DELETE',
+        });
+        setMessages((prev) =>
+          prev.filter((m) => !(m.targetType === 'channel' && m.channelCode === channelCode))
+        );
+      }
     } catch {
       // ignore
     }
@@ -918,8 +1363,13 @@ export default function App() {
     setMicError(null);
     setRingSentNotice(null);
 
-    if (targetType === 'direct' && !targetUserId) {
-      setDirectoryOpen(true);
+    if (!isTargetAuthorized()) {
+      setMobilePane('inbox');
+      setMicError(
+        targetType === 'direct'
+          ? 'Friend request must be accepted before ringing.'
+          : 'Create or join a private channel by exact name first.'
+      );
       return;
     }
 
@@ -943,16 +1393,15 @@ export default function App() {
         setAuthUser(null);
         return;
       }
-      if (res.ok) {
-        setRingSentNotice(
-          targetType === 'direct'
-            ? `Rang @${targetUserId}`
-            : targetType === 'all'
-              ? 'Rang everyone'
-              : `Rang ${channelCode}`
-        );
-        window.setTimeout(() => setRingSentNotice(null), 2400);
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setMicError(data.error || 'Could not ring this target.');
+        return;
       }
+      setRingSentNotice(
+        targetType === 'direct' ? `Rang @${targetUserId}` : `Rang #${channelCode}`
+      );
+      window.setTimeout(() => setRingSentNotice(null), 2400);
     } catch {
       setMicError('Could not send ring alert. Check your internet connection.');
     } finally {
@@ -969,9 +1418,11 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className="min-h-dvh w-full flex flex-col items-center justify-center bg-zinc-950 acoustic-grill text-zinc-100 gap-3">
+      <div className="min-h-dvh w-full flex flex-col items-center justify-center bg-zinc-50 dark:bg-zinc-950 acoustic-grill text-zinc-950 dark:text-zinc-100 gap-3">
         <VoiceBeamMark className="w-9 h-9" />
-        <p className="text-xs font-medium text-zinc-400">Checking account session...</p>
+        <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+          Checking account session...
+        </p>
       </div>
     );
   }
@@ -979,111 +1430,216 @@ export default function App() {
   if (!authUser) {
     return (
       <AuthScreen
-        defaultChannel={channelCode}
+        theme={theme}
+        onToggleTheme={toggleTheme}
         onAuthenticated={(user) => {
           setAuthUser(user);
-          if (!new URLSearchParams(window.location.search).get('channel')) {
-            setChannelCode(user.channelCode || 'LOBBY-1');
-          }
         }}
       />
     );
   }
 
-  const otherUsers = directoryUsers.filter((u) => u.userId !== currentUserId);
-  const onlineCount = otherUsers.filter((u) => u.online).length;
-  const targetUserObj = otherUsers.find((u) => u.userId === targetUserId);
+  const activeFriends = friends.filter((u) => u.userId !== currentUserId);
+  const selectedFriend = activeFriends.find((u) => u.userId === targetUserId);
+  const selectedChannel = channels.find((c) => c.code === channelCode);
+  const hasSelectedTarget =
+    (targetType === 'direct' && Boolean(selectedFriend)) ||
+    (targetType === 'channel' && Boolean(selectedChannel));
+
+  const scopedMessages = messages.filter((m) => {
+    if (targetType === 'direct') {
+      if (!selectedFriend) return false;
+      return (
+        m.targetType === 'direct' &&
+        ((m.senderId === currentUserId && m.targetUserId === selectedFriend.userId) ||
+          (m.senderId === selectedFriend.userId && m.targetUserId === currentUserId))
+      );
+    }
+    if (!selectedChannel) return false;
+    return m.targetType === 'channel' && m.channelCode === selectedChannel.code;
+  });
 
   const targetSummary =
-    targetType === 'all'
-      ? `Everyone (${onlineCount + 1} live)`
-      : targetType === 'direct'
-        ? targetUserObj
-          ? `${targetUserObj.displayName} (@${targetUserObj.userId})`
-          : targetUserId
-            ? `@${targetUserId}`
-            : 'Pick a User ID'
-        : `Channel ${channelCode}`;
+    targetType === 'direct'
+      ? selectedFriend
+        ? `${selectedFriend.displayName} (@${selectedFriend.userId})`
+        : 'Select an accepted friend'
+      : selectedChannel
+        ? `Channel #${selectedChannel.code}`
+        : 'Join or create a channel';
 
   const formattedRecSec = (recordingMs / 1000).toFixed(1);
 
   return (
-    <div className="h-dvh w-full flex flex-col bg-zinc-950 text-zinc-100 overflow-hidden">
+    <div className="h-dvh w-full flex flex-col bg-zinc-50 dark:bg-zinc-950 text-zinc-950 dark:text-zinc-100 overflow-hidden">
       <OfflineIndicator />
 
-      <header className="shrink-0 h-14 border-b border-zinc-800/80 bg-zinc-950/95 backdrop-blur-md z-30">
-        <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-3">
+      <header className="shrink-0 h-14 border-b border-zinc-200 dark:border-zinc-800/80 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md z-30">
+        <div className="max-w-6xl mx-auto h-full px-3.5 sm:px-6 flex items-center justify-between gap-2">
           <a
-            href={`/?channel=${encodeURIComponent(channelCode)}`}
-            className="font-display text-lg font-extrabold tracking-tight text-zinc-100 whitespace-nowrap shrink-0 flex items-center gap-2.5"
+            href={channelCode ? `/?channel=${encodeURIComponent(channelCode)}` : '/'}
+            className="font-display text-lg font-extrabold tracking-tight text-zinc-950 dark:text-zinc-100 whitespace-nowrap shrink-0 flex items-center gap-2"
           >
             <VoiceBeamMark className="w-6 h-6 shrink-0" />
             <span>VoiceBeam</span>
           </a>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton />
+
             <button
               type="button"
-              onClick={() => setIdentitySheetOpen(true)}
-              className="min-h-[44px] flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
             >
-              <User className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-              <span className="font-mono font-semibold text-orange-400">
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Open Settings"
+              className="min-h-[40px] sm:min-h-[44px] flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 px-2.5 sm:px-3 py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <User className="w-3.5 h-3.5 text-orange-500 shrink-0 hidden sm:inline" />
+              <span className="font-mono font-semibold text-orange-600 dark:text-orange-400">
                 @{currentUserId}
               </span>
-              <Settings2 className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+              <Settings className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
             </button>
           </div>
         </div>
       </header>
 
-      <main className="flex-1 min-h-0 max-w-6xl w-full mx-auto flex flex-col lg:grid lg:grid-cols-12 lg:gap-8 lg:px-6 lg:py-6 overflow-hidden">
-        {/* Voice Feed / Live Incoming Panel */}
-        <section className="flex-1 min-h-0 flex flex-col lg:col-span-7 lg:order-2 lg:rounded-3xl lg:border lg:border-zinc-800/90 lg:bg-zinc-900/40 overflow-hidden">
-          <div className="shrink-0 px-4 sm:px-5 py-3 border-b border-zinc-800/70 flex items-center justify-between gap-3">
-            <div className="min-w-0 flex items-center gap-2 text-xs text-zinc-400 truncate">
-              <span className="font-medium text-zinc-200 truncate">
-                {currentDisplayName}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="whitespace-nowrap">
-                {wsStatus === 'connected'
-                  ? `${onlineCount} other${onlineCount === 1 ? '' : 's'} online`
-                  : wsStatus === 'connecting'
-                    ? 'Connecting'
-                    : 'Reconnecting'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="whitespace-nowrap">
-                {audioArmed ? 'Loud speaker ready' : 'Tap anywhere to arm'}
-              </span>
+      <main className="flex-1 min-h-0 max-w-6xl w-full mx-auto flex flex-col lg:grid lg:grid-cols-12 lg:gap-6 lg:px-6 lg:py-5 overflow-hidden">
+        {/* Left Sidebar on Desktop / Mobile Inbox View */}
+        <aside
+          className={`${
+            mobilePane === 'inbox' ? 'flex' : 'hidden lg:flex'
+          } flex-1 lg:flex-none min-h-0 flex-col lg:col-span-5 lg:rounded-3xl lg:border border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/60 overflow-hidden shadow-xs dark:shadow-none`}
+        >
+          <ContactInboxPanel
+            currentUserId={currentUserId}
+            channelCode={channelCode}
+            friends={activeFriends}
+            incomingRequests={incomingRequests}
+            outgoingRequests={outgoingRequests}
+            channels={channels}
+            messages={messages}
+            targetType={targetType}
+            targetUserId={targetUserId}
+            prefillLookupId={prefillLookupId}
+            prefillChannelCode={prefillChannelCode}
+            onSelectTarget={(t, targetId) => {
+              if (t === 'channel') {
+                setChannelCode(targetId);
+                setTargetType('channel');
+                setTargetUserId('');
+                if (wsRef.current?.readyState === WebSocket.OPEN) {
+                  wsRef.current.send(JSON.stringify({ type: 'join', channelCode: targetId }));
+                }
+              } else {
+                setTargetType('direct');
+                setTargetUserId(targetId);
+              }
+              setMicError(null);
+              setMobilePane('thread');
+            }}
+            onLookupUser={handleLookupUser}
+            onSendFriendRequest={handleSendFriendRequest}
+            onAcceptFriendRequest={handleAcceptFriendRequest}
+            onDeclineFriendRequest={handleDeclineFriendRequest}
+            onRemoveFriend={handleRemoveFriend}
+            onCreateChannel={handleCreateChannel}
+            onJoinChannel={handleJoinChannel}
+            onLeaveChannel={handleLeaveChannel}
+          />
+        </aside>
+
+        {/* Right Console on Desktop / Active Thread + Transceiver on Mobile */}
+        <section
+          className={`${
+            mobilePane === 'thread' ? 'flex' : 'hidden lg:flex'
+          } flex-1 min-h-0 flex-col lg:col-span-7 lg:rounded-3xl lg:border border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/40 overflow-hidden shadow-xs dark:shadow-none`}
+        >
+          {/* Thread Header */}
+          <div className="shrink-0 px-3.5 sm:px-5 py-3 border-b border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between gap-2 bg-white dark:bg-zinc-950/40">
+            <div className="min-w-0 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setMobilePane('inbox')}
+                aria-label="Back to friends & channels"
+                className="lg:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {targetType === 'channel' && selectedChannel && (
+                    <Hash className="w-4 h-4 text-orange-500 shrink-0" />
+                  )}
+                  <h1 className="font-display text-sm sm:text-base font-bold text-zinc-950 dark:text-zinc-100 truncate">
+                    {targetType === 'direct'
+                      ? selectedFriend
+                        ? selectedFriend.displayName
+                        : 'Private Voice Inbox'
+                      : selectedChannel
+                        ? `Room ${selectedChannel.code}`
+                        : 'Private Channels'}
+                  </h1>
+                  {targetType === 'direct' && selectedFriend && (
+                    <span className="font-mono text-xs text-orange-600 dark:text-orange-400 shrink-0">
+                      @{selectedFriend.userId}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                  {wsStatus === 'connected'
+                    ? targetType === 'direct' && selectedFriend
+                      ? selectedFriend.isTalking
+                        ? 'Speaking live now'
+                        : selectedFriend.online
+                          ? 'Online · Loud speaker relay ready'
+                          : selectedFriend.hasPush
+                            ? 'Offline · Push alerts ready'
+                            : 'Offline'
+                      : audioArmed
+                        ? 'Loud speaker ready'
+                        : 'Tap anywhere to arm speaker'
+                    : wsStatus === 'connecting'
+                      ? 'Connecting...'
+                      : 'Reconnecting...'}
+                </p>
+              </div>
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
-                onClick={handleCopyDirectLink}
-                className="min-h-[40px] flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 transition-colors cursor-pointer whitespace-nowrap"
+                onClick={() => void handleCopyDirectLink()}
+                className="min-h-[38px] flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-950 dark:hover:text-zinc-100 transition-colors cursor-pointer whitespace-nowrap"
               >
                 {copiedInvite ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-orange-400" />
-                    <span>ID Link Copied</span>
+                    <Check className="w-3.5 h-3.5 text-orange-500" />
+                    <span className="hidden sm:inline">ID Link Copied</span>
                   </>
                 ) : (
                   <>
                     <Copy className="w-3.5 h-3.5" />
-                    <span>Share My ID</span>
+                    <span className="hidden sm:inline">Share My ID</span>
                   </>
                 )}
               </button>
-              {messages.length > 0 && (
+
+              {scopedMessages.length > 0 && (
                 <button
                   type="button"
-                  onClick={handleClearMessages}
-                  aria-label="Clear voice history"
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition-colors cursor-pointer"
+                  onClick={() => void handleClearCurrentThread()}
+                  aria-label="Clear conversation clips"
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-zinc-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
@@ -1091,52 +1647,67 @@ export default function App() {
             </div>
           </div>
 
+          {/* Live Incoming Speaker Banner */}
           {liveSpeaker && liveSpeaker.senderId !== currentUserId && (
-            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-orange-500/50 bg-orange-500/15 px-4 py-3 flex items-center justify-between gap-3">
+            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-orange-500/50 bg-orange-50 dark:bg-orange-500/15 px-4 py-3 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-8 h-8 rounded-xl bg-orange-500/20 border border-orange-500/40 flex items-center justify-center shrink-0">
-                  <Radio className="w-4 h-4 text-orange-400" />
+                  <Radio className="w-4 h-4 text-orange-600 dark:text-orange-400" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-orange-100 truncate">
+                  <p className="text-sm font-semibold text-orange-950 dark:text-orange-100 truncate">
                     {liveSpeaker.senderName} (@{liveSpeaker.senderId}) ·{' '}
                     {liveSpeaker.targetType === 'direct'
                       ? 'Direct to you'
-                      : liveSpeaker.targetType === 'all'
-                        ? 'To Everyone'
-                        : 'Channel'}
+                      : `Room ${liveSpeaker.channelCode || channelCode}`}
                   </p>
-                  <p className="text-xs text-orange-300/90">
+                  <p className="text-xs text-orange-700 dark:text-orange-300/90">
                     {audioArmed
                       ? 'Playing loudly on your speaker'
                       : 'Tap Unmute to hear voice now'}
                   </p>
                 </div>
               </div>
-              {!audioArmed && (
-                <button
-                  type="button"
-                  onClick={toggleArmSpeaker}
-                  className="min-h-[40px] rounded-xl bg-orange-500 px-3 text-xs font-semibold text-zinc-950 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Unmute
-                </button>
-              )}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {liveSpeaker.targetType === 'direct' &&
+                  (targetType !== 'direct' || targetUserId !== liveSpeaker.senderId) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTargetType('direct');
+                        setTargetUserId(liveSpeaker.senderId);
+                      }}
+                      className="min-h-[38px] rounded-xl border border-orange-500/40 bg-white dark:bg-zinc-900 px-3 text-xs font-semibold text-orange-700 dark:text-orange-300 whitespace-nowrap cursor-pointer"
+                    >
+                      Open Inbox
+                    </button>
+                  )}
+                {!audioArmed && (
+                  <button
+                    type="button"
+                    onClick={() => void toggleArmSpeaker()}
+                    className="min-h-[38px] rounded-xl bg-orange-500 px-3 text-xs font-semibold text-zinc-950 whitespace-nowrap cursor-pointer"
+                  >
+                    Unmute
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
+          {/* Incoming Ring Banner */}
           {incomingRing && (
-            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-amber-500/50 bg-amber-500/15 px-4 py-3 flex items-center justify-between gap-3">
+            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-amber-500/50 bg-amber-50 dark:bg-amber-500/15 px-4 py-3 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center shrink-0">
-                  <BellRing className="w-4 h-4 text-amber-400" />
+                  <BellRing className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-amber-100 truncate">
+                  <p className="text-sm font-semibold text-amber-950 dark:text-amber-100 truncate">
                     {incomingRing.senderName}
                     {incomingRing.senderId ? ` (@${incomingRing.senderId})` : ''} rang your speaker
                   </p>
-                  <p className="text-xs text-amber-300/90">
+                  <p className="text-xs text-amber-700 dark:text-amber-300/90">
                     Tap Reply Live to talk back right away
                   </p>
                 </div>
@@ -1146,8 +1717,14 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      setTargetType('direct');
-                      setTargetUserId(incomingRing.senderId);
+                      if (incomingRing.targetType === 'channel' && incomingRing.channelCode) {
+                        setChannelCode(incomingRing.channelCode);
+                        setTargetType('channel');
+                        setTargetUserId('');
+                      } else {
+                        setTargetType('direct');
+                        setTargetUserId(incomingRing.senderId);
+                      }
                       setTxMode('live');
                       setIncomingRing(null);
                     }}
@@ -1160,7 +1737,7 @@ export default function App() {
                   type="button"
                   onClick={() => setIncomingRing(null)}
                   aria-label="Dismiss ring alert"
-                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-amber-200 hover:bg-amber-500/20 cursor-pointer"
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-amber-700 dark:text-amber-200 hover:bg-amber-500/20 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1168,242 +1745,135 @@ export default function App() {
             </div>
           )}
 
-          <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-4 space-y-2.5">
-            {messages.length > 0 && (
-              <div className="flex items-center justify-between text-xs text-zinc-400 pb-1">
-                <span>Recent Voice Alerts</span>
+          {/* Scoped Voice Inbox Messages */}
+          <div className="flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-5 py-4 space-y-2.5 bg-zinc-50/70 dark:bg-transparent">
+            {scopedMessages.length > 0 && (
+              <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 pb-1">
+                <span>Recent Voice Clips</span>
                 <button
                   type="button"
                   onClick={() => setAutoClearPlayed((v) => !v)}
-                  className="text-xs font-medium text-zinc-300 hover:text-orange-400 transition-colors cursor-pointer"
+                  className="text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:text-orange-500 transition-colors cursor-pointer"
                 >
                   {autoClearPlayed ? 'Auto-clear after play: On' : 'Auto-clear after play: Off'}
                 </button>
               </div>
             )}
 
-            {messages.length === 0 ? (
+            {!hasSelectedTarget ? (
               <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center px-6 py-6">
-                <div className="w-12 h-12 rounded-2xl border border-zinc-800 bg-zinc-900 flex items-center justify-center mb-3.5">
-                  <Radio className="w-5 h-5 text-orange-400" />
+                <div className="w-12 h-12 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex items-center justify-center mb-3.5">
+                  <Radio className="w-5 h-5 text-orange-500" />
                 </div>
-                <h1 className="font-display text-lg font-bold text-zinc-100 text-balance">
-                  Signed in as @{currentUserId}
-                </h1>
-                <p className="mt-1.5 max-w-sm text-sm text-zinc-400 leading-relaxed">
-                  Pick a User ID or Everyone below, then speak directly—your voice plays loudly straight out of their phone speaker.
+                <h2 className="font-display text-lg font-bold text-zinc-950 dark:text-zinc-100">
+                  No open voice room selected
+                </h2>
+                <p className="mt-1.5 max-w-sm text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                  Search a friend&apos;s exact real <span className="font-mono">@username</span> to send a friend request, or create/join a private channel by its exact name.
                 </p>
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setDirectoryOpen(true)}
-                    className="min-h-[44px] flex items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 transition-colors cursor-pointer"
-                  >
-                    <Users className="w-3.5 h-3.5 text-orange-400" />
-                    <span>Pick User ID ({otherUsers.length})</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setGuideModalOpen(true)}
-                    className="min-h-[44px] flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/60 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 transition-colors cursor-pointer"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 text-zinc-400" />
-                    <span>Background Setup</span>
-                  </button>
+                <button
+                  type="button"
+                  onClick={() => setMobilePane('inbox')}
+                  className="lg:hidden mt-4 min-h-[44px] rounded-xl bg-orange-500 px-4 py-2 text-xs font-bold text-zinc-950 cursor-pointer"
+                >
+                  Open Friends &amp; Channels
+                </button>
+              </div>
+            ) : scopedMessages.length === 0 ? (
+              <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center px-6 py-6">
+                <div className="w-12 h-12 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex items-center justify-center mb-3.5">
+                  <Mic className="w-5 h-5 text-orange-500" />
                 </div>
+                <h2 className="font-display text-base font-bold text-zinc-950 dark:text-zinc-100">
+                  {targetType === 'direct' && selectedFriend
+                    ? `Private thread with @${selectedFriend.userId}`
+                    : `Room #${selectedChannel?.code}`}
+                </h2>
+                <p className="mt-1.5 max-w-sm text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                  Speak live or send a voice alert below—clips play straight out of their speaker and auto-clear after listening once.
+                </p>
               </div>
             ) : (
-              messages.map((msg) => (
+              scopedMessages.map((msg) => (
                 <VoiceMessageRow
                   key={msg.id}
                   message={msg}
                   currentUserId={currentUserId}
                   isPlaying={playingId === msg.id}
                   progress={playingId === msg.id ? playProgress : 0}
-                  onTogglePlay={(m) => void handlePlayMessage(m, false)}
+                  onTogglePlay={(m) => void handlePlayMessage(m, true)}
                 />
               ))
             )}
             <div ref={feedBottomRef} />
           </div>
-        </section>
 
-        {/* Left on Desktop / Bottom Thumb-Zone Transceiver Deck on Mobile */}
-        <section className="shrink-0 lg:col-span-5 lg:order-1 flex flex-col justify-between border-t border-zinc-800/90 lg:border lg:rounded-3xl bg-zinc-900/90 acoustic-grill px-4 pt-3 pb-safe lg:p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
-          {/* Desktop User Directory */}
-          <div className="hidden lg:block mb-4">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-sm font-semibold text-zinc-200 flex items-center gap-2">
-                <Users className="w-4 h-4 text-orange-400" />
-                <span>Registered Accounts</span>
-              </h2>
-              <span className="font-mono text-xs text-zinc-400">
-                {otherUsers.length} users
-              </span>
-            </div>
-            <div className="mt-2.5 space-y-1.5 max-h-36 overflow-y-auto pr-1">
-              <button
-                type="button"
-                onClick={() => setTargetType('all')}
-                className={`w-full flex items-center justify-between rounded-xl border px-3 py-2 text-xs transition-colors cursor-pointer ${
-                  targetType === 'all'
-                    ? 'border-orange-500 bg-orange-500/15 text-orange-200'
-                    : 'border-zinc-800 bg-zinc-950/75 text-zinc-200 hover:bg-zinc-800'
-                }`}
-              >
-                <span className="flex items-center gap-2 font-semibold">
-                  <Globe className="w-3.5 h-3.5 text-orange-400" />
-                  Everyone (All Devices)
-                </span>
-                <span className="font-mono text-[11px] text-zinc-400">
-                  {onlineCount + 1} live
-                </span>
-              </button>
-
-              {otherUsers.map((u) => {
-                const selected = targetType === 'direct' && targetUserId === u.userId;
-                return (
-                  <button
-                    key={u.userId}
-                    type="button"
-                    onClick={() => {
-                      setTargetType('direct');
-                      setTargetUserId(u.userId);
-                    }}
-                    className={`w-full flex items-center justify-between rounded-xl border px-3 py-2 text-xs transition-colors cursor-pointer ${
-                      selected
-                        ? 'border-orange-500 bg-orange-500/15 text-orange-100'
-                        : 'border-zinc-800 bg-zinc-950/75 text-zinc-200 hover:bg-zinc-800'
-                    }`}
-                  >
-                    <span className="flex items-center gap-1.5 min-w-0">
-                      <span className="font-semibold truncate">{u.displayName}</span>
-                      <span className="font-mono text-orange-400 shrink-0">
-                        @{u.userId}
-                      </span>
-                    </span>
-                    <span className="text-[11px] text-zinc-400 shrink-0">
-                      {u.isTalking ? 'Talking' : u.online ? 'Online' : u.hasPush ? 'Push Ready' : 'Offline'}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* 1-Tap Quick User Strip (Mobile + Quick Switch) */}
-          {otherUsers.length > 0 && (
-            <div className="mb-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-              <button
-                type="button"
-                onClick={() => setTargetType('all')}
-                className={`min-h-[34px] px-3 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  targetType === 'all'
-                    ? 'border-orange-500 bg-orange-500/20 text-orange-200'
-                    : 'border-zinc-800 bg-zinc-950/80 text-zinc-300 hover:bg-zinc-800'
-                }`}
-              >
-                Everyone
-              </button>
-              {otherUsers.slice(0, 6).map((u) => {
-                const active = targetType === 'direct' && targetUserId === u.userId;
-                return (
-                  <button
-                    key={u.userId}
-                    type="button"
-                    onClick={() => {
-                      setTargetType('direct');
-                      setTargetUserId(u.userId);
-                    }}
-                    className={`min-h-[34px] px-3 rounded-lg border font-mono text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                      active
-                        ? 'border-orange-500 bg-orange-500/20 text-orange-200'
-                        : 'border-zinc-800 bg-zinc-950/80 text-zinc-300 hover:bg-zinc-800'
-                    }`}
-                  >
-                    @{u.userId}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Recipient, Boost & Speaker Bar */}
-          <div className="mb-2.5 flex items-center gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              onClick={() => setDirectoryOpen(true)}
-              className="flex-1 min-w-0 min-h-[44px] flex items-center justify-between gap-2 rounded-xl border border-zinc-700 bg-zinc-950/90 px-3 py-2 text-xs font-medium text-zinc-100 hover:border-zinc-600 transition-colors cursor-pointer"
-            >
-              <span className="flex items-center gap-1.5 min-w-0">
-                <span className="text-zinc-400 shrink-0">To:</span>
-                <span className="font-semibold text-orange-400 truncate">
+          {/* Bottom Transceiver Deck */}
+          <div className="shrink-0 border-t border-zinc-200 dark:border-zinc-800/90 bg-zinc-100/95 dark:bg-zinc-900/95 acoustic-grill px-4 pt-3 pb-safe">
+            {/* Compact Speaker / Boost / Push Quick Controls */}
+            <div className="mb-2.5 flex items-center gap-1.5 sm:gap-2">
+              <div className="flex-1 min-w-0 min-h-[40px] flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-950/90 px-3 py-1.5 text-xs">
+                <span className="text-zinc-500 dark:text-zinc-400 shrink-0">To:</span>
+                <span className="font-semibold text-orange-600 dark:text-orange-400 truncate flex-1">
                   {targetSummary}
                 </span>
-              </span>
-              <ChevronDown className="w-4 h-4 text-zinc-400 shrink-0" />
-            </button>
+              </div>
 
-            <button
-              type="button"
-              onClick={cycleBoostLevel}
-              title="Switch speaker loudness mode"
-              className="min-h-[44px] px-2.5 flex items-center justify-center rounded-xl border border-zinc-700 bg-zinc-950/90 text-xs font-mono font-semibold text-orange-400 hover:bg-zinc-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              {boostLevel >= 3.4 ? 'Max' : boostLevel >= 2.4 ? 'Loud' : 'Norm'}
-            </button>
+              <button
+                type="button"
+                onClick={cycleBoostLevel}
+                title="Switch speaker loudness mode"
+                className="min-h-[40px] px-2.5 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-950/90 text-xs font-mono font-semibold text-orange-600 dark:text-orange-400 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {boostLevel >= 3.4 ? 'Max' : boostLevel >= 2.4 ? 'Loud' : 'Norm'}
+              </button>
 
-            <button
-              type="button"
-              onClick={toggleArmSpeaker}
-              aria-label={audioArmed ? 'Speaker armed' : 'Arm speaker'}
-              className={`min-h-[44px] min-w-[44px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
-                audioArmed
-                  ? 'border-orange-500/50 bg-orange-500/15 text-orange-300'
-                  : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
-              }`}
-            >
-              {audioArmed ? (
-                <Volume2 className="w-4 h-4 text-orange-400" />
-              ) : (
-                <VolumeX className="w-4 h-4 text-zinc-400" />
-              )}
-              <span className="hidden sm:inline">
-                {audioArmed ? 'Loud On' : 'Muted'}
-              </span>
-            </button>
+              <button
+                type="button"
+                onClick={() => void toggleArmSpeaker()}
+                aria-label={audioArmed ? 'Speaker armed' : 'Arm speaker'}
+                className={`min-h-[40px] min-w-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                  audioArmed
+                    ? 'border-orange-500/60 bg-orange-500/15 text-orange-700 dark:text-orange-300'
+                    : 'border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
+                }`}
+              >
+                {audioArmed ? (
+                  <Volume2 className="w-4 h-4 text-orange-500" />
+                ) : (
+                  <VolumeX className="w-4 h-4 text-zinc-400" />
+                )}
+                <span className="hidden sm:inline">{audioArmed ? 'Loud On' : 'Muted'}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                if (pushSubscribed) {
-                  void unsubscribePush();
-                } else {
-                  void subscribePush();
-                }
-              }}
-              disabled={pushLoading}
-              aria-label="Toggle closed-app push notifications"
-              className={`min-h-[44px] min-w-[44px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
-                pushSubscribed
-                  ? 'border-zinc-700 bg-zinc-800 text-orange-400'
-                  : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
-              }`}
-            >
-              {pushSubscribed ? (
-                <Bell className="w-4 h-4" />
-              ) : (
-                <BellOff className="w-4 h-4 text-zinc-400" />
-              )}
-              <span className="hidden sm:inline">
-                {pushSubscribed ? 'Push On' : 'Push'}
-              </span>
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (pushSubscribed) {
+                    void unsubscribePush();
+                  } else {
+                    void subscribePush();
+                  }
+                }}
+                disabled={pushLoading}
+                aria-label="Toggle closed-app push notifications"
+                className={`min-h-[40px] min-w-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                  pushSubscribed
+                    ? 'border-orange-500/40 bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-400'
+                    : 'border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
+                }`}
+              >
+                {pushSubscribed ? (
+                  <Bell className="w-4 h-4" />
+                ) : (
+                  <BellOff className="w-4 h-4 text-zinc-400" />
+                )}
+                <span className="hidden sm:inline">{pushSubscribed ? 'Push On' : 'Push'}</span>
+              </button>
+            </div>
 
-          {/* 4-Mode Transmission Switcher */}
-          <div className="flex items-center justify-between gap-2 mb-2.5">
-            <div className="grid grid-cols-4 flex-1 rounded-xl bg-zinc-950 p-1 border border-zinc-800">
+            {/* 4-Mode Transmission Switcher */}
+            <div className="grid grid-cols-4 rounded-xl bg-zinc-200/80 dark:bg-zinc-950 p-1 border border-zinc-300/70 dark:border-zinc-800 mb-2.5">
               {(
                 [
                   { id: 'live', label: 'Direct Mic' },
@@ -1420,8 +1890,8 @@ export default function App() {
                   }}
                   className={`min-h-[36px] px-1.5 sm:px-2.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap truncate ${
                     txMode === m.id
-                      ? 'bg-zinc-800 text-orange-300'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-300 shadow-xs'
+                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
                   }`}
                 >
                   {m.label}
@@ -1429,231 +1899,223 @@ export default function App() {
               ))}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setGuideModalOpen(true)}
-              className="min-h-[36px] px-2 text-xs font-medium text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Setup
-            </button>
-          </div>
-
-          {(micError || pushError) && (
-            <p className="mb-2 text-xs text-amber-400 text-center">
-              {micError || pushError}
-            </p>
-          )}
-
-          {/* Primary Focal Anchor */}
-          {txMode === 'live' ? (
-            <div className="flex flex-col items-center py-2 lg:py-3">
-              <div className="mb-2.5 h-6 flex items-center justify-center gap-3">
-                <AcousticMeter level={micLevel} active={isRecording} />
-                {isRecording && (
-                  <span className="font-mono text-xs font-semibold text-orange-400">
-                    {formattedRecSec}s
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (isRecording) {
-                    void stopAndSendRecording();
-                  } else {
-                    void startRecording();
-                  }
-                }}
-                className={`w-full max-w-xs min-h-[58px] rounded-2xl px-5 text-sm font-bold transition-all flex items-center justify-center gap-3 cursor-pointer shadow-lg ${
-                  isRecording
-                    ? 'bg-red-500 text-white hover:bg-red-400 shadow-red-500/20'
-                    : 'bg-orange-500 text-zinc-950 hover:bg-orange-400 active:scale-[0.98] shadow-orange-500/20'
-                }`}
-              >
-                {isRecording ? (
-                  <>
-                    <MicOff className="w-5 h-5" />
-                    <span>Stop Live Mic ({formattedRecSec}s)</span>
-                  </>
-                ) : (
-                  <>
-                    <Mic className="w-5 h-5" />
-                    <span>Speak Live Now</span>
-                  </>
-                )}
-              </button>
-              <p className="mt-2 text-xs text-zinc-400 text-center">
-                {isUploading
-                  ? 'Sending offline push alert...'
-                  : isRecording
-                    ? `Speaking live straight to ${targetSummary}`
-                    : 'Tap once — plays live & pushes wake-up alert if closed'}
+            {(micError || pushError) && (
+              <p className="mb-2 text-xs text-amber-700 dark:text-amber-400 text-center">
+                {micError || pushError}
               </p>
-            </div>
-          ) : txMode === 'ptt' ? (
-            <div className="flex flex-col items-center py-1 lg:py-3">
-              <div className="relative flex items-center justify-center">
-                {isRecording && (
-                  <span
-                    className="absolute inset-0 rounded-full bg-orange-500/25 pointer-events-none transition-transform duration-75"
-                    style={{
-                      transform: `scale(${1 + micLevel * 0.45})`,
-                    }}
-                  />
-                )}
+            )}
+
+            {/* Primary Focal Anchor */}
+            {!hasSelectedTarget ? (
+              <div className="py-3 text-center space-y-1">
+                <p className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                  Voice locked until you select an accepted friend or join a private channel
+                </p>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Use exact <span className="font-mono">@username</span> search or Channel Join / Create on the left.
+                </p>
+              </div>
+            ) : txMode === 'live' ? (
+              <div className="flex flex-col items-center py-1.5">
+                <div className="mb-2 h-6 flex items-center justify-center gap-3">
+                  <AcousticMeter level={micLevel} active={isRecording} />
+                  {isRecording && (
+                    <span className="font-mono text-xs font-semibold text-orange-600 dark:text-orange-400">
+                      {formattedRecSec}s
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
-                  onPointerDown={(e) => {
-                    e.preventDefault();
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                    void startRecording();
+                  onClick={() => {
+                    if (isRecording) {
+                      void stopAndSendRecording();
+                    } else {
+                      void startRecording();
+                    }
                   }}
-                  onPointerUp={() => {
-                    void stopAndSendRecording();
-                  }}
-                  onPointerCancel={() => {
-                    void stopAndSendRecording();
-                  }}
-                  onContextMenu={(e) => e.preventDefault()}
-                  style={{ touchAction: 'none' }}
-                  aria-label="Hold to speak live"
-                  className={`relative z-10 h-22 w-22 sm:h-24 sm:w-24 rounded-full flex flex-col items-center justify-center select-none transition-all cursor-pointer ${
+                  className={`w-full max-w-xs min-h-[54px] rounded-2xl px-5 text-sm font-bold transition-all flex items-center justify-center gap-3 cursor-pointer shadow-lg ${
                     isRecording
-                      ? 'bg-orange-500 text-zinc-950 scale-95 shadow-lg shadow-orange-500/30'
-                      : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700 shadow-lg'
+                      ? 'bg-red-500 text-white hover:bg-red-400 shadow-red-500/20'
+                      : 'bg-orange-500 text-zinc-950 hover:bg-orange-400 active:scale-[0.98] shadow-orange-500/20'
                   }`}
                 >
-                  <Mic className="w-7 h-7" />
-                  <span className="mt-1 text-[11px] font-bold tracking-tight">
-                    {isRecording ? `${formattedRecSec}s` : 'HOLD'}
-                  </span>
+                  {isRecording ? (
+                    <>
+                      <MicOff className="w-5 h-5" />
+                      <span>Stop Live Mic ({formattedRecSec}s)</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="w-5 h-5" />
+                      <span>Speak Live Now</span>
+                    </>
+                  )}
                 </button>
+                <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 text-center">
+                  {isUploading
+                    ? 'Sending offline push alert...'
+                    : isRecording
+                      ? `Speaking live to ${targetSummary}`
+                      : 'Plays live & sends wake-up push if app is closed'}
+                </p>
               </div>
-              <p className="mt-2 text-xs text-zinc-400 text-center">
-                {isUploading
-                  ? 'Sending push wake-up...'
-                  : isRecording
-                    ? `Live to ${targetSummary}`
-                    : 'Hold to speak live + send wake-up alert'}
-              </p>
-            </div>
-          ) : txMode === 'note' ? (
-            <div className="flex flex-col items-center py-2 lg:py-3">
-              <div className="mb-2.5 h-6 flex items-center justify-center gap-3">
-                <AcousticMeter level={micLevel} active={isRecording} />
-                {isRecording && (
-                  <span className="font-mono text-xs font-semibold text-orange-400">
-                    {formattedRecSec}s
-                  </span>
-                )}
-              </div>
-              <div className="w-full flex items-center justify-center gap-3">
-                {isRecording ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => void stopAndSendRecording(true)}
-                      aria-label="Cancel recording"
-                      className="min-h-[48px] min-w-[48px] h-14 w-14 rounded-2xl border border-zinc-700 bg-zinc-800 text-zinc-300 hover:bg-zinc-700 flex items-center justify-center cursor-pointer"
-                    >
-                      <X className="w-5 h-5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void stopAndSendRecording(false)}
-                      className="flex-1 max-w-xs min-h-[56px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer"
-                    >
-                      <Send className="w-4 h-4" />
-                      <span>Send Loud Alert ({formattedRecSec}s)</span>
-                    </button>
-                  </>
-                ) : (
+            ) : txMode === 'ptt' ? (
+              <div className="flex flex-col items-center py-1">
+                <div className="relative flex items-center justify-center">
+                  {isRecording && (
+                    <span
+                      className="absolute inset-0 rounded-full bg-orange-500/25 pointer-events-none transition-transform duration-75"
+                      style={{
+                        transform: `scale(${1 + micLevel * 0.45})`,
+                      }}
+                    />
+                  )}
                   <button
                     type="button"
-                    onClick={() => void startRecording()}
-                    disabled={isUploading}
-                    className="w-full max-w-xs min-h-[56px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      void startRecording();
+                    }}
+                    onPointerUp={() => {
+                      void stopAndSendRecording();
+                    }}
+                    onPointerCancel={() => {
+                      void stopAndSendRecording();
+                    }}
+                    onContextMenu={(e) => e.preventDefault()}
+                    style={{ touchAction: 'none' }}
+                    aria-label="Hold to speak live"
+                    className={`relative z-10 h-20 w-20 sm:h-22 sm:w-22 rounded-full flex flex-col items-center justify-center select-none transition-all cursor-pointer ${
+                      isRecording
+                        ? 'bg-orange-500 text-zinc-950 scale-95 shadow-lg shadow-orange-500/30'
+                        : 'bg-zinc-900 dark:bg-zinc-800 hover:bg-zinc-800 dark:hover:bg-zinc-700 text-white dark:text-zinc-100 border border-zinc-700 shadow-lg'
+                    }`}
                   >
-                    <Mic className="w-5 h-5" />
-                    <span>{isUploading ? 'Delivering...' : 'Record Loud Voice Alert'}</span>
+                    <Mic className="w-6 h-6" />
+                    <span className="mt-1 text-[11px] font-bold tracking-tight">
+                      {isRecording ? `${formattedRecSec}s` : 'HOLD'}
+                    </span>
                   </button>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="flex flex-col items-center py-2 lg:py-4">
-              <button
-                type="button"
-                onClick={() => void handleSendRing()}
-                disabled={isUploading}
-                className="w-full max-w-xs min-h-[58px] rounded-2xl bg-amber-500 px-5 text-sm font-bold text-zinc-950 hover:bg-amber-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer shadow-lg shadow-amber-500/20 disabled:opacity-60"
-              >
-                <BellRing className="w-5 h-5" />
-                <span>
+                </div>
+                <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400 text-center">
                   {isUploading
-                    ? 'Ringing...'
-                    : ringSentNotice
-                      ? ringSentNotice
-                      : 'Ring Their Speaker Now'}
-                </span>
-              </button>
-              <p className="mt-2 text-xs text-zinc-400 text-center">
-                Plays an instant loud attention chime &amp; wakes closed phones
-              </p>
-            </div>
-          )}
+                    ? 'Sending push wake-up...'
+                    : isRecording
+                      ? `Live to ${targetSummary}`
+                      : 'Hold button (or Spacebar) to talk live'}
+                </p>
+              </div>
+            ) : txMode === 'note' ? (
+              <div className="flex flex-col items-center py-1.5">
+                <div className="mb-2 h-6 flex items-center justify-center gap-3">
+                  <AcousticMeter level={micLevel} active={isRecording} />
+                  {isRecording && (
+                    <span className="font-mono text-xs font-semibold text-orange-600 dark:text-orange-400">
+                      {formattedRecSec}s
+                    </span>
+                  )}
+                </div>
+                <div className="w-full flex items-center justify-center gap-3">
+                  {isRecording ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void stopAndSendRecording(true)}
+                        aria-label="Cancel recording"
+                        className="min-h-[48px] min-w-[48px] h-13 w-13 rounded-2xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-700 flex items-center justify-center cursor-pointer"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void stopAndSendRecording(false)}
+                        className="flex-1 max-w-xs min-h-[54px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer"
+                      >
+                        <Send className="w-4 h-4" />
+                        <span>Send Loud Alert ({formattedRecSec}s)</span>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void startRecording()}
+                      disabled={isUploading}
+                      className="w-full max-w-xs min-h-[54px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <Mic className="w-5 h-5" />
+                      <span>{isUploading ? 'Delivering...' : 'Record Loud Voice Alert'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-col items-center py-2">
+                <button
+                  type="button"
+                  onClick={() => void handleSendRing()}
+                  disabled={isUploading}
+                  className="w-full max-w-xs min-h-[54px] rounded-2xl bg-amber-500 px-5 text-sm font-bold text-zinc-950 hover:bg-amber-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer shadow-lg shadow-amber-500/20 disabled:opacity-60"
+                >
+                  <BellRing className="w-5 h-5" />
+                  <span>
+                    {isUploading
+                      ? 'Ringing...'
+                      : ringSentNotice
+                        ? ringSentNotice
+                        : 'Ring Their Speaker Now'}
+                  </span>
+                </button>
+                <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 text-center">
+                  Plays an instant attention chime &amp; wakes closed phones
+                </p>
+              </div>
+            )}
+          </div>
         </section>
       </main>
 
-      <ChannelSheet
-        open={identitySheetOpen}
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
         userId={currentUserId}
         displayName={currentDisplayName}
         channelCode={channelCode}
-        onClose={() => setIdentitySheetOpen(false)}
-        onApply={(nextName, nextChan) => {
-          void handleUpdateProfile(nextName, nextChan);
-        }}
-        onLogout={() => void handleLogout()}
-      />
-
-      <UserDirectorySheet
-        open={directoryOpen}
-        onClose={() => setDirectoryOpen(false)}
-        currentUserId={currentUserId}
-        channelCode={channelCode}
-        users={directoryUsers}
-        targetType={targetType}
-        targetUserId={targetUserId}
-        onSelectTarget={(t, uid) => {
-          setTargetType(t);
-          setTargetUserId(uid || '');
-        }}
-      />
-
-      <BackgroundGuideModal
-        open={guideModalOpen}
-        onClose={() => setGuideModalOpen(false)}
-        audioArmed={audioArmed}
-        wakeLockActive={wakeLockActive}
-        pushSubscribed={pushSubscribed}
-        pushPermission={pushPermission}
-        pushError={pushError}
+        theme={theme}
+        onSetTheme={setTheme}
         boostLevel={boostLevel}
         onChangeBoost={(lvl) => {
           setBoostLevel(lvl);
           voiceEngine.setLoudnessBoost(lvl);
           void voiceEngine.playLoudTestTone();
         }}
+        audioArmed={audioArmed}
+        onToggleAudioArmed={() => void toggleArmSpeaker()}
         onTestSpeaker={() => {
           void voiceEngine.enableBackgroundSession(`@${currentUserId}`).then((ok) => {
             if (ok) setAudioArmed(true);
             void voiceEngine.playLoudTestTone();
           });
         }}
-        onToggleAudioArmed={() => void toggleArmSpeaker()}
+        autoClearPlayed={autoClearPlayed}
+        onToggleAutoClear={() => setAutoClearPlayed((v) => !v)}
+        pushSubscribed={pushSubscribed}
+        pushPermission={pushPermission}
+        pushError={pushError}
+        onTogglePush={() => {
+          if (pushSubscribed) {
+            void unsubscribePush();
+          } else {
+            void subscribePush();
+          }
+        }}
+        wakeLockActive={wakeLockActive}
         onToggleWakeLock={() => void toggleWakeLock()}
-        onEnablePush={() => void subscribePush()}
+        onSaveProfile={(nextName) => {
+          void handleUpdateProfile(nextName);
+        }}
+        onLogout={() => void handleLogout()}
       />
     </div>
   );

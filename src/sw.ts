@@ -79,8 +79,8 @@ declare global {
 }
 
 const sw = self as unknown as SWScope;
-const CACHE_NAME = 'voxbeam-shell-v1';
-const AUDIO_CACHE = 'voxbeam-audio-v1';
+const CACHE_NAME = 'voxbeam-shell-v2';
+const AUDIO_CACHE = 'voxbeam-audio-v2';
 
 const manifestEntries = self.__WB_MANIFEST || [];
 const precacheUrls = manifestEntries
@@ -199,9 +199,9 @@ sw.addEventListener('push', (event: SWPushEvent) => {
       }
 
       const isRing = data.type === 'ring:push';
-      const channelCode = data.channelCode || 'LOBBY-1';
-      const scopeLabel = data.scopeLabel || channelCode;
-      const senderName = data.senderName || 'Remote Device';
+      const channelCode = data.channelCode || '';
+      const scopeLabel = data.scopeLabel || channelCode || 'Direct Voice';
+      const senderName = data.senderName || 'Friend';
       const durationSec = data.durationSec || 1;
       const audioUrl = data.audioUrl || '';
       const msgId = data.msgId || '';
@@ -233,7 +233,7 @@ sw.addEventListener('push', (event: SWPushEvent) => {
             : `Voice message (${durationSec}s) — Tap to hear now`,
           icon: '/pwa-192x192.png',
           badge: '/pwa-192x192.png',
-          tag: `voxbeam-${channelCode}-${msgId}`,
+          tag: `voxbeam-${channelCode || 'direct'}-${msgId}`,
           renotify: true,
           requireInteraction: true,
           vibrate: isRing ? [300, 100, 300, 100, 420] : [220, 80, 220, 80, 320],
@@ -265,11 +265,13 @@ sw.addEventListener('push', (event: SWPushEvent) => {
 sw.addEventListener('notificationclick', (event: SWNotificationEvent) => {
   event.notification.close();
   const data = event.notification.data || {};
-  const channelCode = String(data.channelCode || 'LOBBY-1');
+  const channelCode = String(data.channelCode || '');
   const msgId = String(data.msgId || '');
   const audioUrl = String(data.audioUrl || '');
 
-  const targetUrl = `/?channel=${encodeURIComponent(channelCode)}&play=${encodeURIComponent(msgId)}`;
+  const targetUrl = channelCode
+    ? `/?channel=${encodeURIComponent(channelCode)}&play=${encodeURIComponent(msgId)}`
+    : `/?play=${encodeURIComponent(msgId)}`;
 
   event.waitUntil(
     (async () => {
