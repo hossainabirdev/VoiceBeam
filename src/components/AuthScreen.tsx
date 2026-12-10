@@ -80,8 +80,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   return (
-    <div className="min-h-dvh w-full flex flex-col bg-zinc-50 dark:bg-zinc-950 acoustic-grill text-zinc-950 dark:text-zinc-100">
-      <header className="h-14 border-b border-zinc-200 dark:border-zinc-800/80 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md px-4 sm:px-6">
+    <div className="h-dvh w-full flex flex-col bg-zinc-50 dark:bg-zinc-950 acoustic-grill text-zinc-950 dark:text-zinc-100 overflow-hidden">
+      <header className="shrink-0 h-14 border-b border-zinc-200 dark:border-zinc-800/80 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md px-4 sm:px-6">
         <div className="h-full max-w-5xl w-full mx-auto flex items-center justify-between gap-3">
           <div className="font-display text-lg font-extrabold tracking-tight text-zinc-950 dark:text-zinc-100 flex items-center gap-2.5 whitespace-nowrap shrink-0">
             <VoiceBeamMark className="w-7 h-7 shrink-0" />
@@ -101,8 +101,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         </div>
       </header>
 
-      <main className="flex-1 flex flex-col items-center justify-center px-4 py-8">
-        <div className="w-full max-w-md rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/95 p-6 sm:p-8 shadow-xl dark:shadow-2xl dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+      <main className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center px-4 py-8">
+        <div className="my-auto w-full max-w-md rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/95 p-6 sm:p-8 shadow-xl dark:shadow-2xl dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
           <div className="mb-6">
             <h1 className="font-display text-2xl font-bold text-zinc-950 dark:text-zinc-100 text-balance">
               {mode === 'register' ? 'Claim your private VoiceBeam username' : 'Sign in to VoiceBeam'}

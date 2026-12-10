@@ -33,6 +33,7 @@ import { apiFetch } from './lib/api';
 import {
   RING_TONES,
   computeWaveformBars,
+  createTestVoiceWavBase64,
   downsampleTo16kHz,
   encodeWavBase64,
   int16ToBase64,
@@ -155,6 +156,7 @@ export default function App() {
   const lockStandbyRef = useRef(lockStandby);
   const autoClearRef = useRef(autoClearPlayed);
   const lastMicUiRef = useRef(0);
+  const lastLiveRxAtRef = useRef<Map<string, number>>(new Map());
   const playedPushIdsRef = useRef<Set<string>>(new Set());
   const clearedIdsRef = useRef<Set<string>>(
     (() => {
@@ -411,7 +413,7 @@ export default function App() {
 
       if (payload.type === 'sw:incoming-ring') {
         const toneId = normalizeRingToneId(payload.toneId);
-        navigator.vibrate?.([180, 70, 180]);
+        navigator.vibrate?.([220, 70, 220, 70, 220]);
         void voiceEngine.playRingBell(toneId);
         const tType: VoiceTargetType = payload.targetType === 'channel' ? 'channel' : 'direct';
         setIncomingRing({
@@ -425,30 +427,65 @@ export default function App() {
         return;
       }
 
+      if (payload.type === 'sw:incoming-live' || payload.type === 'sw:open-live') {
+        if (payload.targetType === 'channel' && payload.channelCode) {
+          setChannelCode(payload.channelCode);
+          setTargetType('channel');
+          setTargetUserId('');
+        } else if (payload.senderId) {
+          setTargetType('direct');
+          setTargetUserId(payload.senderId);
+        }
+        setMobilePane('thread');
+        navigator.vibrate?.([220, 70, 220]);
+        if (payload.type === 'sw:open-live' && !audioArmedRef.current) {
+          void voiceEngine
+            .enableBackgroundSession(`@${authUser.userId}`, lockStandbyRef.current)
+            .then((ok) => {
+              if (ok) setAudioArmed(true);
+            });
+        }
+        if (audioArmedRef.current || payload.type === 'sw:open-live') {
+          void voiceEngine.playCue('rx-start');
+        }
+        return;
+      }
+
       if (payload.type === 'sw:play-voice' && payload.audioUrl) {
         const playKey = payload.msgId || 'push-clip';
         if (payload.msgId) playedPushIdsRef.current.add(payload.msgId);
+        if (payload.targetType === 'channel' && payload.channelCode) {
+          setChannelCode(payload.channelCode);
+          setTargetType('channel');
+          setTargetUserId('');
+        } else if (payload.senderId) {
+          setTargetType('direct');
+          setTargetUserId(payload.senderId);
+        }
+        setMobilePane('thread');
         setPlayingId(playKey);
         setPlayProgress(0);
-        void voiceEngine.playAudioUrl(
-          payload.audioUrl,
-          (p) => setPlayProgress(p),
-          () => {
-            setPlayingId((curr) => (curr === playKey ? null : curr));
-            setPlayProgress(0);
-            if (autoClearRef.current && payload.msgId) {
-              markClipCleared(payload.msgId);
+        void voiceEngine.unlockContext().then(() => {
+          void voiceEngine.playAudioUrl(
+            payload.audioUrl!,
+            (p) => setPlayProgress(p),
+            () => {
+              setPlayingId((curr) => (curr === playKey ? null : curr));
+              setPlayProgress(0);
+              if (autoClearRef.current && payload.msgId) {
+                markClipCleared(payload.msgId);
+              }
+            },
+            () => {
+              if (payload.msgId) {
+                playedPushIdsRef.current.delete(payload.msgId);
+                setPendingPlayId(payload.msgId);
+              }
+              setPlayingId((curr) => (curr === playKey ? null : curr));
+              setPlayProgress(0);
             }
-          },
-          () => {
-            if (payload.msgId) {
-              playedPushIdsRef.current.delete(payload.msgId);
-              setPendingPlayId(payload.msgId);
-            }
-            setPlayingId((curr) => (curr === playKey ? null : curr));
-            setPlayProgress(0);
-          }
-        );
+          );
+        });
       } else if (
         payload.type === 'sw:incoming-push' &&
         audioArmedRef.current &&
@@ -552,13 +589,14 @@ export default function App() {
                 : incomingMsgs
             );
 
-            // Handle deep-link ?to= or ?channel= or ?ring=1 safely (never auto-adds or auto-joins)
+            // Handle deep-link ?to= or ?channel= or ?ring=1 or ?live=1 safely (never auto-adds or auto-joins)
             if (!urlParamsHandledRef.current) {
               urlParamsHandledRef.current = true;
               const urlTo = getUrlDirectParam();
               const urlChannel = getUrlChannelParam();
               const searchParams = new URLSearchParams(window.location.search);
               const isRingLink = searchParams.get('ring') === '1';
+              const isLiveLink = searchParams.get('live') === '1';
               const ringFrom = searchParams.get('from') || urlTo;
               const ringTone = normalizeRingToneId(searchParams.get('tone'));
               const ringToneLabel = RING_TONES.find((t) => t.id === ringTone)?.label;
@@ -577,6 +615,8 @@ export default function App() {
                       toneId: ringTone,
                       toneLabel: ringToneLabel,
                     });
+                    navigator.vibrate?.([220, 70, 220, 70, 220]);
+                    void voiceEngine.playRingBell(ringTone);
                   }
                 } else {
                   setPrefillLookupId(urlTo);
@@ -598,6 +638,8 @@ export default function App() {
                       toneId: ringTone,
                       toneLabel: ringToneLabel,
                     });
+                    navigator.vibrate?.([220, 70, 220, 70, 220]);
+                    void voiceEngine.playRingBell(ringTone);
                   }
                 } else {
                   setPrefillChannelCode(urlChannel);
@@ -611,14 +653,89 @@ export default function App() {
                   toneId: ringTone,
                   toneLabel: ringToneLabel,
                 });
+                navigator.vibrate?.([220, 70, 220, 70, 220]);
+                void voiceEngine.playRingBell(ringTone);
               }
 
-              if (isRingLink) {
+              if (isRingLink || isLiveLink) {
                 const cleanUrl = new URL(window.location.href);
                 cleanUrl.searchParams.delete('ring');
+                cleanUrl.searchParams.delete('live');
                 cleanUrl.searchParams.delete('from');
                 cleanUrl.searchParams.delete('tone');
                 window.history.replaceState({}, '', cleanUrl.toString());
+              }
+            }
+
+            // Deliver recent rings & very recent unheard alerts on wake-up / reconnect
+            const rings = Array.isArray(data.recentRings)
+              ? (data.recentRings as Array<{
+                  senderId: string;
+                  senderName: string;
+                  targetType: VoiceTargetType;
+                  channelCode?: string;
+                  toneId?: string;
+                  toneLabel?: string;
+                  createdAt: number;
+                }>)
+              : [];
+            if (rings.length > 0) {
+              const latestRing = rings[rings.length - 1];
+              const ringKey = `${latestRing.senderId}-${latestRing.createdAt}`;
+              if (!playedPushIdsRef.current.has(ringKey)) {
+                playedPushIdsRef.current.add(ringKey);
+                const toneId = normalizeRingToneId(latestRing.toneId);
+                navigator.vibrate?.([220, 70, 220, 70, 220]);
+                setIncomingRing({
+                  senderId: latestRing.senderId,
+                  senderName: latestRing.senderName || latestRing.senderId,
+                  targetType: latestRing.targetType === 'channel' ? 'channel' : 'direct',
+                  channelCode: latestRing.channelCode,
+                  toneId,
+                  toneLabel: latestRing.toneLabel,
+                });
+                if (audioArmedRef.current || voiceEngine.isReady()) {
+                  void voiceEngine.playRingBell(toneId);
+                }
+              }
+            }
+
+            const recentCutoff = Date.now() - 120_000;
+            const missedAlerts = incomingMsgs.filter(
+              (m) =>
+                m.senderId !== authUser.userId &&
+                m.kind === 'voice' &&
+                m.createdAt >= recentCutoff &&
+                !clearedIdsRef.current.has(m.id) &&
+                !playedPushIdsRef.current.has(m.id)
+            );
+            if (missedAlerts.length > 0) {
+              const latestMissed = missedAlerts[missedAlerts.length - 1];
+              setIncomingAlert(latestMissed);
+              if (audioArmedRef.current || voiceEngine.isReady()) {
+                playedPushIdsRef.current.add(latestMissed.id);
+                setPlayingId(latestMissed.id);
+                setPlayProgress(0);
+                void voiceEngine.playCue('alert').then(() => {
+                  void voiceEngine.playAudioUrl(
+                    latestMissed.audioUrl,
+                    (prog) => setPlayProgress(prog),
+                    () => {
+                      setPlayingId((curr) => (curr === latestMissed.id ? null : curr));
+                      setPlayProgress(0);
+                      setIncomingAlert((curr) => (curr?.id === latestMissed.id ? null : curr));
+                      if (autoClearRef.current) {
+                        markClipCleared(latestMissed.id);
+                      }
+                    },
+                    () => {
+                      playedPushIdsRef.current.delete(latestMissed.id);
+                      setPlayingId((curr) => (curr === latestMissed.id ? null : curr));
+                      setPlayProgress(0);
+                      setIncomingAlert(latestMissed);
+                    }
+                  );
+                });
               }
             }
             return;
@@ -705,6 +822,7 @@ export default function App() {
               data.senderId !== authUser.userId &&
               data.pcmBase64
             ) {
+              lastLiveRxAtRef.current.set(data.senderId, Date.now());
               void voiceEngine.playLivePcmChunk(data.pcmBase64, data.sampleRate || 16000);
             }
             return;
@@ -769,7 +887,13 @@ export default function App() {
               return [...prev, incoming].slice(-50);
             });
 
-            if (incoming.senderId !== authUser.userId && incoming.kind === 'voice') {
+            const heardLiveRecently =
+              Date.now() - (lastLiveRxAtRef.current.get(incoming.senderId) || 0) < 6000;
+
+            if (
+              incoming.senderId !== authUser.userId &&
+              (incoming.kind === 'voice' || !heardLiveRecently)
+            ) {
               navigator.vibrate?.([240, 70, 240, 70, 280]);
               setIncomingAlert(incoming);
 
@@ -780,25 +904,28 @@ export default function App() {
                 playedPushIdsRef.current.add(incoming.id);
                 setPlayingId(incoming.id);
                 setPlayProgress(0);
-                void voiceEngine.playCue('alert').then(() => {
-                  void voiceEngine.playAudioUrl(
-                    incoming.audioUrl,
-                    (prog) => setPlayProgress(prog),
-                    () => {
-                      setPlayingId((curr) => (curr === incoming.id ? null : curr));
-                      setPlayProgress(0);
-                      setIncomingAlert((curr) => (curr?.id === incoming.id ? null : curr));
-                      if (autoClearRef.current) {
-                        markClipCleared(incoming.id);
+                void voiceEngine
+                  .playCue(incoming.kind === 'voice' ? 'alert' : 'rx-start')
+                  .then(() => {
+                    void voiceEngine.playAudioUrl(
+                      incoming.audioUrl,
+                      (prog) => setPlayProgress(prog),
+                      () => {
+                        setPlayingId((curr) => (curr === incoming.id ? null : curr));
+                        setPlayProgress(0);
+                        setIncomingAlert((curr) => (curr?.id === incoming.id ? null : curr));
+                        if (autoClearRef.current) {
+                          markClipCleared(incoming.id);
+                        }
+                      },
+                      () => {
+                        playedPushIdsRef.current.delete(incoming.id);
+                        setPlayingId((curr) => (curr === incoming.id ? null : curr));
+                        setPlayProgress(0);
+                        setIncomingAlert(incoming);
                       }
-                    },
-                    () => {
-                      setPlayingId((curr) => (curr === incoming.id ? null : curr));
-                      setPlayProgress(0);
-                      setIncomingAlert(incoming);
-                    }
-                  );
-                });
+                    );
+                  });
               }
             }
             return;
@@ -819,7 +946,7 @@ export default function App() {
           return;
         }
         setWsStatus('reconnecting');
-        if (document.visibilityState === 'hidden') {
+        if (document.visibilityState === 'hidden' && !lockStandbyRef.current) {
           return;
         }
         attempt += 1;
@@ -831,12 +958,12 @@ export default function App() {
     const onVisibilityChange = () => {
       if (disposed) return;
       if (document.visibilityState === 'hidden') {
-        if (!isRecordingRef.current) {
+        if (!isRecordingRef.current && !lockStandbyRef.current) {
           voiceEngine.suspendIfIdle();
-        }
-        if (reconnectTimerRef.current) {
-          window.clearTimeout(reconnectTimerRef.current);
-          reconnectTimerRef.current = null;
+          if (reconnectTimerRef.current) {
+            window.clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = null;
+          }
         }
       } else {
         void refreshFriends();
@@ -1378,6 +1505,73 @@ export default function App() {
       return { ok: true };
     } catch {
       return { ok: false, error: 'Network error while accepting friend request.' };
+    }
+  };
+
+  const handleSendTestVoiceClip = async () => {
+    if (!authUser || isUploading) return;
+    setMicError(null);
+
+    if (!isTargetAuthorized()) {
+      setMobilePane('inbox');
+      setMicError(
+        targetTypeRef.current === 'direct'
+          ? 'Find an exact username and get your friend request accepted first.'
+          : 'Create or join a private channel by exact name first.'
+      );
+      return;
+    }
+
+    if (!audioArmedRef.current) {
+      const armed = await voiceEngine.enableBackgroundSession(`@${authUser.userId}`, lockStandbyRef.current);
+      if (armed) setAudioArmed(true);
+    }
+
+    setIsUploading(true);
+    try {
+      void voiceEngine.playCue('tx-end');
+      const audioBase64 = createTestVoiceWavBase64(16000);
+      const waveform = [0.3, 0.7, 0.9, 0.8, 0.6, 0.9, 0.7, 0.5, 0.8, 0.9, 0.6, 0.4];
+      const msgId = crypto.randomUUID ? crypto.randomUUID() : `msg-${Date.now()}`;
+
+      const res = await apiFetch('/api/voice/send', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: msgId,
+          channelCode,
+          targetType,
+          targetUserId: targetType === 'direct' ? targetUserId : undefined,
+          durationMs: 1200,
+          audioBase64,
+          kind: 'voice',
+          waveform,
+        }),
+      });
+
+      if (res.status === 401) {
+        setAuthUser(null);
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        message?: VoiceMessage;
+        error?: string;
+      };
+      if (!res.ok) {
+        setMicError(data.error || 'Test voice could not be sent.');
+        return;
+      }
+      if (data.message && !autoClearRef.current) {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === data.message!.id)) return prev;
+          return [...prev, data.message!].slice(-50);
+        });
+      }
+      setRingSentNotice('Sent test voice clip successfully!');
+      window.setTimeout(() => setRingSentNotice(null), 3000);
+    } catch {
+      setMicError('Could not deliver test voice clip.');
+    } finally {
+      setIsUploading(false);
     }
   };
 
@@ -2164,6 +2358,21 @@ export default function App() {
 
               <button
                 type="button"
+                onClick={() => void toggleLockStandby()}
+                title="Keep audio awake when phone screen sleeps or locks"
+                aria-label={lockStandby ? 'Sleep standby active' : 'Enable sleep standby'}
+                className={`min-h-[40px] min-w-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                  lockStandby
+                    ? 'border-orange-500/60 bg-orange-500/15 text-orange-700 dark:text-orange-300'
+                    : 'border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
+                }`}
+              >
+                <Radio className={`w-4 h-4 ${lockStandby ? 'text-orange-500' : 'text-zinc-400'}`} />
+                <span className="hidden sm:inline">{lockStandby ? 'Sleep On' : 'Sleep'}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => {
                   if (pushSubscribed) {
                     void unsubscribePush();
@@ -2189,42 +2398,64 @@ export default function App() {
             </div>
 
             {/* 4-Mode Transmission Switcher */}
-            <div className="grid grid-cols-4 rounded-xl bg-zinc-200/80 dark:bg-zinc-950 p-1 border border-zinc-300/70 dark:border-zinc-800 mb-2.5">
-              {(
-                [
-                  { id: 'live', label: 'Direct Mic' },
-                  { id: 'ptt', label: 'Hold Speak' },
-                  { id: 'note', label: 'Voice Alert' },
-                  { id: 'ring', label: 'Ring Ping' },
-                ] as const
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  disabled={isRecording && txMode !== m.id}
-                  onClick={() => {
-                    if (!isRecording) {
-                      setMicError(null);
-                      setTxMode(m.id);
-                    }
-                  }}
-                  className={`min-h-[36px] px-1.5 sm:px-2.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap truncate ${
-                    txMode === m.id
-                      ? 'bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-300 shadow-xs cursor-pointer'
-                      : isRecording
-                        ? 'text-zinc-400 dark:text-zinc-600 cursor-not-allowed'
-                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200 cursor-pointer'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
+            <div className="space-y-1.5 mb-2.5">
+              <div className="grid grid-cols-4 rounded-xl bg-zinc-200/80 dark:bg-zinc-950 p-1 border border-zinc-300/70 dark:border-zinc-800">
+                {(
+                  [
+                    { id: 'live', label: 'Direct Mic' },
+                    { id: 'ptt', label: 'Hold Speak' },
+                    { id: 'note', label: 'Voice Alert' },
+                    { id: 'ring', label: 'Ring Ping' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    disabled={isRecording && txMode !== m.id}
+                    onClick={() => {
+                      if (!isRecording) {
+                        setMicError(null);
+                        setTxMode(m.id);
+                      }
+                    }}
+                    className={`min-h-[36px] px-1.5 sm:px-2.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap truncate ${
+                      txMode === m.id
+                        ? 'bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-300 shadow-xs cursor-pointer'
+                        : isRecording
+                          ? 'text-zinc-400 dark:text-zinc-600 cursor-not-allowed'
+                          : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200 cursor-pointer'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 text-center font-mono">
+                {txMode === 'live' && 'Direct Mic: Streams live audio instantly as you speak'}
+                {txMode === 'ptt' && 'Hold Speak: Walkie-talkie PTT (press & hold to speak, release to send)'}
+                {txMode === 'note' && 'Voice Alert: Sends an urgent voice note that auto-plays loudly'}
+                {txMode === 'ring' && 'Ring Ping: Sends a gentle notification ringtone alert before speaking'}
+              </p>
             </div>
 
             {(micError || pushError) && (
               <p className="mb-2 text-xs text-amber-700 dark:text-amber-400 text-center">
                 {micError || pushError}
               </p>
+            )}
+
+            {txMode !== 'ring' && hasSelectedTarget && (
+              <div className="mb-2 flex items-center justify-center">
+                <button
+                  type="button"
+                  onClick={() => void handleSendTestVoiceClip()}
+                  disabled={isUploading}
+                  className="px-3 py-1.5 rounded-xl border border-orange-500/40 bg-orange-500/10 text-xs font-bold text-orange-600 dark:text-orange-400 hover:bg-orange-500/25 transition-colors cursor-pointer flex items-center gap-1.5 shadow-xs disabled:opacity-60"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{isUploading ? 'Sending...' : '⚡ Send Test Voice (No Mic Needed)'}</span>
+                </button>
+              </div>
             )}
 
             {/* Primary Focal Anchor */}

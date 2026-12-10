@@ -189,6 +189,19 @@ export function createSilentLoopWavDataUri(): string {
   return `data:audio/wav;base64,${btoa(binary)}`;
 }
 
+export function createTestVoiceWavBase64(sampleRate = 16000): string {
+  const durationSec = 1.2;
+  const numSamples = Math.floor(sampleRate * durationSec);
+  const samples = new Int16Array(numSamples);
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate;
+    const env = Math.sin(Math.min(1, t / 0.1) * Math.PI * 0.5) * Math.max(0, 1 - t / durationSec);
+    const sample = (Math.sin(2 * Math.PI * 520 * t) * 0.6 + Math.sin(2 * Math.PI * 780 * t) * 0.4) * env * 24000;
+    samples[i] = Math.max(-32768, Math.min(32767, Math.round(sample)));
+  }
+  return encodeWavBase64([samples], sampleRate);
+}
+
 export class VoiceAudioEngine {
   private ctx: AudioContext | null = null;
   private outputBoostNode: GainNode | null = null;
@@ -313,33 +326,33 @@ export class VoiceAudioEngine {
         Array<{ freq: number; offset: number; dur: number; type?: OscillatorType; vol?: number }>
       > = {
         chime: [
-          { freq: 659.25, offset: 0, dur: 0.22, type: 'sine', vol: 0.22 },
-          { freq: 880, offset: 0.14, dur: 0.34, type: 'sine', vol: 0.24 },
+          { freq: 659.25, offset: 0, dur: 0.24, type: 'sine', vol: 0.28 },
+          { freq: 880, offset: 0.14, dur: 0.36, type: 'sine', vol: 0.32 },
         ],
         ripple: [
-          { freq: 523.25, offset: 0, dur: 0.14, type: 'sine', vol: 0.18 },
-          { freq: 659.25, offset: 0.09, dur: 0.16, type: 'sine', vol: 0.2 },
-          { freq: 783.99, offset: 0.18, dur: 0.18, type: 'sine', vol: 0.2 },
-          { freq: 1046.5, offset: 0.27, dur: 0.28, type: 'sine', vol: 0.22 },
+          { freq: 523.25, offset: 0, dur: 0.15, type: 'sine', vol: 0.24 },
+          { freq: 659.25, offset: 0.09, dur: 0.17, type: 'sine', vol: 0.27 },
+          { freq: 783.99, offset: 0.18, dur: 0.2, type: 'sine', vol: 0.29 },
+          { freq: 1046.5, offset: 0.27, dur: 0.3, type: 'sine', vol: 0.31 },
         ],
         breeze: [
-          { freq: 587.33, offset: 0, dur: 0.32, type: 'triangle', vol: 0.14 },
-          { freq: 739.99, offset: 0.07, dur: 0.32, type: 'sine', vol: 0.16 },
-          { freq: 880, offset: 0.14, dur: 0.38, type: 'sine', vol: 0.18 },
+          { freq: 587.33, offset: 0, dur: 0.34, type: 'triangle', vol: 0.22 },
+          { freq: 739.99, offset: 0.07, dur: 0.34, type: 'sine', vol: 0.24 },
+          { freq: 880, offset: 0.14, dur: 0.4, type: 'sine', vol: 0.27 },
         ],
         pulse: [
-          { freq: 784, offset: 0, dur: 0.13, type: 'sine', vol: 0.2 },
-          { freq: 784, offset: 0.2, dur: 0.18, type: 'sine', vol: 0.22 },
+          { freq: 784, offset: 0, dur: 0.14, type: 'sine', vol: 0.28 },
+          { freq: 784, offset: 0.2, dur: 0.2, type: 'sine', vol: 0.32 },
         ],
         spark: [
-          { freq: 1174.66, offset: 0, dur: 0.12, type: 'sine', vol: 0.16 },
-          { freq: 1567.98, offset: 0.1, dur: 0.24, type: 'sine', vol: 0.18 },
+          { freq: 1174.66, offset: 0, dur: 0.14, type: 'sine', vol: 0.24 },
+          { freq: 1567.98, offset: 0.1, dur: 0.26, type: 'sine', vol: 0.28 },
         ],
         trill: [
-          { freq: 783.99, offset: 0, dur: 0.16, type: 'triangle', vol: 0.18 },
-          { freq: 659.25, offset: 0.16, dur: 0.26, type: 'triangle', vol: 0.2 },
-          { freq: 783.99, offset: 0.44, dur: 0.16, type: 'triangle', vol: 0.18 },
-          { freq: 659.25, offset: 0.6, dur: 0.28, type: 'triangle', vol: 0.2 },
+          { freq: 783.99, offset: 0, dur: 0.16, type: 'triangle', vol: 0.25 },
+          { freq: 659.25, offset: 0.16, dur: 0.26, type: 'triangle', vol: 0.28 },
+          { freq: 783.99, offset: 0.44, dur: 0.16, type: 'triangle', vol: 0.25 },
+          { freq: 659.25, offset: 0.6, dur: 0.28, type: 'triangle', vol: 0.28 },
         ],
       };
 

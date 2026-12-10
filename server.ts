@@ -604,6 +604,94 @@ async function dispatchWebPush(message: VoiceMessageRecord): Promise<number> {
   return sentCount;
 }
 
+interface RecentRingRecord {
+  senderId: string;
+  senderName: string;
+  targetType: VoiceTargetType;
+  targetUserId?: string;
+  channelCode: string;
+  toneId: string;
+  toneLabel: string;
+  createdAt: number;
+}
+
+let recentRings: RecentRingRecord[] = [];
+const livePushCooldown = new Map<string, number>();
+
+function getRecentRingsForUser(userId: string): RecentRingRecord[] {
+  const cutoff = Date.now() - 90_000;
+  recentRings = recentRings.filter((r) => r.createdAt >= cutoff);
+  return recentRings.filter((r) => {
+    if (r.senderId === userId) return false;
+    if (r.targetType === 'direct') {
+      return r.targetUserId === userId && areFriends(r.senderId, userId);
+    }
+    return Boolean(r.channelCode && isChannelMember(userId, r.channelCode));
+  });
+}
+
+async function dispatchLiveCallPush(
+  sender: AccountRecord,
+  mode: 'live' | 'ptt',
+  targetType: VoiceTargetType,
+  channelCode: string,
+  targetUserId?: string
+): Promise<void> {
+  const scopeKey = `${sender.userId}->${targetType}:${targetUserId || channelCode}`;
+  const now = Date.now();
+  const prevSent = livePushCooldown.get(scopeKey) || 0;
+  if (now - prevSent < 12_000) return;
+
+  const targets = Object.entries(store.subscriptions).filter(([, sub]) => {
+    if (sub.userId === sender.userId) return false;
+    if (targetType === 'direct') {
+      return sub.userId === targetUserId && areFriends(sender.userId, sub.userId);
+    }
+    return isChannelMember(sub.userId, channelCode);
+  });
+  if (targets.length === 0) return;
+
+  livePushCooldown.set(scopeKey, now);
+
+  const scopeLabel = targetType === 'direct' ? 'Live Voice' : channelCode;
+  const payload = JSON.stringify({
+    type: 'live:push',
+    mode,
+    msgId: `live-${now}`,
+    channelCode,
+    targetType,
+    targetUserId,
+    senderId: sender.userId,
+    senderName: `${sender.displayName} (@${sender.userId})`,
+    scopeLabel,
+    createdAt: now,
+  });
+
+  let removedAny = false;
+  await Promise.all(
+    targets.map(async ([key, subRecord]) => {
+      try {
+        await webPush.sendNotification(subRecord.subscription, payload, {
+          urgency: 'high',
+          TTL: 45,
+        });
+      } catch (err: unknown) {
+        const statusCode =
+          typeof err === 'object' && err !== null && 'statusCode' in err
+            ? (err as { statusCode?: number }).statusCode
+            : undefined;
+        if (statusCode === 404 || statusCode === 410) {
+          delete store.subscriptions[key];
+          removedAny = true;
+        }
+      }
+    })
+  );
+  if (removedAny) {
+    persistStore();
+  }
+}
+
 function verifyOriginOrCsrfHeader(req: Request, res: Response, next: NextFunction): void {
   if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
     next();
@@ -1238,19 +1326,24 @@ async function startServer() {
     }
 
     const now = Date.now();
+    const ringRecord: RecentRingRecord = {
+      senderId: account.userId,
+      senderName: account.displayName,
+      targetType: cleanTargetType,
+      targetUserId: cleanTargetUserId,
+      channelCode: cleanChannel,
+      toneId: cleanToneId,
+      toneLabel: cleanToneLabel,
+      createdAt: now,
+    };
+    recentRings = [...recentRings.filter((r) => now - r.createdAt < 90_000), ringRecord].slice(-50);
+
     const onlineDelivered = broadcastTargeted(
       cleanTargetType,
       cleanChannel,
       {
         type: 'ring:alert',
-        senderId: account.userId,
-        senderName: account.displayName,
-        targetType: cleanTargetType,
-        targetUserId: cleanTargetUserId,
-        channelCode: cleanChannel,
-        toneId: cleanToneId,
-        toneLabel: cleanToneLabel,
-        createdAt: now,
+        ...ringRecord,
       },
       { targetUserId: cleanTargetUserId, senderId: account.userId }
     );
@@ -1423,6 +1516,7 @@ async function startServer() {
         outgoingRequests: friendsState.outgoing,
         channels: getChannelsForUser(account.userId),
         messages: getMessagesForUser(account.userId),
+        recentRings: getRecentRingsForUser(account.userId),
       })
     );
     broadcastDirectory(account.userId);
@@ -1479,13 +1573,14 @@ async function startServer() {
             if (!activeChannel || !isChannelMember(client.userId, activeChannel)) return;
           }
 
+          const liveMode = data.mode === 'ptt' ? 'ptt' : 'live';
           client.isTalking = true;
           broadcastTargeted(
             targetType,
             activeChannel,
             {
               type: 'live:start',
-              mode: data.mode === 'ptt' ? 'ptt' : 'live',
+              mode: liveMode,
               senderId: client.userId,
               senderName: client.displayName,
               targetType,
@@ -1495,6 +1590,10 @@ async function startServer() {
             },
             { targetUserId, senderId: client.userId, excludeWs: ws }
           );
+          const senderAcc = store.accounts[client.userId];
+          if (senderAcc) {
+            void dispatchLiveCallPush(senderAcc, liveMode, targetType, activeChannel, targetUserId);
+          }
           broadcastDirectory(client.userId);
           return;
         }
