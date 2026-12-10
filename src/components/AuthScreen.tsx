@@ -142,7 +142,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   onChange={(e) => setUserId(e.target.value.toUpperCase())}
                   maxLength={20}
                   autoComplete="username"
-                  placeholder="ABIR"
+                  placeholder="USER_01"
                   className="w-full min-h-[44px] bg-transparent px-2 py-2.5 font-mono text-sm font-semibold text-zinc-100 placeholder:text-zinc-600 focus:outline-none"
                 />
               </div>
@@ -160,7 +160,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                     maxLength={32}
-                    placeholder="Abir Phone"
+                    placeholder="My Phone"
                     className="w-full min-h-[44px] rounded-xl border border-zinc-700 bg-zinc-950 pl-10 pr-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-orange-500 focus:outline-none"
                   />
                 </div>

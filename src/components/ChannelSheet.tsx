@@ -101,7 +101,7 @@ export const ChannelSheet: React.FC<ChannelSheetProps> = ({
               value={draftName}
               onChange={(e) => setDraftName(e.target.value)}
               maxLength={32}
-              placeholder="e.g. Abir Hossain"
+              placeholder="e.g. My Phone"
               className="w-full min-h-[44px] rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-orange-500 focus:outline-none"
             />
           </div>
