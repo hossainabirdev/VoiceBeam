@@ -1,0 +1,136 @@
+import React from 'react';
+import { Play, Square, Radio } from 'lucide-react';
+import type { VoiceMessage } from '../types';
+
+interface VoiceMessageRowProps {
+  message: VoiceMessage;
+  currentUserId: string;
+  isPlaying: boolean;
+  progress: number;
+  onTogglePlay: (message: VoiceMessage) => void;
+}
+
+function formatDuration(ms: number): string {
+  const totalSec = Math.max(1, Math.round(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function formatClock(ts: number): string {
+  try {
+    return new Date(ts).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
+}
+
+export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
+  message,
+  currentUserId,
+  isPlaying,
+  progress,
+  onTogglePlay,
+}) => {
+  const isOwn = message.senderId === currentUserId;
+  const bars =
+    message.waveform && message.waveform.length > 0
+      ? message.waveform
+      : [0.24, 0.48, 0.72, 0.35, 0.85, 0.62, 0.4, 0.75, 0.52, 0.3, 0.68, 0.9, 0.55, 0.38, 0.6, 0.44, 0.78, 0.5, 0.32, 0.65, 0.42, 0.28];
+
+  const activeBarCutoff = Math.floor(progress * bars.length);
+
+  const routeLabel =
+    message.targetType === 'all'
+      ? 'to Everyone'
+      : message.targetType === 'direct'
+        ? message.targetUserId === currentUserId
+          ? 'Direct to You'
+          : `Direct to @${message.targetUserId}`
+        : `in ${message.channelCode}`;
+
+  return (
+    <div
+      className={`group flex items-center gap-3.5 rounded-2xl border px-3.5 py-3 transition-colors ${
+        isPlaying
+          ? 'border-orange-500/50 bg-zinc-900'
+          : isOwn
+            ? 'border-zinc-800/90 bg-zinc-900/70 hover:bg-zinc-900'
+            : 'border-zinc-800 bg-zinc-900/95 hover:border-zinc-700'
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => onTogglePlay(message)}
+        aria-label={isPlaying ? `Stop voice from ${message.senderName}` : `Play voice from ${message.senderName}`}
+        className={`min-h-[44px] min-w-[44px] h-11 w-11 shrink-0 rounded-xl flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
+          isPlaying
+            ? 'bg-orange-500 text-zinc-950 shadow-sm shadow-orange-500/20'
+            : isOwn
+              ? 'bg-zinc-800 text-zinc-100 hover:bg-zinc-700'
+              : 'bg-orange-500/15 text-orange-400 hover:bg-orange-500/25'
+        }`}
+      >
+        {isPlaying ? (
+          <Square className="w-4 h-4 fill-current" />
+        ) : (
+          <Play className="w-4 h-4 fill-current translate-x-0.5" />
+        )}
+      </button>
+
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0 text-sm">
+            <span className="font-semibold text-zinc-100 truncate">
+              {isOwn ? `${message.senderName} (You)` : message.senderName}
+            </span>
+            <span className="font-mono text-[11px] text-orange-400 shrink-0">
+              @{message.senderId}
+            </span>
+            <span className="text-xs text-zinc-400 truncate">
+              {routeLabel}
+            </span>
+            {message.kind === 'live-archive' && (
+              <Radio className="w-3 h-3 text-orange-400 shrink-0" />
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 text-xs text-zinc-400 font-mono shrink-0">
+            <span>{formatDuration(message.durationMs)}</span>
+            <span aria-hidden="true">·</span>
+            <span>{formatClock(message.createdAt)}</span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onTogglePlay(message)}
+          className="mt-2 w-full h-7 flex items-center gap-[3px] cursor-pointer focus:outline-none"
+          aria-label="Waveform playback control"
+        >
+          {bars.map((amp, idx) => {
+            const played = isPlaying && idx <= activeBarCutoff;
+            const heightPct = Math.max(18, Math.round(amp * 100));
+            return (
+              <span
+                key={idx}
+                className={`flex-1 rounded-full transition-colors ${
+                  played
+                    ? 'bg-orange-400'
+                    : isPlaying
+                      ? 'bg-zinc-700'
+                      : isOwn
+                        ? 'bg-zinc-600 group-hover:bg-zinc-500'
+                        : 'bg-orange-500/40 group-hover:bg-orange-500/60'
+                }`}
+                style={{ height: `${heightPct}%` }}
+              />
+            );
+          })}
+        </button>
+      </div>
+    </div>
+  );
+};

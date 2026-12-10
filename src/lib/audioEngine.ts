@@ -1,0 +1,419 @@
+const TARGET_SAMPLE_RATE = 16000;
+
+export function downsampleTo16kHz(
+  input: Float32Array,
+  inputSampleRate: number
+): Int16Array {
+  if (inputSampleRate === TARGET_SAMPLE_RATE) {
+    const out = new Int16Array(input.length);
+    for (let i = 0; i < input.length; i++) {
+      const s = Math.max(-1, Math.min(1, input[i]));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    return out;
+  }
+
+  const ratio = inputSampleRate / TARGET_SAMPLE_RATE;
+  const outputLength = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Int16Array(outputLength);
+
+  for (let i = 0; i < outputLength; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(input.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j < end; j++) {
+      sum += input[j];
+      count++;
+    }
+    const avg = count > 0 ? sum / count : 0;
+    const clamped = Math.max(-1, Math.min(1, avg));
+    out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+  }
+
+  return out;
+}
+
+export function int16ToBase64(samples: Int16Array): string {
+  const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+export function base64ToInt16(base64: string): Int16Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Int16Array(bytes.buffer);
+}
+
+export function encodeWavBase64(chunks: Int16Array[], sampleRate = TARGET_SAMPLE_RATE): string {
+  let totalSamples = 0;
+  for (const c of chunks) totalSamples += c.length;
+
+  const dataLength = totalSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataLength);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataLength, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataLength, true);
+
+  let offset = 44;
+  for (const chunk of chunks) {
+    for (let i = 0; i < chunk.length; i++) {
+      view.setInt16(offset, chunk[i], true);
+      offset += 2;
+    }
+  }
+
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const sliceSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += sliceSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + sliceSize));
+  }
+  return btoa(binary);
+}
+
+export function computeWaveformBars(chunks: Int16Array[], barCount = 28): number[] {
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  if (total === 0) return Array.from({ length: barCount }, () => 0.15);
+
+  const merged = new Int16Array(total);
+  let pos = 0;
+  for (const c of chunks) {
+    merged.set(c, pos);
+    pos += c.length;
+  }
+
+  const step = Math.max(1, Math.floor(merged.length / barCount));
+  const bars: number[] = [];
+  for (let b = 0; b < barCount; b++) {
+    const start = b * step;
+    const end = Math.min(merged.length, start + step);
+    let peak = 0;
+    for (let i = start; i < end; i++) {
+      const abs = Math.abs(merged[i]) / 32768;
+      if (abs > peak) peak = abs;
+    }
+    bars.push(Math.max(0.1, Math.min(1, Number(peak.toFixed(2)))));
+  }
+  return bars;
+}
+
+export function createSilentLoopWavDataUri(): string {
+  const sampleRate = 8000;
+  const numSamples = sampleRate;
+  const dataLength = numSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataLength);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataLength, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataLength, true);
+
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const sliceSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += sliceSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + sliceSize));
+  }
+  return `data:audio/wav;base64,${btoa(binary)}`;
+}
+
+export class VoiceAudioEngine {
+  private ctx: AudioContext | null = null;
+  private outputBoostNode: GainNode | null = null;
+  private nextPlayTime = 0;
+  private keepAliveAudio: HTMLAudioElement | null = null;
+  private activePlaybackEl: HTMLAudioElement | null = null;
+  private activeBufferSource: AudioBufferSourceNode | null = null;
+  private progressTimer: number | null = null;
+
+  public async unlockContext(): Promise<AudioContext> {
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      this.ctx = new AudioCtx();
+
+      // Loud speaker boost chain: Gain (2.5x) -> DynamicsCompressor limiter -> destination
+      const gain = this.ctx.createGain();
+      gain.gain.value = 2.5;
+
+      const compressor = this.ctx.createDynamicsCompressor();
+      compressor.threshold.value = -14;
+      compressor.knee.value = 18;
+      compressor.ratio.value = 8;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.12;
+
+      gain.connect(compressor);
+      compressor.connect(this.ctx.destination);
+      this.outputBoostNode = gain;
+    }
+    if (this.ctx.state === 'suspended') {
+      await this.ctx.resume();
+    }
+    return this.ctx;
+  }
+
+  public setLoudnessBoost(boostFactor: number): void {
+    if (this.outputBoostNode && this.ctx) {
+      this.outputBoostNode.gain.setValueAtTime(
+        Math.max(1, Math.min(4, boostFactor)),
+        this.ctx.currentTime
+      );
+    }
+  }
+
+  public async enableBackgroundSession(label: string): Promise<boolean> {
+    await this.unlockContext();
+
+    if (!this.keepAliveAudio) {
+      const el = new Audio(createSilentLoopWavDataUri());
+      el.loop = true;
+      el.volume = 0.01;
+      el.setAttribute('playsinline', 'true');
+      this.keepAliveAudio = el;
+    }
+
+    try {
+      await this.keepAliveAudio.play();
+    } catch {
+      return false;
+    }
+
+    if ('mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: `${label} · Live Speaker Ready`,
+          artist: 'VoiceBeam Direct Voice',
+          album: 'Background Audio Standby',
+          artwork: [
+            { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+            { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+          ],
+        });
+        navigator.mediaSession.playbackState = 'playing';
+      } catch {
+        // ignore if unsupported
+      }
+    }
+
+    return true;
+  }
+
+  public disableBackgroundSession(): void {
+    if (this.keepAliveAudio) {
+      this.keepAliveAudio.pause();
+    }
+    if ('mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.playbackState = 'none';
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public async playCue(kind: 'tx-start' | 'tx-end' | 'rx-start' | 'rx-end'): Promise<void> {
+    try {
+      const ctx = await this.unlockContext();
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      if (kind === 'tx-start') {
+        osc.frequency.setValueAtTime(660, now);
+        osc.frequency.exponentialRampToValueAtTime(920, now + 0.08);
+        gain.gain.setValueAtTime(0.12, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+        osc.start(now);
+        osc.stop(now + 0.12);
+      } else if (kind === 'tx-end') {
+        osc.frequency.setValueAtTime(740, now);
+        osc.frequency.exponentialRampToValueAtTime(480, now + 0.09);
+        gain.gain.setValueAtTime(0.09, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+        osc.start(now);
+        osc.stop(now + 0.12);
+      } else if (kind === 'rx-start') {
+        osc.frequency.setValueAtTime(880, now);
+        osc.frequency.setValueAtTime(1174, now + 0.07);
+        gain.gain.setValueAtTime(0.16, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+        osc.start(now);
+        osc.stop(now + 0.19);
+      } else {
+        osc.frequency.setValueAtTime(520, now);
+        gain.gain.setValueAtTime(0.08, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+        osc.start(now);
+        osc.stop(now + 0.09);
+      }
+    } catch {
+      // ignore cue failures
+    }
+  }
+
+  public async playLivePcmChunk(pcmBase64: string, sampleRate = TARGET_SAMPLE_RATE): Promise<void> {
+    const ctx = await this.unlockContext();
+    const int16 = base64ToInt16(pcmBase64);
+    if (int16.length === 0) return;
+
+    const buffer = ctx.createBuffer(1, int16.length, sampleRate);
+    const channelData = buffer.getChannelData(0);
+    for (let i = 0; i < int16.length; i++) {
+      channelData[i] = int16[i] / 32768;
+    }
+
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(this.outputBoostNode || ctx.destination);
+
+    const now = ctx.currentTime;
+    if (this.nextPlayTime < now || this.nextPlayTime > now + 1.2) {
+      this.nextPlayTime = now + 0.035;
+    }
+    source.start(this.nextPlayTime);
+    this.nextPlayTime += buffer.duration;
+  }
+
+  public resetLiveBuffer(): void {
+    this.nextPlayTime = 0;
+  }
+
+  public async playAudioUrl(
+    url: string,
+    onProgress?: (progress: number) => void,
+    onEnded?: () => void
+  ): Promise<void> {
+    this.stopAudioPlayback();
+
+    // Try Web Audio decoded loud-boost playback first for maximum speaker volume
+    try {
+      const ctx = await this.unlockContext();
+      const res = await fetch(url);
+      if (res.ok) {
+        const arrayBuf = await res.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(arrayBuf);
+        const src = ctx.createBufferSource();
+        src.buffer = decoded;
+        src.connect(this.outputBoostNode || ctx.destination);
+        this.activeBufferSource = src;
+
+        const startedAt = ctx.currentTime;
+        const duration = Math.max(0.1, decoded.duration);
+
+        this.progressTimer = window.setInterval(() => {
+          const elapsed = ctx.currentTime - startedAt;
+          onProgress?.(Math.min(1, elapsed / duration));
+        }, 60);
+
+        src.onended = () => {
+          if (this.progressTimer) {
+            window.clearInterval(this.progressTimer);
+            this.progressTimer = null;
+          }
+          if (this.activeBufferSource === src) {
+            this.activeBufferSource = null;
+          }
+          onEnded?.();
+        };
+
+        src.start();
+        return;
+      }
+    } catch {
+      // Fallback to HTML5 Audio element
+    }
+
+    const audio = new Audio(url);
+    audio.volume = 1.0;
+    audio.setAttribute('playsinline', 'true');
+    this.activePlaybackEl = audio;
+
+    audio.addEventListener('timeupdate', () => {
+      if (audio.duration && Number.isFinite(audio.duration)) {
+        onProgress?.(Math.min(1, audio.currentTime / audio.duration));
+      }
+    });
+
+    audio.addEventListener('ended', () => {
+      if (this.activePlaybackEl === audio) {
+        this.activePlaybackEl = null;
+      }
+      onEnded?.();
+    });
+
+    try {
+      await audio.play();
+    } catch {
+      onEnded?.();
+    }
+  }
+
+  public stopAudioPlayback(): void {
+    if (this.progressTimer) {
+      window.clearInterval(this.progressTimer);
+      this.progressTimer = null;
+    }
+    if (this.activeBufferSource) {
+      try {
+        this.activeBufferSource.stop();
+      } catch {
+        // ignore if already stopped
+      }
+      this.activeBufferSource = null;
+    }
+    if (this.activePlaybackEl) {
+      this.activePlaybackEl.pause();
+      this.activePlaybackEl.currentTime = 0;
+      this.activePlaybackEl = null;
+    }
+  }
+}
+
+export const voiceEngine = new VoiceAudioEngine();

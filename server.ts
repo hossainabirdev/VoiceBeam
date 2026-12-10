@@ -1,0 +1,1056 @@
+import express, { type Request, type Response, type NextFunction } from 'express';
+import http from 'http';
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import { fileURLToPath } from 'url';
+import { WebSocketServer, WebSocket } from 'ws';
+import * as webPush from 'web-push';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+const DATA_DIR = path.resolve(__dirname, '.data');
+const AUDIO_DIR = path.join(DATA_DIR, 'audio');
+const VAPID_FILE = path.join(DATA_DIR, 'vapid.json');
+const STORE_FILE = path.join(DATA_DIR, 'store.json');
+
+fs.mkdirSync(AUDIO_DIR, { recursive: true });
+
+// Signing key from env with in-memory fallback
+const SESSION_SECRET =
+  process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_COOKIE_NAME = 'voxbeam_session';
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
+
+type VoiceTargetType = 'all' | 'channel' | 'direct';
+
+interface AccountRecord {
+  userId: string;
+  displayName: string;
+  passwordHash: string;
+  channelCode: string;
+  createdAt: number;
+  lastSeenAt: number;
+}
+
+interface PushSubRecord {
+  userId: string;
+  displayName: string;
+  channelCode: string;
+  subscription: webPush.PushSubscription;
+  updatedAt: number;
+}
+
+interface VoiceMessageRecord {
+  id: string;
+  channelCode: string;
+  targetType: VoiceTargetType;
+  targetUserId?: string;
+  targetName?: string;
+  senderId: string;
+  senderName: string;
+  durationMs: number;
+  createdAt: number;
+  audioUrl: string;
+  kind: 'voice' | 'live-archive';
+  waveform: number[];
+}
+
+interface StoreData {
+  accounts: Record<string, AccountRecord>;
+  messages: VoiceMessageRecord[];
+  subscriptions: Record<string, PushSubRecord>;
+}
+
+function loadVapidKeys(): { publicKey: string; privateKey: string } {
+  if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
+    return {
+      publicKey: process.env.VAPID_PUBLIC_KEY,
+      privateKey: process.env.VAPID_PRIVATE_KEY,
+    };
+  }
+  if (fs.existsSync(VAPID_FILE)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(VAPID_FILE, 'utf-8'));
+      if (parsed.publicKey && parsed.privateKey) {
+        return parsed;
+      }
+    } catch {
+      // Regenerate if corrupted
+    }
+  }
+  const keys = webPush.generateVAPIDKeys();
+  fs.writeFileSync(VAPID_FILE, JSON.stringify(keys, null, 2));
+  return keys;
+}
+
+const vapidKeys = loadVapidKeys();
+webPush.setVapidDetails(
+  'mailto:support@voxbeam.app',
+  vapidKeys.publicKey,
+  vapidKeys.privateKey
+);
+
+function loadStore(): StoreData {
+  if (fs.existsSync(STORE_FILE)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(STORE_FILE, 'utf-8'));
+      return {
+        accounts: parsed.accounts || {},
+        messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+        subscriptions: parsed.subscriptions || {},
+      };
+    } catch {
+      // fallback to empty
+    }
+  }
+  return { accounts: {}, messages: [], subscriptions: {} };
+}
+
+const store: StoreData = loadStore();
+
+function persistStore(): void {
+  try {
+    fs.writeFileSync(STORE_FILE, JSON.stringify(store, null, 2));
+  } catch (err) {
+    console.error('Failed to persist store:', err);
+  }
+}
+
+function normalizeChannelCode(raw: string): string {
+  return (
+    raw
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9-]/g, '')
+      .slice(0, 24) || 'LOBBY-1'
+  );
+}
+
+function normalizeUserId(raw: string): string | null {
+  const cleaned = raw
+    .trim()
+    .toUpperCase()
+    .replace(/^@+/, '')
+    .replace(/[^A-Z0-9_-]/g, '');
+  if (cleaned.length < 3 || cleaned.length > 20) return null;
+  return cleaned;
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, hexHash] = parts;
+  if (!salt || !hexHash) return false;
+  const expected = Buffer.from(hexHash, 'hex');
+  const actual = crypto.scryptSync(password, salt, 64);
+  if (expected.length !== actual.length) return false;
+  return crypto.timingSafeEqual(expected, actual);
+}
+
+function signSessionToken(userId: string): string {
+  const exp = Date.now() + SESSION_TTL_MS;
+  const payload = Buffer.from(JSON.stringify({ userId, exp }), 'utf-8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifySessionToken(token: string): { userId: string } | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8')) as {
+      userId?: string;
+      exp?: number;
+    };
+    if (!parsed.userId || !parsed.exp || Date.now() > parsed.exp) return null;
+    if (!store.accounts[parsed.userId]) return null;
+    return { userId: parsed.userId };
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!cookieHeader) return result;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        result[key] = decodeURIComponent(val);
+      } catch {
+        result[key] = val;
+      }
+    }
+  }
+  return result;
+}
+
+function getAuthenticatedAccount(req: http.IncomingMessage): AccountRecord | null {
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (cookieToken) {
+    const verified = verifySessionToken(cookieToken);
+    if (verified && store.accounts[verified.userId]) {
+      return store.accounts[verified.userId];
+    }
+  }
+  return null;
+}
+
+function toPublicUser(acc: AccountRecord) {
+  return {
+    userId: acc.userId,
+    displayName: acc.displayName,
+    channelCode: acc.channelCode,
+    createdAt: acc.createdAt,
+    lastSeenAt: acc.lastSeenAt,
+  };
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const isHttps =
+    req.secure ||
+    req.headers['x-forwarded-proto'] === 'https' ||
+    (typeof req.headers.origin === 'string' && req.headers.origin.startsWith('https://'));
+
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+  ];
+
+  if (isHttps) {
+    attrs.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const isHttps =
+    req.secure ||
+    req.headers['x-forwarded-proto'] === 'https' ||
+    (typeof req.headers.origin === 'string' && req.headers.origin.startsWith('https://'));
+
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+  ];
+
+  if (isHttps) {
+    attrs.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function pruneAudioFiles(): void {
+  try {
+    const referencedIds = new Set<string>(store.messages.map((m) => m.id));
+    const files = fs.readdirSync(AUDIO_DIR);
+    for (const file of files) {
+      const id = path.basename(file, path.extname(file));
+      if (!referencedIds.has(id)) {
+        const resolved = path.resolve(AUDIO_DIR, file);
+        if (resolved.startsWith(AUDIO_DIR + path.sep)) {
+          fs.unlinkSync(resolved);
+        }
+      }
+    }
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+interface ConnectedClient {
+  ws: WebSocket;
+  userId: string;
+  displayName: string;
+  channelCode: string;
+  isTalking: boolean;
+  joinedAt: number;
+}
+
+const clients = new Map<WebSocket, ConnectedClient>();
+
+function buildUserDirectory() {
+  const onlineByUser = new Map<string, ConnectedClient>();
+  for (const client of clients.values()) {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      onlineByUser.set(client.userId, client);
+    }
+  }
+
+  const list = Object.values(store.accounts).map((acc) => {
+    const active = onlineByUser.get(acc.userId);
+    const sub = store.subscriptions[acc.userId];
+    return {
+      userId: acc.userId,
+      displayName: active?.displayName || acc.displayName,
+      online: Boolean(active),
+      isTalking: Boolean(active?.isTalking),
+      hasPush: Boolean(sub),
+      channelCode: active?.channelCode || acc.channelCode || 'LOBBY-1',
+      lastSeenAt: active ? Date.now() : acc.lastSeenAt || 0,
+    };
+  });
+
+  list.sort((a, b) => {
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    return b.lastSeenAt - a.lastSeenAt;
+  });
+
+  return list;
+}
+
+function getMessagesForUser(userId: string, channelCode: string): VoiceMessageRecord[] {
+  return store.messages
+    .filter((m) => {
+      if (m.targetType === 'all') return true;
+      if (m.targetType === 'direct') {
+        return m.senderId === userId || m.targetUserId === userId;
+      }
+      return m.channelCode === channelCode;
+    })
+    .slice(-50);
+}
+
+function canUserAccessMessage(
+  user: AccountRecord,
+  m: VoiceMessageRecord
+): boolean {
+  if (m.targetType === 'all') return true;
+  if (m.targetType === 'direct') {
+    return m.senderId === user.userId || m.targetUserId === user.userId;
+  }
+  return m.channelCode === user.channelCode;
+}
+
+function canClientReceive(
+  client: ConnectedClient,
+  targetType: VoiceTargetType,
+  channelCode: string,
+  targetUserId?: string,
+  senderId?: string
+): boolean {
+  if (client.ws.readyState !== WebSocket.OPEN) return false;
+  if (targetType === 'all') return true;
+  if (targetType === 'direct') {
+    return client.userId === targetUserId || client.userId === senderId;
+  }
+  return client.channelCode === channelCode;
+}
+
+function broadcastDirectory(): void {
+  const users = buildUserDirectory();
+  const payload = JSON.stringify({ type: 'users:update', users });
+  for (const client of clients.values()) {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(payload);
+    }
+  }
+}
+
+function broadcastTargeted(
+  targetType: VoiceTargetType,
+  channelCode: string,
+  payload: unknown,
+  options?: { targetUserId?: string; senderId?: string; excludeWs?: WebSocket }
+): void {
+  const serialized = JSON.stringify(payload);
+  for (const client of clients.values()) {
+    if (options?.excludeWs && client.ws === options.excludeWs) continue;
+    if (
+      canClientReceive(
+        client,
+        targetType,
+        channelCode,
+        options?.targetUserId,
+        options?.senderId
+      )
+    ) {
+      client.ws.send(serialized);
+    }
+  }
+}
+
+async function dispatchWebPush(message: VoiceMessageRecord): Promise<number> {
+  const targets = Object.entries(store.subscriptions).filter(([, sub]) => {
+    if (sub.userId === message.senderId) return false;
+    if (message.targetType === 'all') return true;
+    if (message.targetType === 'direct') return sub.userId === message.targetUserId;
+    return sub.channelCode === message.channelCode;
+  });
+
+  if (targets.length === 0) return 0;
+
+  const durationSec = Math.max(1, Math.round(message.durationMs / 1000));
+  const scopeLabel =
+    message.targetType === 'direct'
+      ? 'Direct Voice'
+      : message.targetType === 'all'
+        ? 'Broadcast'
+        : message.channelCode;
+
+  const payload = JSON.stringify({
+    type: 'voice:push',
+    msgId: message.id,
+    channelCode: message.channelCode,
+    targetType: message.targetType,
+    targetUserId: message.targetUserId,
+    senderId: message.senderId,
+    senderName: `${message.senderName} (@${message.senderId})`,
+    scopeLabel,
+    durationSec,
+    audioUrl: message.audioUrl,
+    createdAt: message.createdAt,
+  });
+
+  let sentCount = 0;
+  let removedAny = false;
+
+  await Promise.all(
+    targets.map(async ([key, subRecord]) => {
+      try {
+        await webPush.sendNotification(subRecord.subscription, payload, {
+          urgency: 'high',
+          TTL: 120,
+        });
+        sentCount += 1;
+      } catch (err: unknown) {
+        const statusCode =
+          typeof err === 'object' && err !== null && 'statusCode' in err
+            ? (err as { statusCode?: number }).statusCode
+            : undefined;
+        if (statusCode === 404 || statusCode === 410) {
+          delete store.subscriptions[key];
+          removedAny = true;
+        }
+      }
+    })
+  );
+
+  if (removedAny) {
+    persistStore();
+  }
+  return sentCount;
+}
+
+function verifyOriginOrCsrfHeader(req: Request, res: Response, next: NextFunction): void {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    next();
+    return;
+  }
+
+  const customHeader = req.headers['x-requested-with'];
+  if (customHeader === 'VoiceBeam' || customHeader === 'VoxBeam') {
+    next();
+    return;
+  }
+
+  const origin = req.headers.origin;
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  if (origin && host) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost === host) {
+        next();
+        return;
+      }
+    } catch {
+      // fall through to 403
+    }
+  }
+
+  res.status(403).json({ error: 'Cross-site request blocked' });
+}
+
+interface AuthedRequest extends Request {
+  authUser?: AccountRecord;
+}
+
+function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const account = getAuthenticatedAccount(req);
+  if (!account) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  req.authUser = account;
+  next();
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '15mb' }));
+  app.use('/api', verifyOriginOrCsrfHeader);
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      connectedClients: clients.size,
+      registeredAccounts: Object.keys(store.accounts).length,
+    });
+  });
+
+  app.get('/api/push/vapid-key', (_req, res) => {
+    res.json({ publicKey: vapidKeys.publicKey });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const account = getAuthenticatedAccount(req);
+    if (!account) {
+      res.status(401).json({ error: 'Not signed in' });
+      return;
+    }
+    res.json({ user: toPublicUser(account) });
+  });
+
+  app.post('/api/auth/register', (req, res) => {
+    const { userId, displayName, password, channelCode } = req.body || {};
+    const cleanId = normalizeUserId(String(userId || ''));
+    if (!cleanId) {
+      res.status(400).json({
+        error: 'User ID must be 3 to 20 characters (letters, numbers, _ or -).',
+      });
+      return;
+    }
+
+    if (typeof password !== 'string' || password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      return;
+    }
+
+    if (store.accounts[cleanId]) {
+      res.status(409).json({
+        error: `User ID @${cleanId} is already registered. Choose another ID or sign in.`,
+      });
+      return;
+    }
+
+    const cleanName = String(displayName || cleanId).trim().slice(0, 32) || cleanId;
+    const cleanChannel = normalizeChannelCode(String(channelCode || 'LOBBY-1'));
+    const now = Date.now();
+
+    const account: AccountRecord = {
+      userId: cleanId,
+      displayName: cleanName,
+      passwordHash: hashPassword(password),
+      channelCode: cleanChannel,
+      createdAt: now,
+      lastSeenAt: now,
+    };
+
+    store.accounts[cleanId] = account;
+    persistStore();
+    broadcastDirectory();
+
+    const token = signSessionToken(cleanId);
+    setSessionCookie(req, res, token);
+
+    res.status(201).json({ user: toPublicUser(account) });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const { userId, password } = req.body || {};
+    const cleanId = normalizeUserId(String(userId || ''));
+    if (!cleanId || typeof password !== 'string') {
+      res.status(400).json({ error: 'Enter your User ID and password.' });
+      return;
+    }
+
+    const account = store.accounts[cleanId];
+    if (!account || !verifyPassword(password, account.passwordHash)) {
+      res.status(401).json({ error: 'Invalid User ID or password.' });
+      return;
+    }
+
+    account.lastSeenAt = Date.now();
+    persistStore();
+
+    const token = signSessionToken(account.userId);
+    setSessionCookie(req, res, token);
+
+    res.json({ user: toPublicUser(account) });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/profile', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const { displayName, channelCode } = req.body || {};
+
+    if (typeof displayName === 'string' && displayName.trim()) {
+      account.displayName = displayName.trim().slice(0, 32);
+    }
+    if (typeof channelCode === 'string' && channelCode.trim()) {
+      account.channelCode = normalizeChannelCode(channelCode);
+    }
+    account.lastSeenAt = Date.now();
+
+    if (store.subscriptions[account.userId]) {
+      store.subscriptions[account.userId].displayName = account.displayName;
+      store.subscriptions[account.userId].channelCode = account.channelCode;
+      store.subscriptions[account.userId].updatedAt = Date.now();
+    }
+
+    for (const client of clients.values()) {
+      if (client.userId === account.userId) {
+        client.displayName = account.displayName;
+        client.channelCode = account.channelCode;
+      }
+    }
+
+    persistStore();
+    broadcastDirectory();
+    res.json({ user: toPublicUser(account) });
+  });
+
+  app.get('/api/users', requireAuth, (_req, res) => {
+    res.json({ users: buildUserDirectory() });
+  });
+
+  app.post('/api/push/subscribe', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const { channelCode, subscription } = req.body || {};
+    if (!subscription?.endpoint) {
+      res.status(400).json({ error: 'Missing required subscription endpoint' });
+      return;
+    }
+    const cleanChannel = normalizeChannelCode(String(channelCode || account.channelCode || 'LOBBY-1'));
+
+    store.subscriptions[account.userId] = {
+      userId: account.userId,
+      displayName: account.displayName,
+      channelCode: cleanChannel,
+      subscription,
+      updatedAt: Date.now(),
+    };
+
+    persistStore();
+    broadcastDirectory();
+    res.json({ ok: true, userId: account.userId, channelCode: cleanChannel });
+  });
+
+  app.post('/api/push/unsubscribe', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    delete store.subscriptions[account.userId];
+    persistStore();
+    broadcastDirectory();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/voice/send', requireAuth, async (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const {
+      id,
+      channelCode,
+      targetType,
+      targetUserId,
+      durationMs,
+      audioBase64,
+      kind,
+      waveform,
+    } = req.body || {};
+
+    if (!audioBase64 || typeof audioBase64 !== 'string') {
+      res.status(400).json({ error: 'Invalid voice payload' });
+      return;
+    }
+
+    const cleanChannel = normalizeChannelCode(String(channelCode || account.channelCode || 'LOBBY-1'));
+    const cleanTargetType: VoiceTargetType =
+      targetType === 'direct' || targetType === 'all' ? targetType : 'channel';
+    const cleanTargetUserId =
+      cleanTargetType === 'direct' && targetUserId
+        ? normalizeUserId(String(targetUserId)) || undefined
+        : undefined;
+
+    if (cleanTargetType === 'direct' && !cleanTargetUserId) {
+      res.status(400).json({ error: 'Select a valid target User ID.' });
+      return;
+    }
+
+    const msgId =
+      typeof id === 'string' && /^[a-zA-Z0-9_-]{6,64}$/.test(id)
+        ? id
+        : crypto.randomUUID();
+
+    const duplicate = store.messages.find((m) => m.id === msgId);
+    if (duplicate) {
+      res.json({ ok: true, message: duplicate, pushSent: 0 });
+      return;
+    }
+
+    const base64Data = audioBase64.includes(',')
+      ? audioBase64.split(',')[1]
+      : audioBase64;
+    const audioBuffer = Buffer.from(base64Data, 'base64');
+
+    if (audioBuffer.length < 44 || audioBuffer.length > 10 * 1024 * 1024) {
+      res.status(400).json({ error: 'Audio buffer out of allowed bounds' });
+      return;
+    }
+
+    const filePath = path.resolve(AUDIO_DIR, `${msgId}.wav`);
+    if (!filePath.startsWith(AUDIO_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid message path' });
+      return;
+    }
+    fs.writeFileSync(filePath, audioBuffer);
+
+    const targetAccount = cleanTargetUserId
+      ? store.accounts[cleanTargetUserId]
+      : undefined;
+
+    const record: VoiceMessageRecord = {
+      id: msgId,
+      channelCode: cleanChannel,
+      targetType: cleanTargetType,
+      targetUserId: cleanTargetUserId,
+      targetName: targetAccount?.displayName || cleanTargetUserId,
+      senderId: account.userId,
+      senderName: account.displayName,
+      durationMs: Math.max(200, Number(durationMs) || 1000),
+      createdAt: Date.now(),
+      audioUrl: `/api/audio/${msgId}.wav`,
+      kind: kind === 'live-archive' ? 'live-archive' : 'voice',
+      waveform: Array.isArray(waveform)
+        ? waveform.slice(0, 32).map((n) => Math.max(0.08, Math.min(1, Number(n) || 0.2)))
+        : [],
+    };
+
+    store.messages = [...store.messages, record].slice(-120);
+    persistStore();
+    pruneAudioFiles();
+
+    broadcastTargeted(
+      cleanTargetType,
+      cleanChannel,
+      { type: 'voice:message', message: record },
+      { targetUserId: cleanTargetUserId, senderId: account.userId }
+    );
+
+    const pushSent = await dispatchWebPush(record);
+    res.json({ ok: true, message: record, pushSent });
+  });
+
+  app.get('/api/audio/:filename', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const safeName = path.basename(req.params.filename);
+    if (!/^[a-zA-Z0-9_-]+\.wav$/.test(safeName)) {
+      res.status(400).end();
+      return;
+    }
+    const msgId = path.basename(safeName, '.wav');
+    const msg = store.messages.find((m) => m.id === msgId);
+    if (msg && !canUserAccessMessage(account, msg)) {
+      res.status(403).end();
+      return;
+    }
+
+    const filePath = path.resolve(AUDIO_DIR, safeName);
+    if (!filePath.startsWith(AUDIO_DIR + path.sep) || !fs.existsSync(filePath)) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    fs.createReadStream(filePath).pipe(res);
+  });
+
+  app.delete('/api/messages', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const channelCode = normalizeChannelCode(String(req.query.channel || account.channelCode || 'LOBBY-1'));
+    store.messages = store.messages.filter((m) => {
+      if (m.targetType === 'direct') {
+        return m.senderId !== account.userId && m.targetUserId !== account.userId;
+      }
+      if (m.targetType === 'all') {
+        return m.senderId !== account.userId;
+      }
+      return m.channelCode !== channelCode;
+    });
+    persistStore();
+    pruneAudioFiles();
+    for (const client of clients.values()) {
+      if (client.ws.readyState === WebSocket.OPEN) {
+        client.ws.send(
+          JSON.stringify({
+            type: 'messages:sync',
+            messages: getMessagesForUser(client.userId, client.channelCode),
+          })
+        );
+      }
+    }
+    res.json({ ok: true });
+  });
+
+  const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+
+  httpServer.on('upgrade', (req, socket, head) => {
+    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    if (pathname === '/ws') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    }
+  });
+
+  wss.on('connection', (ws, req) => {
+    const account = getAuthenticatedAccount(req);
+    if (!account) {
+      ws.close(4001, 'Authentication required');
+      return;
+    }
+
+    const initialClient: ConnectedClient = {
+      ws,
+      userId: account.userId,
+      displayName: account.displayName,
+      channelCode: account.channelCode || 'LOBBY-1',
+      isTalking: false,
+      joinedAt: Date.now(),
+    };
+    clients.set(ws, initialClient);
+
+    account.lastSeenAt = Date.now();
+    persistStore();
+
+    ws.send(
+      JSON.stringify({
+        type: 'session:init',
+        userId: account.userId,
+        channelCode: initialClient.channelCode,
+        users: buildUserDirectory(),
+        messages: getMessagesForUser(account.userId, initialClient.channelCode),
+      })
+    );
+    broadcastDirectory();
+
+    ws.on('message', (rawData) => {
+      try {
+        const data = JSON.parse(rawData.toString());
+        if (!data || typeof data.type !== 'string') return;
+
+        const client = clients.get(ws);
+        if (!client) return;
+
+        if (data.type === 'join') {
+          const channelCode = normalizeChannelCode(
+            String(data.channelCode || account.channelCode || 'LOBBY-1')
+          );
+          client.channelCode = channelCode;
+          account.channelCode = channelCode;
+          account.lastSeenAt = Date.now();
+          persistStore();
+
+          ws.send(
+            JSON.stringify({
+              type: 'session:init',
+              userId: client.userId,
+              channelCode,
+              users: buildUserDirectory(),
+              messages: getMessagesForUser(client.userId, channelCode),
+            })
+          );
+          broadcastDirectory();
+          return;
+        }
+
+        if (data.type === 'ptt:start') {
+          client.isTalking = true;
+          const targetType: VoiceTargetType =
+            data.targetType === 'direct' || data.targetType === 'all'
+              ? data.targetType
+              : 'channel';
+          const targetUserId =
+            targetType === 'direct' && data.targetUserId
+              ? normalizeUserId(String(data.targetUserId)) || undefined
+              : undefined;
+
+          broadcastTargeted(
+            targetType,
+            client.channelCode,
+            {
+              type: 'live:start',
+              senderId: client.userId,
+              senderName: client.displayName,
+              targetType,
+              targetUserId,
+              startedAt: Date.now(),
+            },
+            { targetUserId, senderId: client.userId, excludeWs: ws }
+          );
+          broadcastDirectory();
+          return;
+        }
+
+        if (data.type === 'ptt:chunk') {
+          if (typeof data.pcmBase64 !== 'string') return;
+          const targetType: VoiceTargetType =
+            data.targetType === 'direct' || data.targetType === 'all'
+              ? data.targetType
+              : 'channel';
+          const targetUserId =
+            targetType === 'direct' && data.targetUserId
+              ? normalizeUserId(String(data.targetUserId)) || undefined
+              : undefined;
+
+          broadcastTargeted(
+            targetType,
+            client.channelCode,
+            {
+              type: 'live:chunk',
+              senderId: client.userId,
+              senderName: client.displayName,
+              targetType,
+              targetUserId,
+              pcmBase64: data.pcmBase64,
+              sampleRate: Number(data.sampleRate) || 16000,
+              seq: Number(data.seq) || 0,
+            },
+            { targetUserId, senderId: client.userId, excludeWs: ws }
+          );
+          return;
+        }
+
+        if (data.type === 'ptt:stop') {
+          client.isTalking = false;
+          const targetType: VoiceTargetType =
+            data.targetType === 'direct' || data.targetType === 'all'
+              ? data.targetType
+              : 'channel';
+          const targetUserId =
+            targetType === 'direct' && data.targetUserId
+              ? normalizeUserId(String(data.targetUserId)) || undefined
+              : undefined;
+
+          broadcastTargeted(
+            targetType,
+            client.channelCode,
+            {
+              type: 'live:stop',
+              senderId: client.userId,
+              senderName: client.displayName,
+              targetType,
+              targetUserId,
+            },
+            { targetUserId, senderId: client.userId, excludeWs: ws }
+          );
+          broadcastDirectory();
+          return;
+        }
+
+        if (data.type === 'ping') {
+          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+        }
+      } catch {
+        // Ignore malformed packets
+      }
+    });
+
+    ws.on('close', () => {
+      const client = clients.get(ws);
+      if (client) {
+        clients.delete(ws);
+        const acc = store.accounts[client.userId];
+        if (acc) {
+          acc.lastSeenAt = Date.now();
+          persistStore();
+        }
+
+        if (client.isTalking) {
+          broadcastTargeted(
+            'all',
+            client.channelCode,
+            {
+              type: 'live:stop',
+              senderId: client.userId,
+              senderName: client.displayName,
+            },
+            { senderId: client.userId }
+          );
+        }
+        broadcastDirectory();
+      }
+    });
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        allowedHosts: true,
+        ws: {
+          server: httpServer,
+          path: '/__vite_ws',
+        },
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`VoiceBeam server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Server failed to start:', err);
+  process.exit(1);
+});

@@ -1,0 +1,6 @@
+{
+  "name": "VoxBeam",
+  "description": "Direct cross-device walkie-talkie and instant background voice messaging PWA with live audio relay and Web Push wake-up.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
