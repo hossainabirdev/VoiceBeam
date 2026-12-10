@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { PushNotifications, type ActionPerformed, type PushNotificationSchema, type Token } from '@capacitor/push-notifications';
+import { apiFetch } from './api';
 import type { VoiceTargetType } from '../types';
 
 export type RuntimePlatform = 'android' | 'ios' | 'web';
@@ -61,6 +62,33 @@ export function getStoredNativeTokens(): { fcmToken: string | null; voipToken: s
   }
 }
 
+async function uploadNativePushToken(token: string): Promise<void> {
+  if (!token || !isNativeCapacitor()) return;
+  const platform = getRuntimePlatform();
+  if (platform !== 'android' && platform !== 'ios') return;
+  try {
+    await apiFetch('/api/push/register', {
+      method: 'POST',
+      body: JSON.stringify({ token, platform }),
+    });
+  } catch {
+    // ignore transient offline/network error
+  }
+}
+
+export async function unregisterNativePushToken(): Promise<void> {
+  if (!isNativeCapacitor()) return;
+  const { fcmToken } = getStoredNativeTokens();
+  try {
+    await apiFetch('/api/push/unregister', {
+      method: 'POST',
+      body: JSON.stringify(fcmToken ? { token: fcmToken } : {}),
+    });
+  } catch {
+    // ignore transient offline/network error
+  }
+}
+
 function storeFcmToken(token: string): void {
   if (!token) return;
   try {
@@ -69,6 +97,7 @@ function storeFcmToken(token: string): void {
     // ignore storage errors
   }
   window.dispatchEvent(new CustomEvent('voicebeam:fcm-token', { detail: { token } }));
+  void uploadNativePushToken(token);
 }
 
 export interface NativeBridgeCallbacks {
@@ -119,7 +148,11 @@ export async function registerNativePushIfPermitted(): Promise<string | null> {
   } catch {
     // ignore native plugin errors
   }
-  return getStoredNativeTokens().fcmToken;
+  const existing = getStoredNativeTokens().fcmToken;
+  if (existing) {
+    void uploadNativePushToken(existing);
+  }
+  return existing;
 }
 
 function mapPushDataToAction(

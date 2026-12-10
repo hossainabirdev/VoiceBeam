@@ -6,6 +6,7 @@ export interface Env {
   SESSION_SECRET?: string;
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
+  FCM_SERVICE_ACCOUNT?: string;
 }
 
 type VoiceTargetType = 'channel' | 'direct';
@@ -26,6 +27,13 @@ type SubRow = {
   endpoint: string;
   p256dh: string;
   auth: string;
+  updated_at: number;
+};
+
+type PushTokenRow = {
+  token: string;
+  user_id: string;
+  platform: string;
   updated_at: number;
 };
 
@@ -432,8 +440,183 @@ async function sendWebPushNotification(
   return pushRes.status;
 }
 
+interface FcmServiceAccount {
+  project_id: string;
+  client_email: string;
+  private_key: string;
+}
+
+interface FcmAccessTokenCache {
+  token: string;
+  expiresAt: number;
+  clientEmail: string;
+}
+
+function parseFcmServiceAccount(raw?: string): FcmServiceAccount | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<FcmServiceAccount>;
+    if (
+      typeof parsed.project_id === 'string' &&
+      parsed.project_id &&
+      typeof parsed.client_email === 'string' &&
+      parsed.client_email &&
+      typeof parsed.private_key === 'string' &&
+      parsed.private_key
+    ) {
+      return {
+        project_id: parsed.project_id,
+        client_email: parsed.client_email,
+        private_key: parsed.private_key,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function importPemPrivateKey(pem: string): Promise<CryptoKey> {
+  const cleanPem = pem
+    .replace(/\\n/g, '\n')
+    .replace(/-----BEGIN PRIVATE KEY-----/g, '')
+    .replace(/-----END PRIVATE KEY-----/g, '')
+    .replace(/\s+/g, '');
+  const derBytes = fromBase64(cleanPem);
+  return crypto.subtle.importKey(
+    'pkcs8',
+    toArrayBuffer(derBytes),
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+}
+
+async function getFcmAccessToken(
+  sa: FcmServiceAccount,
+  cache: FcmAccessTokenCache | null
+): Promise<{ token: string; expiresAt: number } | null> {
+  const nowMs = Date.now();
+  if (cache && cache.clientEmail === sa.client_email && cache.expiresAt - 60_000 > nowMs) {
+    return { token: cache.token, expiresAt: cache.expiresAt };
+  }
+
+  const nowSec = Math.floor(nowMs / 1000);
+  const headerB64 = toBase64Url(
+    new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))
+  );
+  const claimsB64 = toBase64Url(
+    new TextEncoder().encode(
+      JSON.stringify({
+        iss: sa.client_email,
+        scope: 'https://www.googleapis.com/auth/firebase.messaging',
+        aud: 'https://oauth2.googleapis.com/token',
+        iat: nowSec,
+        exp: nowSec + 3600,
+      })
+    )
+  );
+  const unsigned = `${headerB64}.${claimsB64}`;
+  const signingKey = await importPemPrivateKey(sa.private_key);
+  const sigBuf = await crypto.subtle.sign(
+    'RSASSA-PKCS1-v1_5',
+    signingKey,
+    new TextEncoder().encode(unsigned)
+  );
+  const jwt = `${unsigned}.${toBase64Url(new Uint8Array(sigBuf))}`;
+
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: `grant_type=${encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer')}&assertion=${encodeURIComponent(jwt)}`,
+  });
+  if (!tokenRes.ok) {
+    return null;
+  }
+  const tokenJson = (await tokenRes.json().catch(() => ({}))) as {
+    access_token?: string;
+    expires_in?: number;
+  };
+  if (!tokenJson.access_token) {
+    return null;
+  }
+  const expiresAt = nowMs + (Number(tokenJson.expires_in) || 3600) * 1000;
+  return { token: tokenJson.access_token, expiresAt };
+}
+
+async function sendFcmV1DataMessage(
+  sa: FcmServiceAccount,
+  accessToken: string,
+  deviceToken: string,
+  dataPayload: Record<string, string>
+): Promise<{ ok: boolean; removeToken: boolean }> {
+  const res = await fetch(
+    `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        message: {
+          token: deviceToken,
+          data: dataPayload,
+          android: {
+            priority: 'HIGH',
+            ttl: '60s',
+          },
+          apns: {
+            headers: {
+              'apns-priority': '10',
+              'apns-push-type': 'background',
+            },
+            payload: {
+              aps: {
+                'content-available': 1,
+                sound: 'default',
+              },
+            },
+          },
+        },
+      }),
+    }
+  );
+
+  if (res.ok) {
+    return { ok: true, removeToken: false };
+  }
+
+  const errBody = (await res.json().catch(() => ({}))) as {
+    error?: {
+      status?: string;
+      message?: string;
+      details?: Array<{ errorCode?: string }>;
+    };
+  };
+  const fcmCode = errBody.error?.details?.find((d) => typeof d.errorCode === 'string')?.errorCode || '';
+  const errMsg = (errBody.error?.message || '').toLowerCase();
+  const statusStr = (errBody.error?.status || '').toUpperCase();
+
+  const isDeadToken =
+    res.status === 404 ||
+    statusStr === 'NOT_FOUND' ||
+    fcmCode === 'UNREGISTERED' ||
+    fcmCode === 'NOT_REGISTERED' ||
+    fcmCode === 'INVALID_REGISTRATION' ||
+    fcmCode === 'NotRegistered' ||
+    fcmCode === 'InvalidRegistration' ||
+    (res.status === 400 &&
+      (fcmCode === 'INVALID_ARGUMENT' ||
+        errMsg.includes('registration token is not a valid') ||
+        errMsg.includes('not a valid fcm registration token')));
+
+  return { ok: false, removeToken: isDeadToken };
+}
+
 export class VoiceRelayDO extends DurableObject<Env> {
   private sql: SqlStorage;
+  private fcmTokenCache: FcmAccessTokenCache | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -498,7 +681,70 @@ export class VoiceRelayDO extends DurableObject<Env> {
         data BLOB NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS push_tokens (
+        token TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id);
     `);
+  }
+
+  private getTargetPushTokens(
+    senderId: string,
+    targetType: VoiceTargetType,
+    channelCode: string,
+    targetUserId?: string
+  ): PushTokenRow[] {
+    const all = this.sql.exec<PushTokenRow>('SELECT * FROM push_tokens').toArray();
+    return all.filter((row) => {
+      if (row.user_id === senderId) return false;
+      if (targetType === 'direct') {
+        return row.user_id === targetUserId && this.areFriends(senderId, row.user_id);
+      }
+      return Boolean(channelCode) && this.isChannelMember(row.user_id, channelCode);
+    });
+  }
+
+  private async dispatchFcmDataPush(
+    tokens: PushTokenRow[],
+    dataPayload: Record<string, string>
+  ): Promise<number> {
+    if (tokens.length === 0) return 0;
+    const sa = parseFcmServiceAccount(this.env.FCM_SERVICE_ACCOUNT);
+    if (!sa) return 0;
+
+    let access;
+    try {
+      access = await getFcmAccessToken(sa, this.fcmTokenCache);
+    } catch {
+      return 0;
+    }
+    if (!access) return 0;
+
+    this.fcmTokenCache = {
+      token: access.token,
+      expiresAt: access.expiresAt,
+      clientEmail: sa.client_email,
+    };
+
+    let sent = 0;
+    await Promise.all(
+      tokens.map(async (row) => {
+        try {
+          const res = await sendFcmV1DataMessage(sa, access!.token, row.token, dataPayload);
+          if (res.ok) {
+            sent += 1;
+          } else if (res.removeToken) {
+            this.sql.exec('DELETE FROM push_tokens WHERE token = ?', row.token);
+          }
+        } catch {
+          // ignore transient FCM network errors
+        }
+      })
+    );
+    return sent;
   }
 
   private getPairKey(a: string, b: string): string {
@@ -1481,6 +1727,46 @@ export class VoiceRelayDO extends DurableObject<Env> {
       return Response.json({ ok: true });
     }
 
+    if (pathname === '/api/push/register' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as {
+        token?: string;
+        platform?: string;
+      };
+      const cleanToken = typeof body.token === 'string' ? body.token.trim() : '';
+      if (cleanToken.length < 16 || cleanToken.length > 4096) {
+        return Response.json({ error: 'Invalid push token' }, { status: 400 });
+      }
+      const cleanPlatform = body.platform === 'ios' ? 'ios' : 'android';
+      this.sql.exec(
+        `INSERT INTO push_tokens (token, user_id, platform, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(token) DO UPDATE SET
+           user_id = excluded.user_id,
+           platform = excluded.platform,
+           updated_at = excluded.updated_at`,
+        cleanToken,
+        account.user_id,
+        cleanPlatform,
+        Date.now()
+      );
+      return Response.json({ ok: true, userId: account.user_id, platform: cleanPlatform });
+    }
+
+    if (pathname === '/api/push/unregister' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as { token?: string };
+      const cleanToken = typeof body.token === 'string' ? body.token.trim() : '';
+      if (cleanToken) {
+        this.sql.exec(
+          'DELETE FROM push_tokens WHERE user_id = ? AND token = ?',
+          account.user_id,
+          cleanToken
+        );
+      } else {
+        this.sql.exec('DELETE FROM push_tokens WHERE user_id = ?', account.user_id);
+      }
+      return Response.json({ ok: true });
+    }
+
     if (pathname === '/api/voice/send' && request.method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as {
         id?: string;
@@ -1680,14 +1966,38 @@ export class VoiceRelayDO extends DurableObject<Env> {
         );
       }
 
-      return Response.json({ ok: true, message: record, pushSent });
+      const clipSeconds = Math.max(1, Math.round(durationMs / 1000));
+      const fcmTokens = this.getTargetPushTokens(
+        account.user_id,
+        cleanTargetType,
+        cleanChannel,
+        cleanTargetUserId
+      );
+      const fullClipUrl = new URL(audioUrl, request.url).toString();
+      const fcmSent = await this.dispatchFcmDataPush(fcmTokens, {
+        type: 'voice',
+        from: `@${account.user_id}`,
+        senderId: account.user_id,
+        senderName: `${account.display_name} (@${account.user_id})`,
+        msgId,
+        clipUrl: fullClipUrl,
+        audioUrl,
+        clipSeconds: String(clipSeconds),
+        targetType: cleanTargetType,
+        channelCode: cleanChannel,
+      });
+
+      return Response.json({ ok: true, message: record, pushSent, fcmSent });
     }
 
     if (pathname === '/api/voice/ping' && request.method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as {
+        id?: string;
         channelCode?: string;
         targetType?: string;
         targetUserId?: string;
+        toneId?: string;
+        cancel?: boolean;
       };
 
       const cleanTargetType: VoiceTargetType =
@@ -1723,16 +2033,58 @@ export class VoiceRelayDO extends DurableObject<Env> {
       }
 
       const now = Date.now();
+      const ringId =
+        typeof body.id === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(body.id)
+          ? body.id
+          : `ring-${now}`;
+      const isCancel = Boolean(body.cancel);
+
+      if (isCancel) {
+        this.broadcastTargeted(
+          cleanTargetType,
+          cleanChannel,
+          {
+            type: 'ring:cancel',
+            msgId: ringId,
+            senderId: account.user_id,
+            targetType: cleanTargetType,
+            targetUserId: cleanTargetUserId,
+            channelCode: cleanChannel,
+            createdAt: now,
+          },
+          { targetUserId: cleanTargetUserId, senderId: account.user_id }
+        );
+        const fcmTokens = this.getTargetPushTokens(
+          account.user_id,
+          cleanTargetType,
+          cleanChannel,
+          cleanTargetUserId
+        );
+        const fcmSent = await this.dispatchFcmDataPush(fcmTokens, {
+          type: 'cancel',
+          from: `@${account.user_id}`,
+          senderId: account.user_id,
+          msgId: ringId,
+          clipUrl: '',
+          clipSeconds: '0',
+          targetType: cleanTargetType,
+          channelCode: cleanChannel,
+        });
+        return Response.json({ ok: true, pushSent: 0, fcmSent });
+      }
+
       this.broadcastTargeted(
         cleanTargetType,
         cleanChannel,
         {
           type: 'ring:alert',
+          msgId: ringId,
           senderId: account.user_id,
           senderName: account.display_name,
           targetType: cleanTargetType,
           targetUserId: cleanTargetUserId,
           channelCode: cleanChannel,
+          toneId: typeof body.toneId === 'string' ? body.toneId : 'chime',
           createdAt: now,
         },
         { targetUserId: cleanTargetUserId, senderId: account.user_id }
@@ -1759,7 +2111,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
             : cleanChannel;
         const pushPayload = JSON.stringify({
           type: 'ring:push',
-          msgId: `ring-${now}`,
+          msgId: ringId,
           channelCode: cleanChannel,
           targetType: cleanTargetType,
           targetUserId: cleanTargetUserId,
@@ -1785,7 +2137,94 @@ export class VoiceRelayDO extends DurableObject<Env> {
         );
       }
 
-      return Response.json({ ok: true, pushSent });
+      const fcmTokens = this.getTargetPushTokens(
+        account.user_id,
+        cleanTargetType,
+        cleanChannel,
+        cleanTargetUserId
+      );
+      const fcmSent = await this.dispatchFcmDataPush(fcmTokens, {
+        type: 'ring',
+        from: `@${account.user_id}`,
+        senderId: account.user_id,
+        senderName: `${account.display_name} (@${account.user_id})`,
+        msgId: ringId,
+        clipUrl: '',
+        clipSeconds: '0',
+        targetType: cleanTargetType,
+        channelCode: cleanChannel,
+        toneId: typeof body.toneId === 'string' ? body.toneId : 'chime',
+      });
+
+      return Response.json({ ok: true, id: ringId, pushSent, fcmSent });
+    }
+
+    if (pathname === '/api/voice/cancel' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as {
+        id?: string;
+        msgId?: string;
+        channelCode?: string;
+        targetType?: string;
+        targetUserId?: string;
+      };
+      const cleanTargetType: VoiceTargetType =
+        body.targetType === 'direct' ? 'direct' : 'channel';
+      const cleanChannel =
+        cleanTargetType === 'channel'
+          ? normalizeChannelCode(String(body.channelCode || account.channel_code || '')) || ''
+          : '';
+      const cleanTargetUserId =
+        cleanTargetType === 'direct' && body.targetUserId
+          ? normalizeUserId(String(body.targetUserId)) || undefined
+          : undefined;
+
+      if (cleanTargetType === 'direct') {
+        if (!cleanTargetUserId || !this.areFriends(account.user_id, cleanTargetUserId)) {
+          return Response.json({ error: 'Invalid target user.' }, { status: 403 });
+        }
+      } else if (!cleanChannel || !this.isChannelMember(account.user_id, cleanChannel)) {
+        return Response.json({ error: 'Invalid channel.' }, { status: 403 });
+      }
+
+      const rawId = body.msgId || body.id || '';
+      const cancelId =
+        typeof rawId === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(rawId)
+          ? rawId
+          : `cancel-${Date.now()}`;
+
+      this.broadcastTargeted(
+        cleanTargetType,
+        cleanChannel,
+        {
+          type: 'ring:cancel',
+          msgId: cancelId,
+          senderId: account.user_id,
+          targetType: cleanTargetType,
+          targetUserId: cleanTargetUserId,
+          channelCode: cleanChannel,
+          createdAt: Date.now(),
+        },
+        { targetUserId: cleanTargetUserId, senderId: account.user_id }
+      );
+
+      const fcmTokens = this.getTargetPushTokens(
+        account.user_id,
+        cleanTargetType,
+        cleanChannel,
+        cleanTargetUserId
+      );
+      const fcmSent = await this.dispatchFcmDataPush(fcmTokens, {
+        type: 'cancel',
+        from: `@${account.user_id}`,
+        senderId: account.user_id,
+        msgId: cancelId,
+        clipUrl: '',
+        clipSeconds: '0',
+        targetType: cleanTargetType,
+        channelCode: cleanChannel,
+      });
+
+      return Response.json({ ok: true, msgId: cancelId, fcmSent });
     }
 
     if (pathname.startsWith('/api/audio/') && request.method === 'GET') {
