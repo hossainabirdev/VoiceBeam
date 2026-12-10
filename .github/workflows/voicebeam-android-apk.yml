@@ -1,0 +1,64 @@
+name: Build Android APK
+
+# Manual build: repo Actions tab -> "Build Android APK" -> Run workflow.
+# No local Android Studio needed. Builds the debug APK on GitHub's server
+# and uploads it as an artifact (voicebeam-debug-apk.zip).
+#
+# Required repo secret (Settings -> Secrets and variables -> Actions):
+#   GOOGLE_SERVICES_JSON = full contents of google-services.json
+#   (Firebase Console -> VoiceBeam project -> Android app -> google-services.json)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Set up JDK 17 (Capacitor 9 needs Java 17)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      # --legacy-peer-deps: repo pins esbuild ^0.25.0 but vite 8.4.2 wants
+      # esbuild ^0.27/0.28 (same ERESOLVE failure as local `npm install`).
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build web app
+        run: npm run build
+
+      # android/ is NOT committed in the repo; generate the native project.
+      - name: Add Android platform
+        run: npx cap add android
+
+      - name: Add google-services.json (FCM)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+
+      # cap:sync = build + scripts/apply-native.mjs + cap sync
+      - name: Sync web assets into Android project
+        run: npm run cap:sync
+
+      # Safety net: make sure the SDK platform + build-tools exist.
+      # Never fails the job if they are already installed.
+      - name: Ensure Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
+
+      - name: Build debug APK
+        run: cd android && ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: voicebeam-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk

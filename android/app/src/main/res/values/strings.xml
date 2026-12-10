@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">VoiceBeam</string>
+    <string name="title_activity_main">VoiceBeam</string>
+    <string name="package_name">dev.hossainabir.voicebeam</string>
+    <string name="custom_url_scheme">dev.hossainabir.voicebeam</string>
+</resources>

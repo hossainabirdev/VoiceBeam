@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1072815249039",
+    "project_id": "voicebeam2027",
+    "storage_bucket": "voicebeam2027.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1072815249039:android:adbddd76122fafab9582fa",
+        "android_client_info": {
+          "package_name": "dev.hossainabir.voicebeam"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXxT6Hg1JietQdNbzGsJObKy6OpTpC0J4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
