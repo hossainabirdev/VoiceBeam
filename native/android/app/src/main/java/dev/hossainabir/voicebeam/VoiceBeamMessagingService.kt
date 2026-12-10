@@ -228,7 +228,7 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
                 "voicebeam:IncomingWakeLock"
             )
             wl.acquire(10_000L)
-        } catch {
+        } catch (e: Exception) {
             // ignore on restricted OEMs
         }
     }

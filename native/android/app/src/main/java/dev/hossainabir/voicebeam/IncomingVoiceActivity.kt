@@ -167,7 +167,7 @@ class IncomingVoiceActivity : AppCompatActivity() {
     override fun onDestroy() {
         try {
             unregisterReceiver(closeReceiver)
-        } catch {
+        } catch (e: Exception) {
             // ignore
         }
         super.onDestroy()

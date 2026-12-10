@@ -272,7 +272,7 @@ class VoiceBeamNativePlugin : Plugin() {
                     context.startActivity(intent)
                     return true
                 }
-            } catch {
+            } catch (e: Exception) {
                 // try next candidate
             }
         }
