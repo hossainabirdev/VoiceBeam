@@ -31,7 +31,12 @@ import { VoiceMessageRow } from './components/VoiceMessageRow';
 import { useTheme } from './hooks/useTheme';
 import { useWebPush } from './hooks/useWebPush';
 import { apiFetch } from './lib/api';
-import { initNativeBridge } from './lib/nativeBridge';
+import {
+  VoiceBeamNative,
+  initNativeBridge,
+  isNativeCapacitor,
+  unregisterNativePushToken,
+} from './lib/nativeBridge';
 import { hasCompletedInitialPermissions } from './lib/permissions';
 import {
   RING_TONES,
@@ -121,6 +126,13 @@ export default function App() {
   const [micError, setMicError] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [ringSentNotice, setRingSentNotice] = useState<string | null>(null);
+  const [activeSentRing, setActiveSentRing] = useState<{
+    id: string;
+    targetLabel: string;
+    targetType: VoiceTargetType;
+    targetUserId?: string;
+    channelCode: string;
+  } | null>(null);
 
   const [audioArmed, setAudioArmed] = useState(false);
   const [lockStandby, setLockStandby] = useState<boolean>(() => {
@@ -156,6 +168,7 @@ export default function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const pingTimerRef = useRef<number | null>(null);
+  const sentRingTimerRef = useRef<number | null>(null);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const audioArmedRef = useRef(audioArmed);
   const lockStandbyRef = useRef(lockStandby);
@@ -416,6 +429,15 @@ export default function App() {
       };
       if (!payload || !payload.type) return;
 
+      if (payload.type === 'sw:cancel-ring') {
+        setIncomingRing(null);
+        voiceEngine.stopAudioPlayback();
+        if (isNativeCapacitor()) {
+          void VoiceBeamNative.stopIncomingAlert().catch(() => {});
+        }
+        return;
+      }
+
       if (payload.type === 'sw:incoming-ring') {
         const toneId = normalizeRingToneId(payload.toneId);
         navigator.vibrate?.([220, 70, 220, 70, 220]);
@@ -493,7 +515,6 @@ export default function App() {
         });
       } else if (
         payload.type === 'sw:incoming-push' &&
-        audioArmedRef.current &&
         payload.audioUrl &&
         payload.msgId &&
         !playedPushIdsRef.current.has(payload.msgId)
@@ -502,7 +523,10 @@ export default function App() {
         playedPushIdsRef.current.add(msgId);
         setPlayingId(msgId);
         setPlayProgress(0);
-        void voiceEngine.playCue(payload.kind === 'voice' ? 'alert' : 'rx-start').then(() => {
+        const prep = audioArmedRef.current
+          ? voiceEngine.playCue(payload.kind === 'voice' ? 'alert' : 'rx-start')
+          : Promise.resolve();
+        void prep.then(() => {
           void voiceEngine.playAudioUrl(
             payload.audioUrl!,
             (p) => setPlayProgress(p),
@@ -919,6 +943,15 @@ export default function App() {
             return;
           }
 
+          if (data.type === 'ring:cancel') {
+            setIncomingRing(null);
+            voiceEngine.stopAudioPlayback();
+            if (isNativeCapacitor()) {
+              void VoiceBeamNative.stopIncomingAlert().catch(() => {});
+            }
+            return;
+          }
+
           if (data.type === 'ring:alert') {
             if (data.senderId && data.senderId !== authUser.userId) {
               const tType: VoiceTargetType = data.targetType === 'channel' ? 'channel' : 'direct';
@@ -980,35 +1013,34 @@ export default function App() {
               navigator.vibrate?.([240, 70, 240, 70, 280]);
               setIncomingAlert(incoming);
 
-              if (
-                (audioArmedRef.current || voiceEngine.isReady()) &&
-                !playedPushIdsRef.current.has(incoming.id)
-              ) {
+              if (!playedPushIdsRef.current.has(incoming.id)) {
                 playedPushIdsRef.current.add(incoming.id);
                 setPlayingId(incoming.id);
                 setPlayProgress(0);
-                void voiceEngine
-                  .playCue(incoming.kind === 'voice' ? 'alert' : 'rx-start')
-                  .then(() => {
-                    void voiceEngine.playAudioUrl(
-                      incoming.audioUrl,
-                      (prog) => setPlayProgress(prog),
-                      () => {
-                        setPlayingId((curr) => (curr === incoming.id ? null : curr));
-                        setPlayProgress(0);
-                        setIncomingAlert((curr) => (curr?.id === incoming.id ? null : curr));
-                        if (autoClearRef.current) {
-                          markClipCleared(incoming.id);
-                        }
-                      },
-                      () => {
-                        playedPushIdsRef.current.delete(incoming.id);
-                        setPlayingId((curr) => (curr === incoming.id ? null : curr));
-                        setPlayProgress(0);
-                        setIncomingAlert(incoming);
+                const prep =
+                  audioArmedRef.current || voiceEngine.isReady()
+                    ? voiceEngine.playCue(incoming.kind === 'voice' ? 'alert' : 'rx-start')
+                    : Promise.resolve();
+                void prep.then(() => {
+                  void voiceEngine.playAudioUrl(
+                    incoming.audioUrl,
+                    (prog) => setPlayProgress(prog),
+                    () => {
+                      setPlayingId((curr) => (curr === incoming.id ? null : curr));
+                      setPlayProgress(0);
+                      setIncomingAlert((curr) => (curr?.id === incoming.id ? null : curr));
+                      if (autoClearRef.current) {
+                        markClipCleared(incoming.id);
                       }
-                    );
-                  });
+                    },
+                    () => {
+                      playedPushIdsRef.current.delete(incoming.id);
+                      setPlayingId((curr) => (curr === incoming.id ? null : curr));
+                      setPlayProgress(0);
+                      setIncomingAlert(incoming);
+                    }
+                  );
+                });
               }
             }
             return;
@@ -1315,7 +1347,7 @@ export default function App() {
       recordTimerRef.current = window.setInterval(() => {
         const elapsed = Date.now() - recordStartRef.current;
         setRecordingMs(elapsed);
-        if (txModeRef.current !== 'live' && elapsed >= 60000) {
+        if (txModeRef.current !== 'live' && elapsed >= 30000) {
           void stopAndSendRecording();
         }
       }, 100);
@@ -1499,6 +1531,7 @@ export default function App() {
     }
     voiceEngine.disableBackgroundSession();
     setAudioArmed(false);
+    await unregisterNativePushToken();
     try {
       await apiFetch('/api/auth/logout', { method: 'POST', body: '{}' });
     } catch {
@@ -1866,8 +1899,10 @@ export default function App() {
         return;
       }
       const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
         onlineDelivered?: number;
         pushSent?: number;
+        fcmSent?: number;
         error?: string;
       };
       if (!res.ok) {
@@ -1876,7 +1911,7 @@ export default function App() {
       }
       const targetLabel = targetType === 'direct' ? `@${targetUserId}` : `#${channelCode}`;
       const onlineCount = Number(data.onlineDelivered || 0);
-      const pushCount = Number(data.pushSent || 0);
+      const pushCount = Number(data.pushSent || 0) + Number(data.fcmSent || 0);
       let statusLabel = `Rang ${targetLabel}`;
       if (onlineCount > 0 && pushCount > 0) {
         statusLabel = `Rang ${targetLabel} (speaker + push)`;
@@ -1888,11 +1923,49 @@ export default function App() {
         statusLabel = `${targetLabel} is offline (no push enabled)`;
       }
       setRingSentNotice(statusLabel);
-      window.setTimeout(() => setRingSentNotice(null), 3000);
+      if (data.id) {
+        setActiveSentRing({
+          id: data.id,
+          targetLabel,
+          targetType,
+          targetUserId: targetType === 'direct' ? targetUserId : undefined,
+          channelCode,
+        });
+        if (sentRingTimerRef.current) window.clearTimeout(sentRingTimerRef.current);
+        sentRingTimerRef.current = window.setTimeout(() => {
+          setActiveSentRing(null);
+        }, 15000);
+      }
+      window.setTimeout(() => setRingSentNotice(null), 3500);
     } catch {
       setMicError('Could not send ring alert. Check your internet connection.');
     } finally {
       setIsUploading(false);
+    }
+  };
+
+  const handleCancelRing = async () => {
+    const current = activeSentRing;
+    if (!current) return;
+    setActiveSentRing(null);
+    if (sentRingTimerRef.current) {
+      window.clearTimeout(sentRingTimerRef.current);
+      sentRingTimerRef.current = null;
+    }
+    try {
+      await apiFetch('/api/voice/cancel', {
+        method: 'POST',
+        body: JSON.stringify({
+          msgId: current.id,
+          targetType: current.targetType,
+          targetUserId: current.targetUserId,
+          channelCode: current.channelCode,
+        }),
+      });
+      setRingSentNotice(`Stopped ring for ${current.targetLabel}`);
+      window.setTimeout(() => setRingSentNotice(null), 2000);
+    } catch {
+      // ignore transient errors
     }
   };
 
@@ -2330,6 +2403,10 @@ export default function App() {
                       setMobilePane('thread');
                       setTxMode('live');
                       setIncomingRing(null);
+                      voiceEngine.stopAudioPlayback();
+                      if (isNativeCapacitor()) {
+                        void VoiceBeamNative.stopIncomingAlert().catch(() => {});
+                      }
                       if (!audioArmedRef.current) {
                         void toggleArmSpeaker();
                       }
@@ -2341,7 +2418,13 @@ export default function App() {
                 )}
                 <button
                   type="button"
-                  onClick={() => setIncomingRing(null)}
+                  onClick={() => {
+                    setIncomingRing(null);
+                    voiceEngine.stopAudioPlayback();
+                    if (isNativeCapacitor()) {
+                      void VoiceBeamNative.stopIncomingAlert().catch(() => {});
+                    }
+                  }}
                   aria-label="Dismiss ring alert"
                   className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-amber-700 dark:text-amber-200 hover:bg-amber-500/20 cursor-pointer"
                 >
@@ -2773,6 +2856,17 @@ export default function App() {
                           : `Send ${RING_TONES.find((t) => t.id === selectedRingTone)?.label || 'Ring'} Alert`}
                     </span>
                   </button>
+                  {activeSentRing && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCancelRing()}
+                      title="Stop ringing on receiver device"
+                      className="min-h-[50px] px-3.5 rounded-2xl border border-red-500/60 bg-red-500/15 text-xs font-bold text-red-700 dark:text-red-300 hover:bg-red-500/25 flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Stop Ring</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setTxMode('live')}

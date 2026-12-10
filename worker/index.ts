@@ -240,6 +240,43 @@ async function verifySessionToken(
   }
 }
 
+async function signClipToken(
+  msgId: string,
+  secret: string,
+  ttlMs = 10 * 60 * 1000
+): Promise<string> {
+  const exp = Date.now() + ttlMs;
+  const msg = `clip:${msgId}:${exp}`;
+  const sig = await hmacSha256(
+    new TextEncoder().encode(secret),
+    new TextEncoder().encode(msg)
+  );
+  return `${exp}.${toBase64Url(sig)}`;
+}
+
+async function verifyClipToken(
+  token: string,
+  msgId: string,
+  secret: string
+): Promise<boolean> {
+  if (!token || !msgId || !secret) return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const exp = Number(parts[0]);
+  const sig = parts[1];
+  if (!Number.isFinite(exp) || !sig || Date.now() > exp) return false;
+  try {
+    const expected = await hmacSha256(
+      new TextEncoder().encode(secret),
+      new TextEncoder().encode(`clip:${msgId}:${exp}`)
+    );
+    const actual = fromBase64Url(sig);
+    return timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+
 function parseCookies(cookieHeader: string | null): Record<string, string> {
   const result: Record<string, string> = {};
   if (!cookieHeader) return result;
@@ -617,6 +654,18 @@ async function sendFcmV1DataMessage(
 export class VoiceRelayDO extends DurableObject<Env> {
   private sql: SqlStorage;
   private fcmTokenCache: FcmAccessTokenCache | null = null;
+  private livePushCooldown = new Map<string, number>();
+  private recentRings: Array<{
+    id: string;
+    senderId: string;
+    senderName: string;
+    targetType: VoiceTargetType;
+    targetUserId?: string;
+    channelCode: string;
+    toneId: string;
+    toneLabel: string;
+    createdAt: number;
+  }> = [];
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -745,6 +794,70 @@ export class VoiceRelayDO extends DurableObject<Env> {
       })
     );
     return sent;
+  }
+
+  private getRecentRingsForUser(userId: string) {
+    const cutoff = Date.now() - 90_000;
+    this.recentRings = this.recentRings.filter((r) => r.createdAt >= cutoff);
+    return this.recentRings.filter((r) => {
+      if (r.senderId === userId) return false;
+      if (r.targetType === 'direct') {
+        return r.targetUserId === userId && this.areFriends(r.senderId, userId);
+      }
+      return Boolean(r.channelCode && this.isChannelMember(userId, r.channelCode));
+    });
+  }
+
+  private async dispatchLiveCallPush(
+    sender: AccountRow,
+    mode: 'live' | 'ptt',
+    targetType: VoiceTargetType,
+    channelCode: string,
+    targetUserId?: string
+  ): Promise<void> {
+    const scopeKey = `${sender.user_id}->${targetType}:${targetUserId || channelCode}`;
+    const now = Date.now();
+    const prevSent = this.livePushCooldown.get(scopeKey) || 0;
+    if (now - prevSent < 12_000) return;
+
+    const allSubs = this.sql.exec<SubRow>('SELECT * FROM subscriptions').toArray();
+    const targetSubs = allSubs.filter((s) => {
+      if (s.user_id === sender.user_id) return false;
+      if (targetType === 'direct') {
+        return s.user_id === targetUserId && this.areFriends(sender.user_id, s.user_id);
+      }
+      return this.isChannelMember(s.user_id, channelCode);
+    });
+    if (targetSubs.length === 0) return;
+
+    this.livePushCooldown.set(scopeKey, now);
+    const vapid = await this.getVapidPair();
+    const scopeLabel = targetType === 'direct' ? 'Live Voice' : channelCode;
+    const payload = JSON.stringify({
+      type: 'live:push',
+      mode,
+      msgId: `live-${now}`,
+      channelCode,
+      targetType,
+      targetUserId,
+      senderId: sender.user_id,
+      senderName: `${sender.display_name} (@${sender.user_id})`,
+      scopeLabel,
+      createdAt: now,
+    });
+
+    await Promise.all(
+      targetSubs.map(async (sub) => {
+        try {
+          const status = await sendWebPushNotification(sub, payload, vapid);
+          if (status === 404 || status === 410) {
+            this.sql.exec('DELETE FROM subscriptions WHERE user_id = ?', sub.user_id);
+          }
+        } catch {
+          // ignore transient push delivery errors
+        }
+      })
+    );
   }
 
   private getPairKey(a: string, b: string): string {
@@ -967,12 +1080,16 @@ export class VoiceRelayDO extends DurableObject<Env> {
       )
       .toArray();
 
-    const subs = new Set(
-      this.sql
+    const subs = new Set([
+      ...this.sql
         .exec<{ user_id: string }>('SELECT user_id FROM subscriptions')
         .toArray()
-        .map((s) => s.user_id)
-    );
+        .map((s) => s.user_id),
+      ...this.sql
+        .exec<{ user_id: string }>('SELECT DISTINCT user_id FROM push_tokens')
+        .toArray()
+        .map((s) => s.user_id),
+    ]);
 
     const friends: Array<{
       userId: string;
@@ -1145,6 +1262,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           outgoingRequests: friendsState.outgoing,
           channels: this.getChannelsForUser(account.user_id),
           messages: this.getMessagesForUser(account.user_id),
+          recentRings: this.getRecentRingsForUser(account.user_id),
         })
       );
       this.broadcastDirectory(account.user_id);
@@ -1291,6 +1409,43 @@ export class VoiceRelayDO extends DurableObject<Env> {
           },
         }
       );
+    }
+
+    if (pathname.startsWith('/api/audio/') && request.method === 'GET') {
+      const filename = pathname.slice('/api/audio/'.length);
+      if (!/^[a-zA-Z0-9_-]+\.wav$/.test(filename)) {
+        return new Response(null, { status: 400 });
+      }
+      const msgId = filename.slice(0, -4);
+      const authAcc = await this.getAuthAccount(request);
+      const clipSig = url.searchParams.get('clipSig') || '';
+      const msg = this.sql
+        .exec<MessageRow>('SELECT * FROM messages WHERE id = ?', msgId)
+        .toArray()[0];
+
+      if (authAcc) {
+        if (msg && !this.canUserAccessMessage(authAcc.user_id, msg)) {
+          return new Response(null, { status: 403 });
+        }
+      } else {
+        const validSig = await verifyClipToken(clipSig, msgId, this.getSessionSecret());
+        if (!validSig) {
+          return new Response(null, { status: 401 });
+        }
+      }
+
+      const clip = this.sql
+        .exec<{ data: ArrayBuffer }>('SELECT data FROM audio_clips WHERE id = ?', msgId)
+        .toArray()[0];
+      if (!clip?.data) {
+        return new Response(null, { status: 404 });
+      }
+      return new Response(clip.data, {
+        headers: {
+          'Content-Type': 'audio/wav',
+          'Cache-Control': 'private, max-age=86400',
+        },
+      });
     }
 
     // Authenticated routes below
@@ -1749,6 +1904,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         cleanPlatform,
         Date.now()
       );
+      this.broadcastDirectory(account.user_id);
       return Response.json({ ok: true, userId: account.user_id, platform: cleanPlatform });
     }
 
@@ -1764,6 +1920,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       } else {
         this.sql.exec('DELETE FROM push_tokens WHERE user_id = ?', account.user_id);
       }
+      this.broadcastDirectory(account.user_id);
       return Response.json({ ok: true });
     }
 
@@ -1929,6 +2086,10 @@ export class VoiceRelayDO extends DurableObject<Env> {
         return this.isChannelMember(s.user_id, cleanChannel);
       });
 
+      const clipSig = await signClipToken(msgId, this.getSessionSecret());
+      const signedRelUrl = `${audioUrl}?clipSig=${encodeURIComponent(clipSig)}`;
+      const fullClipUrl = new URL(signedRelUrl, request.url).toString();
+
       let pushSent = 0;
       if (targetSubs.length > 0) {
         const vapid = await this.getVapidPair();
@@ -1938,6 +2099,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
             : cleanChannel;
         const pushPayload = JSON.stringify({
           type: 'voice:push',
+          kind,
           msgId,
           channelCode: cleanChannel,
           targetType: cleanTargetType,
@@ -1947,6 +2109,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           scopeLabel,
           durationSec: Math.max(1, Math.round(durationMs / 1000)),
           audioUrl,
+          signedAudioUrl: signedRelUrl,
           createdAt: now,
         });
 
@@ -1973,7 +2136,6 @@ export class VoiceRelayDO extends DurableObject<Env> {
         cleanChannel,
         cleanTargetUserId
       );
-      const fullClipUrl = new URL(audioUrl, request.url).toString();
       const fcmSent = await this.dispatchFcmDataPush(fcmTokens, {
         type: 'voice',
         from: `@${account.user_id}`,
@@ -1981,7 +2143,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         senderName: `${account.display_name} (@${account.user_id})`,
         msgId,
         clipUrl: fullClipUrl,
-        audioUrl,
+        audioUrl: signedRelUrl,
         clipSeconds: String(clipSeconds),
         targetType: cleanTargetType,
         channelCode: cleanChannel,
@@ -1999,6 +2161,18 @@ export class VoiceRelayDO extends DurableObject<Env> {
         toneId?: string;
         cancel?: boolean;
       };
+
+      const toneLabels: Record<string, string> = {
+        chime: 'Soft Chime',
+        ripple: 'Water Ripple',
+        breeze: 'Air Breeze',
+        pulse: 'Light Ping',
+        spark: 'Crystal Tap',
+        trill: 'Soft Doorbell',
+      };
+      const cleanToneId =
+        typeof body.toneId === 'string' && body.toneId in toneLabels ? body.toneId : 'chime';
+      const cleanToneLabel = toneLabels[cleanToneId];
 
       const cleanTargetType: VoiceTargetType =
         body.targetType === 'direct' ? 'direct' : 'channel';
@@ -2040,6 +2214,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       const isCancel = Boolean(body.cancel);
 
       if (isCancel) {
+        this.recentRings = this.recentRings.filter((r) => r.id !== ringId && r.senderId !== account.user_id);
         this.broadcastTargeted(
           cleanTargetType,
           cleanChannel,
@@ -2073,6 +2248,21 @@ export class VoiceRelayDO extends DurableObject<Env> {
         return Response.json({ ok: true, pushSent: 0, fcmSent });
       }
 
+      this.recentRings = [
+        ...this.recentRings.filter((r) => now - r.createdAt < 90_000),
+        {
+          id: ringId,
+          senderId: account.user_id,
+          senderName: account.display_name,
+          targetType: cleanTargetType,
+          targetUserId: cleanTargetUserId,
+          channelCode: cleanChannel,
+          toneId: cleanToneId,
+          toneLabel: cleanToneLabel,
+          createdAt: now,
+        },
+      ].slice(-50);
+
       this.broadcastTargeted(
         cleanTargetType,
         cleanChannel,
@@ -2084,7 +2274,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
           targetType: cleanTargetType,
           targetUserId: cleanTargetUserId,
           channelCode: cleanChannel,
-          toneId: typeof body.toneId === 'string' ? body.toneId : 'chime',
+          toneId: cleanToneId,
+          toneLabel: cleanToneLabel,
           createdAt: now,
         },
         { targetUserId: cleanTargetUserId, senderId: account.user_id }
@@ -2118,6 +2309,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
           senderId: account.user_id,
           senderName: `${account.display_name} (@${account.user_id})`,
           scopeLabel,
+          toneId: cleanToneId,
+          toneLabel: cleanToneLabel,
           createdAt: now,
         });
 
@@ -2153,10 +2346,10 @@ export class VoiceRelayDO extends DurableObject<Env> {
         clipSeconds: '0',
         targetType: cleanTargetType,
         channelCode: cleanChannel,
-        toneId: typeof body.toneId === 'string' ? body.toneId : 'chime',
+        toneId: cleanToneId,
       });
 
-      return Response.json({ ok: true, id: ringId, pushSent, fcmSent });
+      return Response.json({ ok: true, id: ringId, pushSent, fcmSent, toneId: cleanToneId });
     }
 
     if (pathname === '/api/voice/cancel' && request.method === 'POST') {
@@ -2192,6 +2385,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
           ? rawId
           : `cancel-${Date.now()}`;
 
+      this.recentRings = this.recentRings.filter((r) => r.id !== cancelId && r.senderId !== account.user_id);
+
       this.broadcastTargeted(
         cleanTargetType,
         cleanChannel,
@@ -2225,34 +2420,6 @@ export class VoiceRelayDO extends DurableObject<Env> {
       });
 
       return Response.json({ ok: true, msgId: cancelId, fcmSent });
-    }
-
-    if (pathname.startsWith('/api/audio/') && request.method === 'GET') {
-      const filename = pathname.slice('/api/audio/'.length);
-      if (!/^[a-zA-Z0-9_-]+\.wav$/.test(filename)) {
-        return new Response(null, { status: 400 });
-      }
-      const msgId = filename.slice(0, -4);
-      const msg = this.sql
-        .exec<MessageRow>('SELECT * FROM messages WHERE id = ?', msgId)
-        .toArray()[0];
-
-      if (msg && !this.canUserAccessMessage(account.user_id, msg)) {
-        return new Response(null, { status: 403 });
-      }
-
-      const clip = this.sql
-        .exec<{ data: ArrayBuffer }>('SELECT data FROM audio_clips WHERE id = ?', msgId)
-        .toArray()[0];
-      if (!clip?.data) {
-        return new Response(null, { status: 404 });
-      }
-      return new Response(clip.data, {
-        headers: {
-          'Content-Type': 'audio/wav',
-          'Cache-Control': 'private, max-age=86400',
-        },
-      });
     }
 
     if (pathname === '/api/messages' && request.method === 'DELETE') {
@@ -2364,6 +2531,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         if (!activeChannel || !this.isChannelMember(att.userId, activeChannel)) return;
       }
 
+      const liveMode = data.mode === 'ptt' ? 'ptt' : 'live';
       att.isTalking = true;
       ws.serializeAttachment(att);
 
@@ -2372,6 +2540,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         activeChannel,
         {
           type: 'live:start',
+          mode: liveMode,
           senderId: att.userId,
           senderName: att.displayName,
           targetType,
@@ -2381,6 +2550,12 @@ export class VoiceRelayDO extends DurableObject<Env> {
         },
         { targetUserId, senderId: att.userId, excludeWs: ws }
       );
+      const senderAcc = this.sql
+        .exec<AccountRow>('SELECT * FROM accounts WHERE user_id = ?', att.userId)
+        .toArray()[0];
+      if (senderAcc) {
+        void this.dispatchLiveCallPush(senderAcc, liveMode, targetType, activeChannel, targetUserId);
+      }
       this.broadcastDirectory(att.userId);
       return;
     }

@@ -46,6 +46,13 @@ interface PushSubRecord {
   updatedAt: number;
 }
 
+interface PushTokenRecord {
+  token: string;
+  userId: string;
+  platform: 'android' | 'ios';
+  updatedAt: number;
+}
+
 interface VoiceMessageRecord {
   id: string;
   channelCode: string;
@@ -83,6 +90,7 @@ interface StoreData {
   channels: Record<string, ChannelRecord>;
   messages: VoiceMessageRecord[];
   subscriptions: Record<string, PushSubRecord>;
+  pushTokens: Record<string, PushTokenRecord>;
 }
 
 function loadVapidKeys(): { publicKey: string; privateKey: string } {
@@ -124,12 +132,20 @@ function loadStore(): StoreData {
         channels: parsed.channels || {},
         messages: Array.isArray(parsed.messages) ? parsed.messages : [],
         subscriptions: parsed.subscriptions || {},
+        pushTokens: parsed.pushTokens || {},
       };
     } catch {
       // fallback to empty
     }
   }
-  return { accounts: {}, friendships: {}, channels: {}, messages: [], subscriptions: {} };
+  return {
+    accounts: {},
+    friendships: {},
+    channels: {},
+    messages: [],
+    subscriptions: {},
+    pushTokens: {},
+  };
 }
 
 const store: StoreData = loadStore();
@@ -218,6 +234,36 @@ function verifySessionToken(token: string): { userId: string } | null {
   } catch {
     return null;
   }
+}
+
+function signClipToken(msgId: string, ttlMs = 10 * 60 * 1000): string {
+  const exp = Date.now() + ttlMs;
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`clip:${msgId}:${exp}`)
+    .digest('base64url');
+  return `${exp}.${sig}`;
+}
+
+function verifyClipToken(token: string, msgId: string): boolean {
+  if (!token || !msgId || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const exp = Number(parts[0]);
+  const sig = parts[1];
+  if (!Number.isFinite(exp) || !sig || Date.now() > exp) return false;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`clip:${msgId}:${exp}`)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  return sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf);
+}
+
+function hasAnyPushForUser(userId: string): boolean {
+  if (store.subscriptions[userId]) return true;
+  return Object.values(store.pushTokens).some((t) => t.userId === userId);
 }
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
@@ -392,13 +438,12 @@ function buildFriendsStateForUser(ownerId: string) {
 
     if (f.status === 'accepted') {
       const active = onlineByUser.get(acc.userId);
-      const sub = store.subscriptions[acc.userId];
       friends.push({
         userId: acc.userId,
         displayName: active?.displayName || acc.displayName,
         online: Boolean(active),
         isTalking: Boolean(active?.isTalking),
-        hasPush: Boolean(sub),
+        hasPush: hasAnyPushForUser(acc.userId),
         channelCode: '',
         lastSeenAt: active ? Date.now() : acc.lastSeenAt || 0,
       });
@@ -539,7 +584,178 @@ function broadcastTargeted(
   return recipientCount;
 }
 
-async function dispatchWebPush(message: VoiceMessageRecord): Promise<number> {
+interface FcmServiceAccount {
+  project_id: string;
+  client_email: string;
+  private_key: string;
+}
+
+let fcmAccessCache: { token: string; expiresAt: number; clientEmail: string } | null = null;
+
+function parseFcmServiceAccount(): FcmServiceAccount | null {
+  const raw = process.env.FCM_SERVICE_ACCOUNT;
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<FcmServiceAccount>;
+    if (
+      typeof parsed.project_id === 'string' &&
+      parsed.project_id &&
+      typeof parsed.client_email === 'string' &&
+      parsed.client_email &&
+      typeof parsed.private_key === 'string' &&
+      parsed.private_key
+    ) {
+      return {
+        project_id: parsed.project_id,
+        client_email: parsed.client_email,
+        private_key: parsed.private_key.replace(/\\n/g, '\n'),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function getFcmAccessToken(sa: FcmServiceAccount): Promise<string | null> {
+  const nowMs = Date.now();
+  if (
+    fcmAccessCache &&
+    fcmAccessCache.clientEmail === sa.client_email &&
+    fcmAccessCache.expiresAt - 60_000 > nowMs
+  ) {
+    return fcmAccessCache.token;
+  }
+
+  const nowSec = Math.floor(nowMs / 1000);
+  const headerB64 = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const claimsB64 = Buffer.from(
+    JSON.stringify({
+      iss: sa.client_email,
+      scope: 'https://www.googleapis.com/auth/firebase.messaging',
+      aud: 'https://oauth2.googleapis.com/token',
+      iat: nowSec,
+      exp: nowSec + 3600,
+    })
+  ).toString('base64url');
+  const unsigned = `${headerB64}.${claimsB64}`;
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(unsigned);
+  const sigB64 = signer.sign(sa.private_key).toString('base64url');
+  const jwt = `${unsigned}.${sigB64}`;
+
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: `grant_type=${encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer')}&assertion=${encodeURIComponent(jwt)}`,
+  });
+  if (!tokenRes.ok) return null;
+  const json = (await tokenRes.json().catch(() => ({}))) as {
+    access_token?: string;
+    expires_in?: number;
+  };
+  if (!json.access_token) return null;
+  fcmAccessCache = {
+    token: json.access_token,
+    expiresAt: nowMs + (Number(json.expires_in) || 3600) * 1000,
+    clientEmail: sa.client_email,
+  };
+  return json.access_token;
+}
+
+function getTargetPushTokens(
+  senderId: string,
+  targetType: VoiceTargetType,
+  channelCode: string,
+  targetUserId?: string
+): PushTokenRecord[] {
+  return Object.values(store.pushTokens).filter((row) => {
+    if (row.userId === senderId) return false;
+    if (targetType === 'direct') {
+      return row.userId === targetUserId && areFriends(senderId, row.userId);
+    }
+    return Boolean(channelCode) && isChannelMember(row.userId, channelCode);
+  });
+}
+
+async function dispatchFcmDataPush(
+  tokens: PushTokenRecord[],
+  dataPayload: Record<string, string>
+): Promise<number> {
+  if (tokens.length === 0) return 0;
+  const sa = parseFcmServiceAccount();
+  if (!sa) return 0;
+
+  let accessToken: string | null = null;
+  try {
+    accessToken = await getFcmAccessToken(sa);
+  } catch {
+    return 0;
+  }
+  if (!accessToken) return 0;
+
+  let sent = 0;
+  let removedAny = false;
+  await Promise.all(
+    tokens.map(async (row) => {
+      try {
+        const res = await fetch(
+          `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              message: {
+                token: row.token,
+                data: dataPayload,
+                android: { priority: 'HIGH', ttl: '60s' },
+                apns: {
+                  headers: { 'apns-priority': '10', 'apns-push-type': 'background' },
+                  payload: { aps: { 'content-available': 1, sound: 'default' } },
+                },
+              },
+            }),
+          }
+        );
+        if (res.ok) {
+          sent += 1;
+          return;
+        }
+        const errBody = (await res.json().catch(() => ({}))) as {
+          error?: { status?: string; message?: string; details?: Array<{ errorCode?: string }> };
+        };
+        const fcmCode = errBody.error?.details?.find((d) => typeof d.errorCode === 'string')?.errorCode || '';
+        const errMsg = (errBody.error?.message || '').toLowerCase();
+        const statusStr = (errBody.error?.status || '').toUpperCase();
+        if (
+          res.status === 404 ||
+          statusStr === 'NOT_FOUND' ||
+          fcmCode === 'UNREGISTERED' ||
+          fcmCode === 'NOT_REGISTERED' ||
+          fcmCode === 'INVALID_REGISTRATION' ||
+          fcmCode === 'NotRegistered' ||
+          fcmCode === 'InvalidRegistration' ||
+          (res.status === 400 &&
+            (fcmCode === 'INVALID_ARGUMENT' ||
+              errMsg.includes('registration token is not a valid') ||
+              errMsg.includes('not a valid fcm registration token')))
+        ) {
+          delete store.pushTokens[row.token];
+          removedAny = true;
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    })
+  );
+  if (removedAny) persistStore();
+  return sent;
+}
+
+async function dispatchWebPush(message: VoiceMessageRecord, signedRelUrl: string): Promise<number> {
   const targets = Object.entries(store.subscriptions).filter(([, sub]) => {
     if (sub.userId === message.senderId) return false;
     if (message.targetType === 'direct') {
@@ -571,6 +787,7 @@ async function dispatchWebPush(message: VoiceMessageRecord): Promise<number> {
     scopeLabel,
     durationSec,
     audioUrl: message.audioUrl,
+    signedAudioUrl: signedRelUrl,
     createdAt: message.createdAt,
   });
 
@@ -605,6 +822,7 @@ async function dispatchWebPush(message: VoiceMessageRecord): Promise<number> {
 }
 
 interface RecentRingRecord {
+  id: string;
   senderId: string;
   senderName: string;
   targetType: VoiceTargetType;
@@ -919,7 +1137,7 @@ async function startServer() {
           ? {
               online,
               isTalking,
-              hasPush: Boolean(store.subscriptions[found.userId]),
+              hasPush: hasAnyPushForUser(found.userId),
             }
           : {}),
       },
@@ -1161,6 +1379,42 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.post('/api/push/register', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const cleanToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (cleanToken.length < 16 || cleanToken.length > 4096) {
+      res.status(400).json({ error: 'Invalid push token' });
+      return;
+    }
+    const cleanPlatform: 'android' | 'ios' = req.body?.platform === 'ios' ? 'ios' : 'android';
+    store.pushTokens[cleanToken] = {
+      token: cleanToken,
+      userId: account.userId,
+      platform: cleanPlatform,
+      updatedAt: Date.now(),
+    };
+    persistStore();
+    broadcastDirectory(account.userId);
+    res.json({ ok: true, userId: account.userId, platform: cleanPlatform });
+  });
+
+  app.post('/api/push/unregister', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const cleanToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (cleanToken) {
+      if (store.pushTokens[cleanToken]?.userId === account.userId) {
+        delete store.pushTokens[cleanToken];
+      }
+    } else {
+      for (const [k, row] of Object.entries(store.pushTokens)) {
+        if (row.userId === account.userId) delete store.pushTokens[k];
+      }
+    }
+    persistStore();
+    broadcastDirectory(account.userId);
+    res.json({ ok: true });
+  });
+
   app.post('/api/voice/send', requireAuth, async (req: AuthedRequest, res) => {
     const account = req.authUser!;
     const {
@@ -1274,13 +1528,38 @@ async function startServer() {
       { targetUserId: cleanTargetUserId, senderId: account.userId }
     );
 
-    const pushSent = await dispatchWebPush(record);
-    res.json({ ok: true, message: record, pushSent });
+    const clipSig = signClipToken(msgId);
+    const signedRelUrl = `${record.audioUrl}?clipSig=${encodeURIComponent(clipSig)}`;
+    const baseOrigin = `${req.protocol}://${req.get('host') || `localhost:${PORT}`}`;
+    const fullClipUrl = `${baseOrigin}${signedRelUrl}`;
+
+    const pushSent = await dispatchWebPush(record, signedRelUrl);
+    const clipSeconds = Math.max(1, Math.round(record.durationMs / 1000));
+    const fcmTokens = getTargetPushTokens(
+      account.userId,
+      cleanTargetType,
+      cleanChannel,
+      cleanTargetUserId
+    );
+    const fcmSent = await dispatchFcmDataPush(fcmTokens, {
+      type: 'voice',
+      from: `@${account.userId}`,
+      senderId: account.userId,
+      senderName: `${account.displayName} (@${account.userId})`,
+      msgId,
+      clipUrl: fullClipUrl,
+      audioUrl: signedRelUrl,
+      clipSeconds: String(clipSeconds),
+      targetType: cleanTargetType,
+      channelCode: cleanChannel,
+    });
+
+    res.json({ ok: true, message: record, pushSent, fcmSent });
   });
 
   app.post('/api/voice/ping', requireAuth, async (req: AuthedRequest, res) => {
     const account = req.authUser!;
-    const { channelCode, targetType, targetUserId, toneId } = req.body || {};
+    const { id, channelCode, targetType, targetUserId, toneId, cancel } = req.body || {};
 
     const toneLabels: Record<string, string> = {
       chime: 'Soft Chime',
@@ -1326,7 +1605,49 @@ async function startServer() {
     }
 
     const now = Date.now();
+    const ringId =
+      typeof id === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(id)
+        ? id
+        : `ring-${now}`;
+
+    if (cancel) {
+      recentRings = recentRings.filter((r) => r.id !== ringId && r.senderId !== account.userId);
+      broadcastTargeted(
+        cleanTargetType,
+        cleanChannel,
+        {
+          type: 'ring:cancel',
+          msgId: ringId,
+          senderId: account.userId,
+          targetType: cleanTargetType,
+          targetUserId: cleanTargetUserId,
+          channelCode: cleanChannel,
+          createdAt: now,
+        },
+        { targetUserId: cleanTargetUserId, senderId: account.userId }
+      );
+      const fcmTokens = getTargetPushTokens(
+        account.userId,
+        cleanTargetType,
+        cleanChannel,
+        cleanTargetUserId
+      );
+      const fcmSent = await dispatchFcmDataPush(fcmTokens, {
+        type: 'cancel',
+        from: `@${account.userId}`,
+        senderId: account.userId,
+        msgId: ringId,
+        clipUrl: '',
+        clipSeconds: '0',
+        targetType: cleanTargetType,
+        channelCode: cleanChannel,
+      });
+      res.json({ ok: true, id: ringId, onlineDelivered: 0, pushSent: 0, fcmSent });
+      return;
+    }
+
     const ringRecord: RecentRingRecord = {
+      id: ringId,
       senderId: account.userId,
       senderName: account.displayName,
       targetType: cleanTargetType,
@@ -1343,6 +1664,7 @@ async function startServer() {
       cleanChannel,
       {
         type: 'ring:alert',
+        msgId: ringId,
         ...ringRecord,
       },
       { targetUserId: cleanTargetUserId, senderId: account.userId }
@@ -1365,7 +1687,7 @@ async function startServer() {
           : cleanChannel;
       const payload = JSON.stringify({
         type: 'ring:push',
-        msgId: `ring-${now}`,
+        msgId: ringId,
         channelCode: cleanChannel,
         targetType: cleanTargetType,
         targetUserId: cleanTargetUserId,
@@ -1402,11 +1724,98 @@ async function startServer() {
       }
     }
 
-    res.json({ ok: true, onlineDelivered, pushSent, toneId: cleanToneId });
+    const fcmTokens = getTargetPushTokens(
+      account.userId,
+      cleanTargetType,
+      cleanChannel,
+      cleanTargetUserId
+    );
+    const fcmSent = await dispatchFcmDataPush(fcmTokens, {
+      type: 'ring',
+      from: `@${account.userId}`,
+      senderId: account.userId,
+      senderName: `${account.displayName} (@${account.userId})`,
+      msgId: ringId,
+      clipUrl: '',
+      clipSeconds: '0',
+      targetType: cleanTargetType,
+      channelCode: cleanChannel,
+      toneId: cleanToneId,
+    });
+
+    res.json({ ok: true, id: ringId, onlineDelivered, pushSent, fcmSent, toneId: cleanToneId });
   });
 
-  app.get('/api/audio/:filename', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/voice/cancel', requireAuth, async (req: AuthedRequest, res) => {
     const account = req.authUser!;
+    const { id, msgId, channelCode, targetType, targetUserId } = req.body || {};
+
+    const cleanTargetType: VoiceTargetType =
+      targetType === 'direct' ? 'direct' : 'channel';
+    const cleanChannel =
+      cleanTargetType === 'channel'
+        ? normalizeChannelCode(String(channelCode || account.channelCode || '')) || ''
+        : '';
+    const cleanTargetUserId =
+      cleanTargetType === 'direct' && targetUserId
+        ? normalizeUserId(String(targetUserId)) || undefined
+        : undefined;
+
+    if (cleanTargetType === 'direct') {
+      if (!cleanTargetUserId || !areFriends(account.userId, cleanTargetUserId)) {
+        res.status(403).json({ error: 'Invalid target user.' });
+        return;
+      }
+    } else if (!cleanChannel || !isChannelMember(account.userId, cleanChannel)) {
+      res.status(403).json({ error: 'Invalid channel.' });
+      return;
+    }
+
+    const rawId = msgId || id || '';
+    const cancelId =
+      typeof rawId === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(rawId)
+        ? rawId
+        : `cancel-${Date.now()}`;
+
+    recentRings = recentRings.filter((r) => r.id !== cancelId && r.senderId !== account.userId);
+
+    broadcastTargeted(
+      cleanTargetType,
+      cleanChannel,
+      {
+        type: 'ring:cancel',
+        msgId: cancelId,
+        senderId: account.userId,
+        targetType: cleanTargetType,
+        targetUserId: cleanTargetUserId,
+        channelCode: cleanChannel,
+        createdAt: Date.now(),
+      },
+      { targetUserId: cleanTargetUserId, senderId: account.userId }
+    );
+
+    const fcmTokens = getTargetPushTokens(
+      account.userId,
+      cleanTargetType,
+      cleanChannel,
+      cleanTargetUserId
+    );
+    const fcmSent = await dispatchFcmDataPush(fcmTokens, {
+      type: 'cancel',
+      from: `@${account.userId}`,
+      senderId: account.userId,
+      msgId: cancelId,
+      clipUrl: '',
+      clipSeconds: '0',
+      targetType: cleanTargetType,
+      channelCode: cleanChannel,
+    });
+
+    res.json({ ok: true, msgId: cancelId, fcmSent });
+  });
+
+  app.get('/api/audio/:filename', (req, res) => {
+    const account = getAuthenticatedAccount(req);
     const safeName = path.basename(req.params.filename);
     if (!/^[a-zA-Z0-9_-]+\.wav$/.test(safeName)) {
       res.status(400).end();
@@ -1414,8 +1823,15 @@ async function startServer() {
     }
     const msgId = path.basename(safeName, '.wav');
     const msg = store.messages.find((m) => m.id === msgId);
-    if (msg && !canUserAccessMessage(account, msg)) {
-      res.status(403).end();
+    const clipSig = typeof req.query.clipSig === 'string' ? req.query.clipSig : '';
+
+    if (account) {
+      if (msg && !canUserAccessMessage(account, msg)) {
+        res.status(403).end();
+        return;
+      }
+    } else if (!verifyClipToken(clipSig, msgId)) {
+      res.status(401).end();
       return;
     }
 

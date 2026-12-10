@@ -15,17 +15,20 @@ import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.webkit.CookieManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 class VoicePlaybackForegroundService : Service() {
 
@@ -49,11 +52,14 @@ class VoicePlaybackForegroundService : Service() {
     }
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val playbackGen = AtomicLong(0L)
     private var mediaPlayer: MediaPlayer? = null
     private var vibrator: Vibrator? = null
     private var audioFocusRequest: AudioFocusRequest? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private var savedRingVolume: Int? = null
     private var savedMusicVolume: Int? = null
+    private var savedAlarmVolume: Int? = null
     private var savedMode: Int? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -61,6 +67,7 @@ class VoicePlaybackForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: ACTION_STOP_ALL
         if (action == ACTION_STOP_ALL) {
+            playbackGen.incrementAndGet()
             stopAllAndFinish()
             return START_NOT_STICKY
         }
@@ -68,6 +75,7 @@ class VoicePlaybackForegroundService : Service() {
         VoiceBeamMessagingService.ensureChannel(this)
         val senderName = intent?.getStringExtra(EXTRA_SENDER_NAME) ?: "VoiceBeam"
         promoteToForeground(senderName, action == ACTION_PLAY_VOICE_CLIP)
+        acquirePartialWakeLock()
 
         if (action == ACTION_START_RING) {
             startLoudLoopingRing()
@@ -77,6 +85,30 @@ class VoicePlaybackForegroundService : Service() {
         }
 
         return START_NOT_STICKY
+    }
+
+    private fun acquirePartialWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "voicebeam:PlaybackWakeLock").apply {
+                setReferenceCounted(false)
+                acquire(45_000L)
+            }
+        } catch (_: Throwable) {
+            // ignore on restricted OEMs
+        }
+    }
+
+    private fun releasePartialWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        } catch (_: Throwable) {
+            // ignore
+        }
+        wakeLock = null
     }
 
     private fun promoteToForeground(senderName: String, isVoiceClip: Boolean) {
@@ -96,6 +128,7 @@ class VoicePlaybackForegroundService : Service() {
             .setContentText("VoiceBeam loud audio path active")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setSilent(true)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", stopPi)
             .build()
 
@@ -115,37 +148,57 @@ class VoicePlaybackForegroundService : Service() {
         }
     }
 
-    private fun boostSpeakerAndAcquireFocus(useRingStream: Boolean) {
+    private fun shouldUseAlarmStream(am: AudioManager): Boolean {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val isDndActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        return isDndActive || am.ringerMode != AudioManager.RINGER_MODE_NORMAL
+    }
+
+    private fun buildPlaybackAttributes(useRingStream: Boolean, useAlarmStream: Boolean): AudioAttributes {
+        val usage = when {
+            useAlarmStream -> AudioAttributes.USAGE_ALARM
+            useRingStream -> AudioAttributes.USAGE_NOTIFICATION_RINGTONE
+            else -> AudioAttributes.USAGE_MEDIA
+        }
+        val contentType = if (useRingStream) {
+            AudioAttributes.CONTENT_TYPE_SONIFICATION
+        } else {
+            AudioAttributes.CONTENT_TYPE_SPEECH
+        }
+        return AudioAttributes.Builder()
+            .setUsage(usage)
+            .setContentType(contentType)
+            .build()
+    }
+
+    private fun boostSpeakerAndAcquireFocus(useRingStream: Boolean): Boolean {
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (savedMode == null) savedMode = am.mode
         am.mode = AudioManager.MODE_NORMAL
         @Suppress("DEPRECATION")
         am.isSpeakerphoneOn = true
 
-        val streamType = if (useRingStream) AudioManager.STREAM_RING else AudioManager.STREAM_MUSIC
+        val useAlarm = shouldUseAlarmStream(am)
+        val streamType = when {
+            useAlarm -> AudioManager.STREAM_ALARM
+            useRingStream -> AudioManager.STREAM_RING
+            else -> AudioManager.STREAM_MUSIC
+        }
         val maxVol = am.getStreamMaxVolume(streamType)
-        if (useRingStream) {
-            if (savedRingVolume == null) savedRingVolume = am.getStreamVolume(AudioManager.STREAM_RING)
-        } else {
-            if (savedMusicVolume == null) savedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        when (streamType) {
+            AudioManager.STREAM_ALARM -> if (savedAlarmVolume == null) savedAlarmVolume = am.getStreamVolume(AudioManager.STREAM_ALARM)
+            AudioManager.STREAM_RING -> if (savedRingVolume == null) savedRingVolume = am.getStreamVolume(AudioManager.STREAM_RING)
+            else -> if (savedMusicVolume == null) savedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
         }
         try {
             am.setStreamVolume(streamType, maxVol, 0)
-        } catch {
-            // DND restriction if user denied ACCESS_NOTIFICATION_POLICY
+        } catch (_: Throwable) {
+            // DND policy restricted; alarm attributes still attempt bypass where OEM permits
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val attrs = AudioAttributes.Builder()
-                .setUsage(
-                    if (useRingStream) AudioAttributes.USAGE_NOTIFICATION_RINGTONE
-                    else AudioAttributes.USAGE_MEDIA
-                )
-                .setContentType(
-                    if (useRingStream) AudioAttributes.CONTENT_TYPE_SONIFICATION
-                    else AudioAttributes.CONTENT_TYPE_SPEECH
-                )
-                .build()
+            val attrs = buildPlaybackAttributes(useRingStream, useAlarm)
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(attrs)
                 .setWillPauseWhenDucked(false)
@@ -153,36 +206,41 @@ class VoicePlaybackForegroundService : Service() {
             audioFocusRequest = req
             am.requestAudioFocus(req)
         }
+        return useAlarm
     }
 
     private fun startLoudLoopingRing() {
+        val myGen = playbackGen.incrementAndGet()
         stopPlaybackOnly()
-        boostSpeakerAndAcquireFocus(useRingStream = true)
+        val useAlarm = boostSpeakerAndAcquireFocus(useRingStream = true)
         startStrongVibration()
 
         try {
             val ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            val attrs = buildPlaybackAttributes(useRingStream = true, useAlarmStream = useAlarm)
             mediaPlayer = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
+                setAudioAttributes(attrs)
+                setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
                 setDataSource(this@VoicePlaybackForegroundService, ringUri)
                 isLooping = true
                 setVolume(1.0f, 1.0f)
                 prepare()
-                start()
+                if (playbackGen.get() == myGen) {
+                    start()
+                } else {
+                    release()
+                }
             }
-        } catch {
-            // Fallback to default notification sound if ringtone URI fails
+        } catch (_: Throwable) {
+            // ignore if ringtone URI is unavailable on device
         }
     }
 
     private fun playIncomingVoiceClipLoudly(rawUrl: String) {
+        val myGen = playbackGen.incrementAndGet()
         stopPlaybackOnly()
-        boostSpeakerAndAcquireFocus(useRingStream = false)
+        val useAlarm = boostSpeakerAndAcquireFocus(useRingStream = false)
         startShortAlertVibration()
 
         if (rawUrl.isBlank()) {
@@ -192,15 +250,25 @@ class VoicePlaybackForegroundService : Service() {
 
         val resolvedUrl = if (rawUrl.startsWith("http")) rawUrl else "$WORKER_ORIGIN$rawUrl"
         executor.execute {
+            val tmpFile = File(cacheDir, "incoming_clip_${System.currentTimeMillis()}.wav")
+            var conn: HttpURLConnection? = null
             try {
-                val tmpFile = File(cacheDir, "incoming_clip_${System.currentTimeMillis()}.wav")
-                val conn = (URL(resolvedUrl).openConnection() as HttpURLConnection).apply {
+                conn = (URL(resolvedUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 8000
-                    readTimeout = 10000
-                    val cookies = CookieManager.getInstance().getCookie(resolvedUrl)
+                    readTimeout = 12000
+                    instanceFollowRedirects = true
+                    val cookies = try {
+                        CookieManager.getInstance().getCookie(resolvedUrl)
+                    } catch (_: Throwable) {
+                        null
+                    }
                     if (!cookies.isNullOrBlank()) {
                         setRequestProperty("Cookie", cookies)
                     }
+                }
+                val status = conn.responseCode
+                if (status !in 200..299) {
+                    throw IllegalStateException("Clip download HTTP $status")
                 }
                 conn.inputStream.use { input ->
                     FileOutputStream(tmpFile).use { output ->
@@ -208,29 +276,49 @@ class VoicePlaybackForegroundService : Service() {
                     }
                 }
 
+                if (playbackGen.get() != myGen) {
+                    tmpFile.delete()
+                    return@execute
+                }
+
+                val attrs = buildPlaybackAttributes(useRingStream = false, useAlarmStream = useAlarm)
                 mediaPlayer = MediaPlayer().apply {
-                    setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
+                    setAudioAttributes(attrs)
+                    setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
                     setDataSource(tmpFile.absolutePath)
                     setVolume(1.0f, 1.0f)
                     setOnCompletionListener {
                         tmpFile.delete()
-                        stopAllAndFinish()
+                        if (playbackGen.get() == myGen) {
+                            stopAllAndFinish()
+                        }
                     }
                     setOnErrorListener { _, _, _ ->
                         tmpFile.delete()
-                        stopAllAndFinish()
+                        if (playbackGen.get() == myGen) {
+                            stopAllAndFinish()
+                        }
                         true
                     }
                     prepare()
-                    start()
+                    if (playbackGen.get() == myGen) {
+                        start()
+                    } else {
+                        tmpFile.delete()
+                        release()
+                    }
                 }
-            } catch {
-                stopAllAndFinish()
+            } catch (_: Throwable) {
+                tmpFile.delete()
+                if (playbackGen.get() == myGen) {
+                    stopAllAndFinish()
+                }
+            } finally {
+                try {
+                    conn?.disconnect()
+                } catch (_: Throwable) {
+                    // ignore
+                }
             }
         }
     }
@@ -272,12 +360,12 @@ class VoicePlaybackForegroundService : Service() {
     private fun stopPlaybackOnly() {
         try {
             mediaPlayer?.stop()
-        } catch {
+        } catch (_: Throwable) {
             // ignore
         }
         try {
             mediaPlayer?.release()
-        } catch {
+        } catch (_: Throwable) {
             // ignore
         }
         mediaPlayer = null
@@ -287,34 +375,43 @@ class VoicePlaybackForegroundService : Service() {
     private fun restoreAudioState() {
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
-            am.abandonAudioFocusRequest(audioFocusRequest!!)
+            try {
+                am.abandonAudioFocusRequest(audioFocusRequest!!)
+            } catch (_: Throwable) {
+                // ignore
+            }
             audioFocusRequest = null
         }
         try {
             savedRingVolume?.let { am.setStreamVolume(AudioManager.STREAM_RING, it, 0) }
             savedMusicVolume?.let { am.setStreamVolume(AudioManager.STREAM_MUSIC, it, 0) }
+            savedAlarmVolume?.let { am.setStreamVolume(AudioManager.STREAM_ALARM, it, 0) }
             savedMode?.let { am.mode = it }
-        } catch {
+        } catch (_: Throwable) {
             // ignore
         }
         savedRingVolume = null
         savedMusicVolume = null
+        savedAlarmVolume = null
         savedMode = null
     }
 
     private fun stopAllAndFinish() {
         stopPlaybackOnly()
         restoreAudioState()
+        releasePartialWakeLock()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(VoiceBeamMessagingService.NOTIFICATION_ID)
         sendBroadcast(Intent(IncomingVoiceActivity.ACTION_CLOSE_INCOMING_UI).setPackage(packageName))
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        playbackGen.incrementAndGet()
         stopPlaybackOnly()
         restoreAudioState()
+        releasePartialWakeLock()
         executor.shutdownNow()
         super.onDestroy()
     }

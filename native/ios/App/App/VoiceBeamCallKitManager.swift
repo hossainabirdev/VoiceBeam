@@ -133,18 +133,25 @@ final class VoiceBeamCallKitManager: NSObject, PKPushRegistryDelegate, CXProvide
 
     func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
         configureLoudSpeakerSession()
+        let clipUrlStr = (activeCallPayload["clipUrl"] as? String)
+            ?? (activeCallPayload["audioUrl"] as? String)
+            ?? ""
         NotificationCenter.default.post(
             name: Notification.Name("VoiceBeamIncomingAction"),
             object: nil,
             userInfo: [
-                "action": "reply_live",
+                "action": clipUrlStr.isEmpty ? "reply_live" : "play_clip",
                 "senderId": activeCallPayload["senderId"] as? String ?? "",
                 "senderName": activeCallPayload["senderName"] as? String ?? "",
                 "targetType": activeCallPayload["targetType"] as? String ?? "direct",
                 "channelCode": activeCallPayload["channelCode"] as? String ?? "",
-                "audioUrl": activeCallPayload["audioUrl"] as? String ?? ""
+                "msgId": activeCallPayload["msgId"] as? String ?? "",
+                "audioUrl": clipUrlStr
             ]
         )
+        if !clipUrlStr.isEmpty, let url = URL(string: clipUrlStr) {
+            playClipUrlLoudly(url, callUUID: action.callUUID)
+        }
         action.fulfill()
     }
 
@@ -156,6 +163,34 @@ final class VoiceBeamCallKitManager: NSObject, PKPushRegistryDelegate, CXProvide
 
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
         configureLoudSpeakerSession()
+    }
+
+    private func playClipUrlLoudly(_ url: URL, callUUID: UUID) {
+        URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
+            guard
+                let self = self,
+                error == nil,
+                let http = response as? HTTPURLResponse,
+                (200...299).contains(http.statusCode),
+                let data = data,
+                self.activeCallUUID == callUUID
+            else {
+                return
+            }
+            DispatchQueue.main.async {
+                guard self.activeCallUUID == callUUID else { return }
+                self.configureLoudSpeakerSession()
+                do {
+                    let player = try AVAudioPlayer(data: data)
+                    player.volume = 1.0
+                    player.prepareToPlay()
+                    player.play()
+                    self.audioPlayer = player
+                } catch {
+                    // ignore decode failure
+                }
+            }
+        }.resume()
     }
 
     private func configureLoudSpeakerSession() {

@@ -65,6 +65,7 @@ interface SWScope {
   };
   registration: {
     showNotification: (title: string, options?: SWNotificationOptions) => Promise<void>;
+    getNotifications?: (filter?: { tag?: string }) => Promise<Array<{ tag?: string; close: () => void }>>;
   };
   addEventListener: (
     type: string,
@@ -125,7 +126,7 @@ sw.addEventListener('fetch', (event: SWFetchEvent) => {
     event.respondWith(
       (async () => {
         const cache = await caches.open(AUDIO_CACHE);
-        const cached = await cache.match(req);
+        const cached = await cache.match(req, { ignoreSearch: true });
         if (cached) return cached;
         const fresh = await fetch(req);
         if (fresh.ok) {
@@ -192,6 +193,8 @@ sw.addEventListener('push', (event: SWPushEvent) => {
         senderName?: string;
         durationSec?: number;
         audioUrl?: string;
+        signedAudioUrl?: string;
+        clipUrl?: string;
         toneId?: string;
         toneLabel?: string;
       } = {};
@@ -204,6 +207,35 @@ sw.addEventListener('push', (event: SWPushEvent) => {
         // fallback defaults
       }
 
+      if (data.type === 'ring:cancel' || data.type === 'cancel') {
+        const windowClients = await sw.clients.matchAll({
+          type: 'window',
+          includeUncontrolled: true,
+        });
+        if (sw.registration.getNotifications) {
+          try {
+            const notes = await sw.registration.getNotifications();
+            for (const n of notes) {
+              if (!data.msgId || (n.tag && n.tag.includes(data.msgId))) {
+                n.close();
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+        for (const client of windowClients) {
+          client.postMessage({
+            type: 'sw:cancel-ring',
+            msgId: data.msgId || '',
+            senderId: data.senderId || '',
+            targetType: data.targetType === 'channel' ? 'channel' : 'direct',
+            channelCode: data.channelCode || '',
+          });
+        }
+        return;
+      }
+
       const isRing = data.type === 'ring:push';
       const isLive = data.type === 'live:push';
       const isAlert = !isRing && !isLive && data.kind === 'voice';
@@ -214,18 +246,19 @@ sw.addEventListener('push', (event: SWPushEvent) => {
       const senderName = data.senderName || 'Friend';
       const durationSec = data.durationSec || 1;
       const audioUrl = data.audioUrl || '';
+      const fetchAudioUrl = data.signedAudioUrl || data.clipUrl || audioUrl;
       const msgId = data.msgId || '';
       const toneId = data.toneId || 'chime';
       const toneLabel = data.toneLabel || 'Soft Chime';
       const liveMode = data.mode === 'ptt' ? 'ptt' : 'live';
 
-      // Pre-cache audio immediately in background with credentials and cap cache size for mobile storage
-      if (audioUrl) {
+      // Pre-cache audio immediately in background with signed URL fallback and cap cache size
+      if (fetchAudioUrl) {
         try {
           const audioCache = await caches.open(AUDIO_CACHE);
-          const audioRes = await fetch(audioUrl, { credentials: 'same-origin' });
+          const audioRes = await fetch(fetchAudioUrl, { credentials: 'same-origin' });
           if (audioRes.ok) {
-            await audioCache.put(audioUrl, audioRes.clone());
+            await audioCache.put(audioUrl || fetchAudioUrl, audioRes.clone());
             const keys = await audioCache.keys();
             if (keys.length > 30) {
               await Promise.all(keys.slice(0, keys.length - 30).map((k) => audioCache.delete(k)));

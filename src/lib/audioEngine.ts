@@ -612,6 +612,14 @@ export class VoiceAudioEngine {
       onEnded?.();
     });
 
+    audio.addEventListener('error', () => {
+      if (this.activePlaybackEl === audio) {
+        this.activePlaybackEl = null;
+      }
+      this.scheduleIdleSuspend();
+      onBlocked?.();
+    });
+
     try {
       await audio.play();
       return true;
