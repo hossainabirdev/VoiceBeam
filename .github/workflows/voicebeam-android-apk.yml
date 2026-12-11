@@ -2,7 +2,10 @@ name: Build Android APK
 
 # Manual build: repo Actions tab -> "Build Android APK" -> Run workflow.
 # No local Android Studio needed. Builds the debug APK on GitHub's server
-# and uploads it as an artifact (voicebeam-debug-apk.zip).
+# and uploads it as an artifact (voicebeam-apk.zip).
+# The APK file itself is named VoiceBeam.apk (no "debug" in the name).
+# Icon/splash: repo root assets/icon.png + assets/splash.png are used to
+# generate the native launcher icon and splash screen (see step below).
 #
 # Required repo secret (Settings -> Secrets and variables -> Actions):
 #   GOOGLE_SERVICES_JSON = full contents of google-services.json
@@ -17,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 24
         uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -54,11 +57,24 @@ jobs:
       - name: Ensure Android SDK packages
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
 
+      # Generate native launcher icon + splash from repo assets/ (icon.png,
+      # splash.png). Must run AFTER cap sync and BEFORE the Gradle build,
+      # so the generated mipmap/drawable resources are in the APK.
+      # @capacitor/assets is installed on the fly; not a repo dependency.
+      - name: Generate app icon & splash
+        run: |
+          npm install -D @capacitor/assets --legacy-peer-deps
+          npx @capacitor/assets generate
+
       - name: Build debug APK
         run: cd android && ./gradlew assembleDebug
+
+      # Rename so the file the user downloads/installs is VoiceBeam.apk.
+      - name: Rename APK to VoiceBeam.apk
+        run: mv android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/VoiceBeam.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: voicebeam-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: voicebeam-apk
+          path: android/app/build/outputs/apk/debug/VoiceBeam.apk
