@@ -26,6 +26,13 @@ const config: CapacitorConfig = {
     PushNotifications: {
       presentationOptions: ['badge', 'sound', 'alert'],
     },
+    SplashScreen: {
+      launchShowDuration: 1200,
+      launchAutoHide: true,
+      backgroundColor: '#09090b',
+      androidScaleType: 'CENTER_INSIDE',
+      showSpinner: false,
+    },
   },
   android: {
     allowMixedContent: false,

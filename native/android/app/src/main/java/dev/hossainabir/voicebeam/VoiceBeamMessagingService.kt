@@ -80,6 +80,9 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
         acquireShortWakeLock()
 
         val isVoiceClip = (type == "voice" || type == "voice:push") && audioUrl.isNotBlank()
+        // Panic reuses the ring auto-pass path with the emergency tone:
+        // loud sound out of the speaker, no call screen. Server already
+        // applied block rules; mute/quiet hours are overridden by design.
         val isLiveCall = type == "live:push" || type == "live"
 
         // 1) Start foreground service immediately so the selected tone / voice
@@ -98,10 +101,23 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
             putExtra(VoicePlaybackForegroundService.EXTRA_TARGET_TYPE, targetType)
             putExtra(VoicePlaybackForegroundService.EXTRA_CHANNEL_CODE, channelCode)
             putExtra(VoicePlaybackForegroundService.EXTRA_AUDIO_URL, audioUrl)
-            putExtra(VoicePlaybackForegroundService.EXTRA_TONE_ID, toneId)
+            putExtra(
+                VoicePlaybackForegroundService.EXTRA_TONE_ID,
+                if (type == "panic") "emergency" else toneId
+            )
             putExtra(VoicePlaybackForegroundService.EXTRA_IS_LIVE_CALL, isLiveCall)
         }
-        ContextCompat.startForegroundService(this, svcIntent)
+        try {
+            // High-priority FCM data message grants a temporary exemption
+            // from Android 12+ background FGS-start restrictions; starting
+            // immediately here is what makes swiped-away auto-play work on
+            // Infinix/Samsung/Oppo/Xiaomi.
+            ContextCompat.startForegroundService(this, svcIntent)
+        } catch (e: Exception) {
+            // Rare OEM refusal: never fail silently — leave a loud,
+            // tappable notification so the voice is still heard.
+            showFallbackNotification(senderName, senderId, isVoiceClip)
+        }
 
         // 2) CallStyle full-screen incoming UI is ONLY for live calls.
         //    Ring and voice clips auto-pass as sound with no call UI.
@@ -210,12 +226,44 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
         nm.notify(NOTIFICATION_ID, builder.build())
     }
 
+    private fun showFallbackNotification(senderName: String, senderId: String, isVoiceClip: Boolean) {
+        try {
+            val openIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            val pending = PendingIntent.getActivity(
+                this, 104, openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle(senderName)
+                .setContentText(if (isVoiceClip) "Voice message from @$senderId — tap to listen" else "Ring from @$senderId — tap to open")
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .setContentIntent(pending)
+                .build()
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID + 1, notification)
+        } catch (e: Exception) {
+            // nothing more we can do on this OEM
+        }
+    }
+
     private fun stopAndDismiss(msgId: String) {
         val stopIntent = Intent(this, VoicePlaybackForegroundService::class.java).apply {
             action = VoicePlaybackForegroundService.ACTION_STOP_ALL
             putExtra(VoicePlaybackForegroundService.EXTRA_MSG_ID, msgId)
         }
-        startService(stopIntent)
+        try {
+            startService(stopIntent)
+        } catch (e: Exception) {
+            // Background start refused (Android 12+): playback service
+            // stops itself after the tone/clip; notification cancel below
+            // still runs.
+        }
 
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(NOTIFICATION_ID)

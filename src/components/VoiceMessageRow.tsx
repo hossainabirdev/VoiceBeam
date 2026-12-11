@@ -17,6 +17,20 @@ function formatDuration(ms: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+// Deterministic per-sender color so who sent a voice is obvious at a glance.
+const SENDER_COLORS = [
+  '#f97316', '#06b6d4', '#8b5cf6', '#22c55e', '#ec4899',
+  '#eab308', '#3b82f6', '#14b8a6', '#f43f5e', '#84cc16',
+];
+
+export function senderColor(senderId: string): string {
+  let hash = 0;
+  for (let i = 0; i < senderId.length; i++) {
+    hash = (hash * 31 + senderId.charCodeAt(i)) >>> 0;
+  }
+  return SENDER_COLORS[hash % SENDER_COLORS.length];
+}
+
 function formatClock(ts: number): string {
   try {
     return new Date(ts).toLocaleTimeString([], {
@@ -36,6 +50,7 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
   onTogglePlay,
 }) => {
   const isOwn = message.senderId === currentUserId;
+  const accent = senderColor(message.senderId);
   const bars =
     message.waveform && message.waveform.length > 0
       ? message.waveform
@@ -54,11 +69,16 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
     <div
       className={`group flex items-center gap-2.5 rounded-xl border px-2.5 py-1.5 transition-colors ${
         isPlaying
-          ? 'border-orange-500/60 bg-orange-50/70 dark:bg-zinc-900'
+          ? 'bg-orange-50/70 dark:bg-zinc-900'
           : isOwn
-            ? 'border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/70 hover:bg-zinc-50 dark:hover:bg-zinc-900'
-            : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/95 hover:border-zinc-300 dark:hover:border-zinc-700'
+            ? 'bg-white dark:bg-zinc-900/70 hover:bg-zinc-50 dark:hover:bg-zinc-900'
+            : 'bg-white dark:bg-zinc-900/95'
       }`}
+      style={{
+        borderColor: isPlaying ? accent : `${accent}66`,
+        borderLeftWidth: 3,
+        borderLeftColor: accent,
+      }}
     >
       <button
         type="button"
@@ -85,7 +105,10 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
             <span className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
               {isOwn ? `${message.senderName} (You)` : message.senderName}
             </span>
-            <span className="font-mono text-[11px] text-orange-600 dark:text-orange-400 shrink-0">
+            <span
+              className="font-mono text-[11px] font-semibold shrink-0"
+              style={{ color: accent }}
+            >
               @{message.senderId}
             </span>
             <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate hidden sm:inline">

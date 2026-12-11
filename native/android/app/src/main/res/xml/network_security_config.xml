@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  VoiceBeam network security: HTTPS only, everywhere.
+  Cleartext (plain HTTP) is blocked for every domain, including the WebView.
+  The app only talks to its own Worker (voicebeam.hossainabirdev.workers.dev)
+  and Google/Firebase endpoints for FCM. No certificate pinning: Cloudflare
+  rotates certificates, and a stale pin would brick the app for everyone.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">voicebeam.hossainabirdev.workers.dev</domain>
+        <domain includeSubdomains="true">googleapis.com</domain>
+        <domain includeSubdomains="true">firebaseio.com</domain>
+        <domain includeSubdomains="true">google.com</domain>
+    </domain-config>
+</network-security-config>

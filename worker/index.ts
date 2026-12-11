@@ -14,6 +14,8 @@ type VoiceTargetType = 'channel' | 'direct';
 type AccountRow = {
   user_id: string;
   display_name: string;
+  bio?: string | null;
+  avatar_color?: string | null;
   password_hash: string;
   channel_code: string;
   created_at: number;
@@ -66,6 +68,7 @@ type ChannelRow = {
   creator_id: string;
   created_at: number;
   join_mode?: string;
+  speak_mode?: string;
 };
 
 type ChannelMemberRow = {
@@ -596,8 +599,10 @@ async function sendFcmV1DataMessage(
   sa: FcmServiceAccount,
   accessToken: string,
   deviceToken: string,
-  dataPayload: Record<string, string>
-): Promise<{ ok: boolean; removeToken: boolean }> {
+  dataPayload: Record<string, string>,
+  ttlSeconds = 60,
+  collapseKey?: string
+): Promise<{ ok: boolean; removeToken: boolean; transient: boolean }> {
   const res = await fetch(
     `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`,
     {
@@ -612,7 +617,13 @@ async function sendFcmV1DataMessage(
           data: dataPayload,
           android: {
             priority: 'HIGH',
-            ttl: '60s',
+            ttl: `${ttlSeconds}s`,
+            // Collapse: a newer push with the same key replaces a still-
+            // queued older one, so a phone coming back online hears the
+            // latest ring/voice once instead of a stale blast stack.
+            // Emergency (panic) sends NO collapse key — every panic
+            // must deliver.
+            ...(collapseKey ? { collapse_key: collapseKey } : {}),
           },
           apns: {
             headers: {
@@ -632,7 +643,7 @@ async function sendFcmV1DataMessage(
   );
 
   if (res.ok) {
-    return { ok: true, removeToken: false };
+    return { ok: true, removeToken: false, transient: false };
   }
 
   const errBody = (await res.json().catch(() => ({}))) as {
@@ -658,8 +669,17 @@ async function sendFcmV1DataMessage(
       (errMsg.includes('registration token is not a valid') ||
         errMsg.includes('not a valid fcm registration token')));
 
+  // Transient = worth one retry (FCM/server hiccup). A valid token row is
+  // NEVER deleted for these — only UNREGISTERED/invalid-token deletes.
+  const transient =
+    !isDeadToken &&
+    (res.status >= 500 ||
+      statusStr === 'UNAVAILABLE' ||
+      statusStr === 'RESOURCE_EXHAUSTED' ||
+      fcmCode === 'UNAVAILABLE' ||
+      fcmCode === 'QUOTA_EXCEEDED');
   console.log('[FCM] send error status=', res.status, 'code=', fcmCode, 'msg=', errBody.error?.message || '');
-  return { ok: false, removeToken: isDeadToken };
+  return { ok: false, removeToken: isDeadToken, transient };
 }
 
 export class VoiceRelayDO extends DurableObject<Env> {
@@ -729,7 +749,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
         code TEXT PRIMARY KEY,
         creator_id TEXT NOT NULL,
         created_at INTEGER NOT NULL,
-        join_mode TEXT NOT NULL DEFAULT 'open'
+        join_mode TEXT NOT NULL DEFAULT 'open',
+        speak_mode TEXT NOT NULL DEFAULT 'normal'
       );
       CREATE TABLE IF NOT EXISTS channel_members (
         channel_code TEXT NOT NULL,
@@ -759,6 +780,65 @@ export class VoiceRelayDO extends DurableObject<Env> {
         updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id);
+      CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at);
+      CREATE INDEX IF NOT EXISTS idx_messages_target ON messages(target_user_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel_code, created_at);
+      CREATE INDEX IF NOT EXISTS idx_friendships_from ON friendships(from_id, status);
+      CREATE INDEX IF NOT EXISTS idx_friendships_to ON friendships(to_id, status);
+      CREATE INDEX IF NOT EXISTS idx_channel_members_user ON channel_members(user_id);
+      CREATE INDEX IF NOT EXISTS idx_channel_requests_user ON channel_requests(user_id, kind, status);
+      CREATE INDEX IF NOT EXISTS idx_audio_clips_created ON audio_clips(created_at);
+      CREATE TABLE IF NOT EXISTS mutes (
+        user_id TEXT NOT NULL,
+        muted_id TEXT NOT NULL,
+        until_ts INTEGER NOT NULL,
+        PRIMARY KEY (user_id, muted_id)
+      );
+      CREATE TABLE IF NOT EXISTS blocks (
+        blocker_id TEXT NOT NULL,
+        blocked_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (blocker_id, blocked_id)
+      );
+      CREATE TABLE IF NOT EXISTS reports (
+        id TEXT PRIMARY KEY,
+        reporter_id TEXT NOT NULL,
+        reported_id TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        details TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open',
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS quiet_hours (
+        user_id TEXT PRIMARY KEY,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        start_min INTEGER NOT NULL DEFAULT 1380,
+        end_min INTEGER NOT NULL DEFAULT 420,
+        tz_offset_min INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS busy_mode (
+        user_id TEXT PRIMARY KEY,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS emergency_contacts (
+        user_id TEXT NOT NULL,
+        contact_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, contact_id)
+      );
+      CREATE TABLE IF NOT EXISTS rate_limits (
+        key TEXT PRIMARY KEY,
+        count INTEGER NOT NULL,
+        window_start INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_mutes_user ON mutes(user_id, until_ts);
+      CREATE INDEX IF NOT EXISTS idx_blocks_user ON blocks(blocker_id);
+      CREATE INDEX IF NOT EXISTS idx_blocks_blocked ON blocks(blocked_id);
+      CREATE INDEX IF NOT EXISTS idx_emergency_user ON emergency_contacts(user_id);
+      CREATE INDEX IF NOT EXISTS idx_reports_reported ON reports(reported_id, created_at);
     `);
     // Channel-admin migrations for existing databases. ADD COLUMN throws
     // when the column already exists — that is expected and ignored.
@@ -772,22 +852,83 @@ export class VoiceRelayDO extends DurableObject<Env> {
     } catch {
       // column already present
     }
+    try {
+      this.sql.exec("ALTER TABLE channels ADD COLUMN speak_mode TEXT NOT NULL DEFAULT 'normal'");
+    } catch {
+      // column already present
+    }
+    try {
+      this.sql.exec("ALTER TABLE accounts ADD COLUMN bio TEXT NOT NULL DEFAULT ''");
+    } catch {
+      // column already present
+    }
+    try {
+      this.sql.exec("ALTER TABLE accounts ADD COLUMN avatar_color TEXT NOT NULL DEFAULT ''");
+    } catch {
+      // column already present
+    }
   }
 
   private getTargetPushTokens(
     senderId: string,
     targetType: VoiceTargetType,
     channelCode: string,
-    targetUserId?: string
+    targetUserId?: string,
+    suppressMuted = false,
+    suppressQuiet = false,
+    suppressBusy = false
   ): PushTokenRow[] {
-    const all = this.sql.exec<PushTokenRow>('SELECT * FROM push_tokens').toArray();
+    const all =
+      targetType === 'direct'
+        ? this.sql
+            .exec<PushTokenRow>('SELECT * FROM push_tokens WHERE user_id = ?', targetUserId || '')
+            .toArray()
+        : this.sql
+            .exec<PushTokenRow>(
+              'SELECT pt.* FROM push_tokens pt JOIN channel_members cm ON cm.user_id = pt.user_id WHERE cm.channel_code = ?',
+              channelCode
+            )
+            .toArray();
     return all.filter((row) => {
       if (row.user_id === senderId) return false;
+      // Mute suppresses VOICE-clip wake push only. Ring Ping dispatch
+      // passes suppressMuted=false: ringtone still blasts while muted.
+      if (suppressMuted && this.isMutedBy(row.user_id, senderId)) return false;
+      // Quiet hours silence voice AND ring wake push (panic never calls
+      // this with suppressQuiet — panic overrides quiet hours by design).
+      if (suppressQuiet && this.isInQuietHours(row.user_id)) return false;
+      // Busy mode: voice + ring never blast (panic passes false — it
+      // overrides busy by design). Sender gets a busy auto-reply instead.
+      if (suppressBusy && this.isBusy(row.user_id)) return false;
+      // A recipient who blocked the sender never gets their push, even
+      // in a shared channel.
+      if (this.isBlockedBy(row.user_id, senderId)) return false;
       if (targetType === 'direct') {
         return row.user_id === targetUserId && this.areFriends(senderId, row.user_id);
       }
       return Boolean(channelCode) && this.isChannelMember(row.user_id, channelCode);
     });
+  }
+
+
+  /** Web-push subscriptions for a direct target or channel members only
+   *  (indexed lookup — never a full-table scan per send). */
+  private getTargetSubs(
+    targetType: VoiceTargetType,
+    channelCode: string,
+    targetUserId?: string
+  ): SubRow[] {
+    if (targetType === 'direct') {
+      return this.sql
+        .exec<SubRow>('SELECT * FROM subscriptions WHERE user_id = ?', targetUserId || '')
+        .toArray();
+    }
+    return this.sql
+      .exec<SubRow>(
+        'SELECT s.* FROM subscriptions s JOIN channel_members cm ON cm.user_id = s.user_id WHERE cm.channel_code = ?',
+        channelCode
+      )
+      .toArray();
   }
 
   private async dispatchFcmDataPush(
@@ -822,25 +963,100 @@ export class VoiceRelayDO extends DurableObject<Env> {
       clientEmail: sa.client_email,
     };
 
+    // TTL by type: voice clips stay deliverable longer (phone briefly
+    // offline still hears it), emergency longest, rings expire fast and
+    // cancels fastest so no stale ring blasts later.
+    const payloadType = (dataPayload.type || '').toLowerCase();
+    const ttlSeconds =
+      payloadType === 'panic'
+        ? 600
+        : payloadType === 'voice' || payloadType === 'voice:push'
+          ? 300
+          : payloadType === 'cancel'
+            ? 30
+            : 60;
+    // Collapse key per sender+scope (panic: none). Cancel shares the
+    // ring key so it replaces a still-queued ring instead of stacking.
+    const collapseScope =
+      dataPayload.targetType === 'channel' && dataPayload.channelCode
+        ? `:${dataPayload.channelCode}`
+        : '';
+    const collapseKey =
+      payloadType === 'panic'
+        ? undefined
+        : payloadType === 'voice' || payloadType === 'voice:push'
+          ? `voice:${dataPayload.senderId || ''}${collapseScope}`
+          : `ring:${dataPayload.senderId || ''}${collapseScope}`;
+
+    // Token hygiene: rows not verified in 30+ days are stale devices —
+    // prune instead of sending (heartbeat keeps live devices fresh).
+    const staleCutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const liveTokens: PushTokenRow[] = [];
+    let pruned = 0;
+    for (const row of tokens) {
+      if (row.updated_at && row.updated_at < staleCutoff) {
+        this.sql.exec('DELETE FROM push_tokens WHERE token = ?', row.token);
+        pruned += 1;
+      } else {
+        liveTokens.push(row);
+      }
+    }
+
     let sent = 0;
+    let failed = 0;
+    let retries = 0;
     await Promise.all(
-      tokens.map(async (row) => {
-        try {
-          const res = await sendFcmV1DataMessage(sa, access!.token, row.token, dataPayload);
-          if (res.ok) {
-            sent += 1;
-          } else {
-            console.log('[FCM] dispatch: send failed for a token, removeToken=', res.removeToken);
+      liveTokens.map(async (row) => {
+        // Up to 2 retries with backoff on transient FCM/network failure
+        // only — permanent errors (dead token, bad payload) never retry.
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          if (attempt > 0) {
+            retries += 1;
+            await new Promise((resolve) =>
+              setTimeout(resolve, attempt === 1 ? 800 : 2000)
+            );
+          }
+          try {
+            const res = await sendFcmV1DataMessage(
+              sa,
+              access!.token,
+              row.token,
+              dataPayload,
+              ttlSeconds,
+              collapseKey
+            );
+            if (res.ok) {
+              sent += 1;
+              return;
+            }
             if (res.removeToken) {
               this.sql.exec('DELETE FROM push_tokens WHERE token = ?', row.token);
+              pruned += 1;
+              return;
+            }
+            if (!res.transient) {
+              failed += 1;
+              return;
+            }
+            if (attempt === 2) failed += 1;
+          } catch (err) {
+            // Network throw = transient; retry, never delete the row.
+            if (attempt === 2) {
+              failed += 1;
+              console.log('[FCM] dispatch: send threw for a token', err);
             }
           }
-        } catch (err) {
-          console.log('[FCM] dispatch: send threw for a token', err);
         }
       })
     );
-    console.log('[FCM] dispatch: tokens=', tokens.length, 'sent=', sent);
+    console.log(
+      '[FCM] dispatch: type=', payloadType || '?',
+      'tokens=', tokens.length,
+      'sent=', sent,
+      'failed=', failed,
+      'pruned=', pruned,
+      'retries=', retries
+    );
     return sent;
   }
 
@@ -849,6 +1065,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
     this.recentRings = this.recentRings.filter((r) => r.createdAt >= cutoff);
     return this.recentRings.filter((r) => {
       if (r.senderId === userId) return false;
+      if (this.isBlockedBy(userId, r.senderId)) return false;
+      if (this.isInQuietHours(userId)) return false;
+      if (this.isBusy(userId)) return false;
       if (r.targetType === 'direct') {
         return r.targetUserId === userId && this.areFriends(r.senderId, userId);
       }
@@ -868,9 +1087,12 @@ export class VoiceRelayDO extends DurableObject<Env> {
     const prevSent = this.livePushCooldown.get(scopeKey) || 0;
     if (now - prevSent < 12_000) return;
 
-    const allSubs = this.sql.exec<SubRow>('SELECT * FROM subscriptions').toArray();
-    const targetSubs = allSubs.filter((s) => {
+    const targetSubs = this.getTargetSubs(targetType, channelCode, targetUserId).filter((s) => {
       if (s.user_id === sender.user_id) return false;
+      if (this.isMutedBy(s.user_id, sender.user_id)) return false;
+      if (this.isInQuietHours(s.user_id)) return false;
+      if (this.isBusy(s.user_id)) return false;
+      if (this.isBlockedBy(s.user_id, sender.user_id)) return false;
       if (targetType === 'direct') {
         return s.user_id === targetUserId && this.areFriends(sender.user_id, s.user_id);
       }
@@ -921,6 +1143,189 @@ export class VoiceRelayDO extends DurableObject<Env> {
 
   private areFriends(a: string, b: string): boolean {
     return this.getFriendship(a, b)?.status === 'accepted';
+  }
+
+  /**
+   * Temporary per-contact mute (WhatsApp-style): owner muted sender until
+   * until_ts. While muted, sender's VOICE clips and live voice never
+   * blast the speaker — no FCM/web push, clip lands in inbox silently.
+   * Ring Ping is NOT muted: ringtone still plays, even closed-app.
+   * Expired rows are deleted on read. Sender is never notified.
+   */
+  private isMutedBy(ownerId: string, senderId: string): boolean {
+    if (!ownerId || !senderId || ownerId === senderId) return false;
+    const row = this.sql
+      .exec<{ until_ts: number }>(
+        'SELECT until_ts FROM mutes WHERE user_id = ? AND muted_id = ?',
+        ownerId,
+        senderId
+      )
+      .toArray()[0];
+    if (!row) return false;
+    if (row.until_ts <= Date.now()) {
+      this.sql.exec('DELETE FROM mutes WHERE user_id = ? AND muted_id = ?', ownerId, senderId);
+      return false;
+    }
+    return true;
+  }
+
+  /** Active mutes for owner: mutedId -> until_ts. Expired rows cleared. */
+  private getMuteMap(ownerId: string): Map<string, number> {
+    const now = Date.now();
+    this.sql.exec('DELETE FROM mutes WHERE user_id = ? AND until_ts <= ?', ownerId, now);
+    const rows = this.sql
+      .exec<{ muted_id: string; until_ts: number }>(
+        'SELECT muted_id, until_ts FROM mutes WHERE user_id = ?',
+        ownerId
+      )
+      .toArray();
+    return new Map(rows.map((r) => [r.muted_id, r.until_ts]));
+  }
+
+  /** True when owner has blocked sender. Blocked senders reach nobody:
+   *  no voice, ring, live, friend request, channel invite, or presence. */
+  private isBlockedBy(ownerId: string, senderId: string): boolean {
+    if (!ownerId || !senderId || ownerId === senderId) return false;
+    const row = this.sql
+      .exec<{ blocked_id: string }>(
+        'SELECT blocked_id FROM blocks WHERE blocker_id = ? AND blocked_id = ?',
+        ownerId,
+        senderId
+      )
+      .toArray()[0];
+    return Boolean(row);
+  }
+
+  private isBlockedEither(a: string, b: string): boolean {
+    return this.isBlockedBy(a, b) || this.isBlockedBy(b, a);
+  }
+
+  private getBlockedList(ownerId: string) {
+    return this.sql
+      .exec<{ blocked_id: string; display_name: string | null; created_at: number }>(
+        `SELECT b.blocked_id, a.display_name, b.created_at
+         FROM blocks b LEFT JOIN accounts a ON a.user_id = b.blocked_id
+         WHERE b.blocker_id = ? ORDER BY b.created_at DESC LIMIT 200`,
+        ownerId
+      )
+      .toArray()
+      .map((r) => ({
+        userId: r.blocked_id,
+        displayName: r.display_name || r.blocked_id,
+        createdAt: r.created_at,
+      }));
+  }
+
+  /**
+   * Emergency contacts: user-chosen, max 5 accepted friends. Panic alerts
+   * go ONLY to these people (not all friends). Stale rows (friend removed
+   * or blocked either way) are deleted on read/dispatch.
+   */
+  private getEmergencyContacts(ownerId: string): string[] {
+    const rows = this.sql
+      .exec<{ contact_id: string }>(
+        'SELECT contact_id FROM emergency_contacts WHERE user_id = ? ORDER BY created_at ASC',
+        ownerId
+      )
+      .toArray();
+    const valid: string[] = [];
+    for (const r of rows) {
+      if (
+        valid.length < 5 &&
+        this.areFriends(ownerId, r.contact_id) &&
+        !this.isBlockedEither(ownerId, r.contact_id)
+      ) {
+        valid.push(r.contact_id);
+      } else {
+        this.sql.exec(
+          'DELETE FROM emergency_contacts WHERE user_id = ? AND contact_id = ?',
+          ownerId,
+          r.contact_id
+        );
+      }
+    }
+    return valid;
+  }
+
+  private getQuietHours(userId: string) {
+    const row = this.sql
+      .exec<{
+        enabled: number;
+        start_min: number;
+        end_min: number;
+        tz_offset_min: number;
+      }>(
+        'SELECT enabled, start_min, end_min, tz_offset_min FROM quiet_hours WHERE user_id = ?',
+        userId
+      )
+      .toArray()[0];
+    return {
+      enabled: Boolean(row?.enabled),
+      startMin: row?.start_min ?? 23 * 60,
+      endMin: row?.end_min ?? 7 * 60,
+      tzOffsetMin: row?.tz_offset_min ?? 0,
+    };
+  }
+
+  /** Quiet hours in the user's own timezone (offset stored from client).
+   *  During quiet hours voice + ring never blast; panic overrides. */
+  private isInQuietHours(userId: string, nowMs = Date.now()): boolean {
+    const q = this.getQuietHours(userId);
+    if (!q.enabled || q.startMin === q.endMin) return false;
+    const localMin =
+      (((Math.floor(nowMs / 60000) + q.tzOffsetMin) % 1440) + 1440) % 1440;
+    if (q.startMin < q.endMin) {
+      return localMin >= q.startMin && localMin < q.endMin;
+    }
+    // Overnight window, e.g. 23:00 -> 07:00.
+    return localMin >= q.startMin || localMin < q.endMin;
+  }
+
+  /** Busy mode: incoming voice + ring land silently (no blast, no wake
+   *  push); the sender gets a busy auto-reply. Panic overrides busy. */
+  private isBusy(userId: string): boolean {
+    const row = this.sql
+      .exec<{ enabled: number }>(
+        'SELECT enabled FROM busy_mode WHERE user_id = ?',
+        userId
+      )
+      .toArray()[0];
+    return Boolean(row?.enabled);
+  }
+
+  /** Busy auto-reply to a direct sender: WS banner + short tone on their
+   *  side. Rate-limited once per 10 min per sender so it can never loop.
+   *  Only for accepted friends; never when either side blocked the other. */
+  private maybeSendBusyReply(busyAccount: AccountRow, senderId: string): void {
+    if (!senderId || senderId === busyAccount.user_id) return;
+    if (!this.areFriends(senderId, busyAccount.user_id)) return;
+    if (this.isBlockedEither(senderId, busyAccount.user_id)) return;
+    if (
+      !this.checkRateLimit(
+        `busy-reply:${busyAccount.user_id}->${senderId}`,
+        1,
+        10 * 60 * 1000
+      )
+    ) {
+      return;
+    }
+    this.broadcastTargeted(
+      'direct',
+      '',
+      {
+        type: 'busy:reply',
+        senderId: busyAccount.user_id,
+        senderName: busyAccount.display_name,
+        createdAt: Date.now(),
+      },
+      { targetUserId: senderId, senderId: busyAccount.user_id }
+    );
+  }
+
+  /** Listen-only channels: only owner/admins may speak (voice/ring/live). */
+  private canSpeakInChannel(userId: string, channel: ChannelRow): boolean {
+    if (channel.speak_mode !== 'listen_only') return true;
+    return this.isChannelAdmin(userId, channel);
   }
 
   private isChannelMember(userId: string, channelCode: string): boolean {
@@ -1016,6 +1421,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
         isCreator: ch.creator_id === userId,
         myRole,
         joinMode: ch.join_mode === 'approval' ? 'approval' : 'open',
+        speakMode: ch.speak_mode === 'listen_only' ? 'listen_only' : 'normal',
+        canSpeak: this.canSpeakInChannel(userId, ch),
         members: memberRows.map((m) => ({
           userId: m.user_id,
           displayName: m.display_name || m.user_id,
@@ -1171,9 +1578,69 @@ export class VoiceRelayDO extends DurableObject<Env> {
     };
   }
 
+
+  // 24-hour voice expiry: ALL voice (direct + channel) auto-removes after
+  // 24 hours, heard or not. Runs opportunistically (throttled) from list
+  // and send paths — no cron needed. Deletes message rows + clip data and
+  // tells connected clients so open apps drop the rows live.
+  private lastVoiceCleanupAt = 0;
+  private cleanupExpiredVoice(): void {
+    const now = Date.now();
+    if (now - this.lastVoiceCleanupAt < 10 * 60 * 1000) return;
+    this.lastVoiceCleanupAt = now;
+    const cutoff = now - 24 * 60 * 60 * 1000;
+    const expired = this.sql
+      .exec<MessageRow>('SELECT * FROM messages WHERE created_at < ?', cutoff)
+      .toArray();
+    if (expired.length === 0) {
+      this.sql.exec('DELETE FROM audio_clips WHERE created_at < ?', cutoff);
+      return;
+    }
+    this.sql.exec('DELETE FROM messages WHERE created_at < ?', cutoff);
+    this.sql.exec(
+      'DELETE FROM audio_clips WHERE id NOT IN (SELECT id FROM messages)'
+    );
+    for (const row of expired) {
+      if (row.target_type === 'direct') {
+        this.broadcastTargeted(
+          'direct',
+          '',
+          { type: 'voice:deleted', id: row.id },
+          { targetUserId: row.target_user_id || undefined, senderId: row.sender_id }
+        );
+      } else if (row.channel_code) {
+        this.broadcastTargeted(
+          'channel',
+          row.channel_code,
+          { type: 'voice:deleted', id: row.id },
+          { senderId: row.sender_id }
+        );
+      }
+    }
+  }
+
   private getMessagesForUser(userId: string): VoiceMessageRecord[] {
+    this.cleanupExpiredVoice();
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    const myChannels = this.sql
+      .exec<{ channel_code: string }>(
+        'SELECT channel_code FROM channel_members WHERE user_id = ? LIMIT 200',
+        userId
+      )
+      .toArray()
+      .map((r) => r.channel_code);
+    const channelPlaceholders = myChannels.map(() => '?').join(',') || "''";
     const rows = this.sql
-      .exec<MessageRow>('SELECT * FROM messages ORDER BY created_at DESC LIMIT 120')
+      .exec<MessageRow>(
+        `SELECT * FROM messages
+         WHERE created_at >= ?
+           AND (sender_id = ? OR target_user_id = ? OR channel_code IN (${channelPlaceholders}))
+         ORDER BY created_at DESC LIMIT 120`,
+        cutoff,
+        userId,
+        userId,
+        ...myChannels
+      )
       .toArray()
       .reverse();
 
@@ -1192,6 +1659,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           this.areFriends(userId, peerId)
       );
     }
+    if (m.sender_id !== userId && this.isBlockedBy(userId, m.sender_id)) return false;
     return Boolean(m.channel_code) && this.isChannelMember(userId, m.channel_code);
   }
 
@@ -1202,6 +1670,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
     targetUserId?: string,
     senderId?: string
   ): boolean {
+    if (senderId && att.userId !== senderId && this.isBlockedBy(att.userId, senderId)) {
+      return false;
+    }
     if (targetType === 'direct') {
       if (!targetUserId || !senderId || !this.areFriends(senderId, targetUserId)) return false;
       return att.userId === targetUserId || att.userId === senderId;
@@ -1226,17 +1697,28 @@ export class VoiceRelayDO extends DurableObject<Env> {
       )
       .toArray();
 
-    const subs = new Set([
-      ...this.sql
-        .exec<{ user_id: string }>('SELECT user_id FROM subscriptions')
-        .toArray()
-        .map((s) => s.user_id),
-      ...this.sql
-        .exec<{ user_id: string }>('SELECT DISTINCT user_id FROM push_tokens')
-        .toArray()
-        .map((s) => s.user_id),
-    ]);
+    const friendIdsForSubs = [
+      ...new Set(fRows.map((f) => (f.from_id === ownerId ? f.to_id : f.from_id))),
+    ];
+    const subs = new Set<string>();
+    for (let i = 0; i < friendIdsForSubs.length; i += 90) {
+      const chunk = friendIdsForSubs.slice(i, i + 90);
+      const placeholders = chunk.map(() => '?').join(',');
+      for (const r of this.sql
+        .exec<{ user_id: string }>(
+          `SELECT user_id FROM subscriptions WHERE user_id IN (${placeholders})`,
+          ...chunk
+        )
+        .toArray()) subs.add(r.user_id);
+      for (const r of this.sql
+        .exec<{ user_id: string }>(
+          `SELECT DISTINCT user_id FROM push_tokens WHERE user_id IN (${placeholders})`,
+          ...chunk
+        )
+        .toArray()) subs.add(r.user_id);
+    }
 
+    const muteMap = this.getMuteMap(ownerId);
     const friends: Array<{
       userId: string;
       displayName: string;
@@ -1245,15 +1727,33 @@ export class VoiceRelayDO extends DurableObject<Env> {
       hasPush: boolean;
       channelCode: string;
       lastSeenAt: number;
+      mutedUntil: number | null;
+      bio: string;
+      avatarColor: string;
     }> = [];
     const incoming: Array<{ userId: string; displayName: string; createdAt: number }> = [];
     const outgoing: Array<{ userId: string; displayName: string; createdAt: number }> = [];
 
+    const otherIds = [
+      ...new Set(fRows.map((f) => (f.from_id === ownerId ? f.to_id : f.from_id))),
+    ];
+    const accountById = new Map<string, AccountRow>();
+    for (let i = 0; i < otherIds.length; i += 90) {
+      const chunk = otherIds.slice(i, i + 90);
+      const placeholders = chunk.map(() => '?').join(',');
+      for (const acc of this.sql
+        .exec<AccountRow>(
+          `SELECT * FROM accounts WHERE user_id IN (${placeholders})`,
+          ...chunk
+        )
+        .toArray()) {
+        accountById.set(acc.user_id, acc);
+      }
+    }
+
     for (const f of fRows) {
       const otherId = f.from_id === ownerId ? f.to_id : f.from_id;
-      const acc = this.sql
-        .exec<AccountRow>('SELECT * FROM accounts WHERE user_id = ?', otherId)
-        .toArray()[0];
+      const acc = accountById.get(otherId);
       if (!acc) continue;
 
       if (f.status === 'accepted') {
@@ -1266,6 +1766,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
           hasPush: subs.has(acc.user_id),
           channelCode: '',
           lastSeenAt: active ? Date.now() : acc.last_seen_at || 0,
+          mutedUntil: muteMap.get(acc.user_id) || null,
+          bio: acc.bio || '',
+          avatarColor: acc.avatar_color || '',
         });
       } else if (f.to_id === ownerId) {
         incoming.push({
@@ -1331,6 +1834,65 @@ export class VoiceRelayDO extends DurableObject<Env> {
       affected.push(r.from_id === changedUserId ? r.to_id : r.from_id);
     }
     this.broadcastFriendsForAffected(affected);
+  }
+
+  /**
+   * Fixed-window rate limit stored in DO SQLite. Returns true when the
+   * action is allowed (and counts it), false when over the limit.
+   */
+  private checkRateLimit(key: string, limit: number, windowMs: number): boolean {
+    const now = Date.now();
+    const row = this.sql
+      .exec<{ count: number; window_start: number }>(
+        'SELECT count, window_start FROM rate_limits WHERE key = ?',
+        key
+      )
+      .toArray()[0];
+    if (!row || now - row.window_start >= windowMs) {
+      this.sql.exec(
+        'INSERT OR REPLACE INTO rate_limits (key, count, window_start) VALUES (?, 1, ?)',
+        key,
+        now
+      );
+      // Opportunistic cleanup of stale windows.
+      this.sql.exec('DELETE FROM rate_limits WHERE window_start < ?', now - 24 * 60 * 60 * 1000);
+      return true;
+    }
+    if (row.count >= limit) return false;
+    this.sql.exec('UPDATE rate_limits SET count = count + 1 WHERE key = ?', key);
+    return true;
+  }
+
+  /** Peek without counting: true when the window is already exhausted. */
+  private rateLimitExceeded(key: string, limit: number, windowMs: number): boolean {
+    const row = this.sql
+      .exec<{ count: number; window_start: number }>(
+        'SELECT count, window_start FROM rate_limits WHERE key = ?',
+        key
+      )
+      .toArray()[0];
+    if (!row) return false;
+    if (Date.now() - row.window_start >= windowMs) return false;
+    return row.count >= limit;
+  }
+
+  private clearRateLimit(key: string): void {
+    this.sql.exec('DELETE FROM rate_limits WHERE key = ?', key);
+  }
+
+  private clientIp(request: Request): string {
+    return (
+      request.headers.get('cf-connecting-ip') ||
+      request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+      'unknown'
+    );
+  }
+
+  private tooMany(): Response {
+    return Response.json(
+      { error: 'Too many attempts. Please wait a bit and try again.' },
+      { status: 429 }
+    );
   }
 
   private broadcastTargeted(
@@ -1402,11 +1964,17 @@ export class VoiceRelayDO extends DurableObject<Env> {
         JSON.stringify({
           type: 'session:init',
           userId: account.user_id,
+          displayName: account.display_name,
+          bio: account.bio || '',
+          avatarColor: account.avatar_color || '',
           channelCode: att.channelCode,
           users: friendsState.friends,
           incomingRequests: friendsState.incoming,
           outgoingRequests: friendsState.outgoing,
           channels: this.getChannelsForUser(account.user_id),
+          quietHours: this.getQuietHours(account.user_id),
+          busyMode: this.isBusy(account.user_id),
+          emergencyContacts: this.getEmergencyContacts(account.user_id),
           myInvites: this.getMyChannelInvites(account.user_id),
           messages: this.getMessagesForUser(account.user_id),
           recentRings: this.getRecentRingsForUser(account.user_id),
@@ -1444,6 +2012,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
     }
 
     if (pathname === '/api/auth/register' && request.method === 'POST') {
+      if (!this.checkRateLimit(`register:${this.clientIp(request)}`, 5, 60 * 60 * 1000)) {
+        return this.tooMany();
+      }
       const body = (await request.json().catch(() => ({}))) as {
         userId?: string;
         displayName?: string;
@@ -1518,15 +2089,23 @@ export class VoiceRelayDO extends DurableObject<Env> {
         password?: string;
       };
       const cleanId = normalizeUserId(String(body.userId || ''));
-      if (!cleanId || typeof body.password !== 'string') {
+      if (!cleanId || typeof body.password !== 'string' || body.password.length > 128) {
         return Response.json({ error: 'Enter your User ID and password.' }, { status: 400 });
+      }
+      const loginKey = `login:${this.clientIp(request)}:${cleanId}`;
+      // Locked out: refuse before password verification so guessing stops.
+      if (this.rateLimitExceeded(loginKey, 10, 15 * 60 * 1000)) {
+        return this.tooMany();
       }
       const acc = this.sql
         .exec<AccountRow>('SELECT * FROM accounts WHERE user_id = ?', cleanId)
         .toArray()[0];
       if (!acc || !(await verifyPassword(body.password, acc.password_hash))) {
+        // Count failures only; 10 in 15 minutes locks this account+IP out.
+        this.checkRateLimit(loginKey, 10, 15 * 60 * 1000);
         return Response.json({ error: 'Invalid User ID or password.' }, { status: 401 });
       }
+      this.clearRateLimit(loginKey);
 
       const now = Date.now();
       this.sql.exec('UPDATE accounts SET last_seen_at = ? WHERE user_id = ?', now, acc.user_id);
@@ -1581,6 +2160,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
         }
       }
 
+      if (msg && msg.created_at < Date.now() - 24 * 60 * 60 * 1000) {
+        return new Response(null, { status: 404 });
+      }
       const clip = this.sql
         .exec<{ data: ArrayBuffer }>('SELECT data FROM audio_clips WHERE id = ?', msgId)
         .toArray()[0];
@@ -1590,7 +2172,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       return new Response(clip.data, {
         headers: {
           'Content-Type': 'audio/wav',
-          'Cache-Control': 'private, max-age=86400',
+          'Cache-Control': 'private, no-store',
         },
       });
     }
@@ -1605,11 +2187,23 @@ export class VoiceRelayDO extends DurableObject<Env> {
       const body = (await request.json().catch(() => ({}))) as {
         displayName?: string;
         channelCode?: string;
+        bio?: string;
+        avatarColor?: string;
       };
+      const stripCtl = (v: string) => v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
       const nextName =
-        typeof body.displayName === 'string' && body.displayName.trim()
-          ? body.displayName.trim().slice(0, 32)
+        typeof body.displayName === 'string' && stripCtl(body.displayName)
+          ? stripCtl(body.displayName).slice(0, 32)
           : account.display_name;
+      const nextBio =
+        typeof body.bio === 'string'
+          ? stripCtl(body.bio).slice(0, 120)
+          : account.bio || '';
+      const AVATAR_COLORS = ['orange','red','pink','purple','blue','teal','green','amber','zinc',''];
+      const nextAvatarColor =
+        typeof body.avatarColor === 'string' && AVATAR_COLORS.includes(body.avatarColor)
+          ? body.avatarColor
+          : account.avatar_color || '';
 
       let nextChannel = account.channel_code;
       if (typeof body.channelCode === 'string') {
@@ -1623,9 +2217,11 @@ export class VoiceRelayDO extends DurableObject<Env> {
 
       const now = Date.now();
       this.sql.exec(
-        'UPDATE accounts SET display_name = ?, channel_code = ?, last_seen_at = ? WHERE user_id = ?',
+        'UPDATE accounts SET display_name = ?, channel_code = ?, bio = ?, avatar_color = ?, last_seen_at = ? WHERE user_id = ?',
         nextName,
         nextChannel,
+        nextBio,
+        nextAvatarColor,
         now,
         account.user_id
       );
@@ -1651,6 +2247,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
         user: {
           userId: account.user_id,
           displayName: nextName,
+          bio: nextBio,
+          avatarColor: nextAvatarColor,
           channelCode: nextChannel,
           createdAt: account.created_at,
           lastSeenAt: now,
@@ -1676,11 +2274,22 @@ export class VoiceRelayDO extends DurableObject<Env> {
       const found = this.sql
         .exec<AccountRow>('SELECT * FROM accounts WHERE user_id = ?', cleanId)
         .toArray()[0];
-      if (!found) {
+      // If they blocked me, I learn nothing — not even that the account
+      // exists. If I blocked them, I see the blocked state so I can undo.
+      if (!found || this.isBlockedBy(cleanId, account.user_id)) {
         return Response.json(
           { error: `No account exists with exact username @${cleanId}.` },
           { status: 404 }
         );
+      }
+      if (this.isBlockedBy(account.user_id, cleanId)) {
+        return Response.json({
+          user: {
+            userId: found.user_id,
+            displayName: found.display_name,
+            relationStatus: 'blocked',
+          },
+        });
       }
 
       const rel = this.getFriendship(account.user_id, cleanId);
@@ -1720,6 +2329,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
     }
 
     if (pathname === '/api/friends/request' && request.method === 'POST') {
+      if (!this.checkRateLimit(`friendreq:${account.user_id}`, 20, 60 * 60 * 1000)) {
+        return this.tooMany();
+      }
       const body = (await request.json().catch(() => ({}))) as { userId?: string };
       const cleanId = normalizeUserId(String(body.userId || ''));
       if (!cleanId) {
@@ -1744,6 +2356,12 @@ export class VoiceRelayDO extends DurableObject<Env> {
         );
       }
 
+      if (this.isBlockedEither(account.user_id, cleanId)) {
+        return Response.json(
+          { error: 'You cannot send a friend request to this user.' },
+          { status: 403 }
+        );
+      }
       const key = this.getPairKey(account.user_id, cleanId);
       const existing = this.getFriendship(account.user_id, cleanId);
       const now = Date.now();
@@ -1800,6 +2418,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (!cleanId) {
         return Response.json({ error: 'Invalid username.' }, { status: 400 });
       }
+      if (this.isBlockedEither(account.user_id, cleanId)) {
+        return Response.json({ error: 'This request cannot be accepted.' }, { status: 403 });
+      }
       const key = this.getPairKey(account.user_id, cleanId);
       const existing = this.getFriendship(account.user_id, cleanId);
       if (!existing || existing.status !== 'pending' || existing.to_id !== account.user_id) {
@@ -1848,11 +2469,416 @@ export class VoiceRelayDO extends DurableObject<Env> {
       return Response.json({ ok: true, ...this.buildFriendsStateForUser(account.user_id) });
     }
 
+    // Temporary per-contact mute (2/6/8/12 hours, WhatsApp-style).
+    // Silent: the muted sender is never notified.
+    if (pathname === '/api/friends/mute' && request.method === 'POST') {
+      if (!this.checkRateLimit(`mute:${account.user_id}`, 60, 60 * 60 * 1000)) {
+        return this.tooMany();
+      }
+      const body = (await request.json().catch(() => ({}))) as {
+        userId?: string;
+        hours?: number;
+      };
+      const cleanId = normalizeUserId(String(body.userId || ''));
+      const hours = Number(body.hours);
+      if (!cleanId || cleanId === account.user_id) {
+        return Response.json({ error: 'Invalid username.' }, { status: 400 });
+      }
+      if (![2, 6, 8, 12].includes(hours)) {
+        return Response.json(
+          { error: 'Mute duration must be 2, 6, 8 or 12 hours.' },
+          { status: 400 }
+        );
+      }
+      if (!this.areFriends(account.user_id, cleanId)) {
+        return Response.json(
+          { error: 'You can only mute an accepted friend.' },
+          { status: 403 }
+        );
+      }
+      const untilTs = Date.now() + hours * 60 * 60 * 1000;
+      this.sql.exec(
+        'INSERT OR REPLACE INTO mutes (user_id, muted_id, until_ts) VALUES (?, ?, ?)',
+        account.user_id,
+        cleanId,
+        untilTs
+      );
+      // Only the muter's own devices refresh — sender sees nothing.
+      this.broadcastFriendsForAffected([account.user_id]);
+      return Response.json({
+        ok: true,
+        mutedUntil: untilTs,
+        ...this.buildFriendsStateForUser(account.user_id),
+      });
+    }
+
+    if (pathname === '/api/friends/unmute' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as { userId?: string };
+      const cleanId = normalizeUserId(String(body.userId || ''));
+      if (!cleanId) {
+        return Response.json({ error: 'Invalid username.' }, { status: 400 });
+      }
+      this.sql.exec(
+        'DELETE FROM mutes WHERE user_id = ? AND muted_id = ?',
+        account.user_id,
+        cleanId
+      );
+      this.broadcastFriendsForAffected([account.user_id]);
+      return Response.json({
+        ok: true,
+        mutedUntil: null,
+        ...this.buildFriendsStateForUser(account.user_id),
+      });
+    }
+
+    // Block: fully cut a user off. Friendship is removed, and the blocked
+    // user can no longer send voice/ring/live/friend requests/invites or
+    // see presence. Unblocking does not restore the friendship.
+    if (pathname === '/api/users/block' && request.method === 'POST') {
+      if (!this.checkRateLimit(`block:${account.user_id}`, 60, 60 * 60 * 1000)) {
+        return this.tooMany();
+      }
+      const body = (await request.json().catch(() => ({}))) as { userId?: string };
+      const cleanId = normalizeUserId(String(body.userId || ''));
+      if (!cleanId || cleanId === account.user_id) {
+        return Response.json({ error: 'Invalid username.' }, { status: 400 });
+      }
+      const target = this.sql
+        .exec<{ user_id: string }>('SELECT user_id FROM accounts WHERE user_id = ?', cleanId)
+        .toArray()[0];
+      if (!target) {
+        return Response.json({ error: `No account exists with exact username @${cleanId}.` }, { status: 404 });
+      }
+      this.sql.exec(
+        'INSERT OR IGNORE INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        account.user_id,
+        cleanId,
+        Date.now()
+      );
+      this.sql.exec('DELETE FROM friendships WHERE pair_key = ?', this.getPairKey(account.user_id, cleanId));
+      this.sql.exec('DELETE FROM mutes WHERE user_id = ? AND muted_id = ?', account.user_id, cleanId);
+      this.sql.exec(
+        'DELETE FROM channel_requests WHERE user_id = ? AND invited_by = ?',
+        account.user_id,
+        cleanId
+      );
+      this.broadcastFriendsForAffected([account.user_id, cleanId]);
+      return Response.json({
+        ok: true,
+        blocked: this.getBlockedList(account.user_id),
+        ...this.buildFriendsStateForUser(account.user_id),
+      });
+    }
+
+    if (pathname === '/api/users/unblock' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as { userId?: string };
+      const cleanId = normalizeUserId(String(body.userId || ''));
+      if (!cleanId) {
+        return Response.json({ error: 'Invalid username.' }, { status: 400 });
+      }
+      this.sql.exec(
+        'DELETE FROM blocks WHERE blocker_id = ? AND blocked_id = ?',
+        account.user_id,
+        cleanId
+      );
+      return Response.json({ ok: true, blocked: this.getBlockedList(account.user_id) });
+    }
+
+    if (pathname === '/api/users/blocked' && request.method === 'GET') {
+      return Response.json({ blocked: this.getBlockedList(account.user_id) });
+    }
+
+    // Report: stored server-side for admin review. No email, no notice to
+    // the reported user.
+    if (pathname === '/api/users/report' && request.method === 'POST') {
+      if (!this.checkRateLimit(`report:${account.user_id}`, 10, 60 * 60 * 1000)) {
+        return this.tooMany();
+      }
+      const body = (await request.json().catch(() => ({}))) as {
+        userId?: string;
+        reason?: string;
+        details?: string;
+      };
+      const cleanId = normalizeUserId(String(body.userId || ''));
+      const reasons = ['spam', 'harassment', 'abuse', 'impersonation', 'other'];
+      const reason = reasons.includes(String(body.reason)) ? String(body.reason) : 'other';
+      if (!cleanId || cleanId === account.user_id) {
+        return Response.json({ error: 'Invalid username.' }, { status: 400 });
+      }
+      const target = this.sql
+        .exec<{ user_id: string }>('SELECT user_id FROM accounts WHERE user_id = ?', cleanId)
+        .toArray()[0];
+      if (!target) {
+        return Response.json({ error: `No account exists with exact username @${cleanId}.` }, { status: 404 });
+      }
+      this.sql.exec(
+        'INSERT INTO reports (id, reporter_id, reported_id, reason, details, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        crypto.randomUUID(),
+        account.user_id,
+        cleanId,
+        reason,
+        String(body.details || '').slice(0, 500),
+        'open',
+        Date.now()
+      );
+      return Response.json({ ok: true });
+    }
+
+    // Busy mode: voice + ring land silently, sender gets a busy
+    // auto-reply. Panic overrides.
+    if (pathname === '/api/settings/busy-mode' && request.method === 'GET') {
+      return Response.json({ busyMode: this.isBusy(account.user_id) });
+    }
+
+    if (pathname === '/api/settings/busy-mode' && request.method === 'POST') {
+      if (!this.checkRateLimit(`busy:${account.user_id}`, 60, 60 * 60 * 1000)) {
+        return this.tooMany();
+      }
+      const body = (await request.json().catch(() => ({}))) as {
+        enabled?: boolean;
+      };
+      this.sql.exec(
+        `INSERT INTO busy_mode (user_id, enabled, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           enabled = excluded.enabled,
+           updated_at = excluded.updated_at`,
+        account.user_id,
+        body.enabled ? 1 : 0,
+        Date.now()
+      );
+      return Response.json({ ok: true, busyMode: this.isBusy(account.user_id) });
+    }
+
+    // Quiet hours: voice + ring never blast inside the window (silent
+    // inbox). Panic overrides. Times are minutes in the user's timezone.
+    if (pathname === '/api/settings/quiet-hours' && request.method === 'GET') {
+      return Response.json({ quietHours: this.getQuietHours(account.user_id) });
+    }
+
+    if (pathname === '/api/settings/quiet-hours' && request.method === 'POST') {
+      if (!this.checkRateLimit(`quiet:${account.user_id}`, 60, 60 * 60 * 1000)) {
+        return this.tooMany();
+      }
+      const body = (await request.json().catch(() => ({}))) as {
+        enabled?: boolean;
+        startMin?: number;
+        endMin?: number;
+        tzOffsetMin?: number;
+      };
+      const clampMin = (v: unknown, fallback: number) => {
+        const n = Math.floor(Number(v));
+        return Number.isFinite(n) && n >= 0 && n < 1440 ? n : fallback;
+      };
+      const startMin = clampMin(body.startMin, 23 * 60);
+      const endMin = clampMin(body.endMin, 7 * 60);
+      const tzRaw = Math.floor(Number(body.tzOffsetMin));
+      const tzOffsetMin = Number.isFinite(tzRaw)
+        ? Math.max(-720, Math.min(840, tzRaw))
+        : 0;
+      this.sql.exec(
+        `INSERT INTO quiet_hours (user_id, enabled, start_min, end_min, tz_offset_min, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           enabled = excluded.enabled,
+           start_min = excluded.start_min,
+           end_min = excluded.end_min,
+           tz_offset_min = excluded.tz_offset_min,
+           updated_at = excluded.updated_at`,
+        account.user_id,
+        body.enabled ? 1 : 0,
+        startMin,
+        endMin,
+        tzOffsetMin,
+        Date.now()
+      );
+      return Response.json({ ok: true, quietHours: this.getQuietHours(account.user_id) });
+    }
+
+    // Emergency contacts: user picks up to 5 accepted friends who receive
+    // panic alerts. Nobody else gets them.
+    if (pathname === '/api/settings/emergency-contacts' && request.method === 'GET') {
+      return Response.json({
+        emergencyContacts: this.getEmergencyContacts(account.user_id),
+      });
+    }
+
+    if (pathname === '/api/settings/emergency-contacts' && request.method === 'POST') {
+      if (!this.checkRateLimit(`emergency-contacts:${account.user_id}`, 60, 60 * 60 * 1000)) {
+        return this.tooMany();
+      }
+      const body = (await request.json().catch(() => ({}))) as {
+        contactIds?: unknown;
+      };
+      const rawIds = Array.isArray(body.contactIds) ? body.contactIds : [];
+      const cleanIds: string[] = [];
+      for (const raw of rawIds) {
+        const id = normalizeUserId(String(raw || ''));
+        if (id && id !== account.user_id && !cleanIds.includes(id)) cleanIds.push(id);
+      }
+      if (cleanIds.length > 5) {
+        return Response.json(
+          { error: 'Choose at most 5 emergency contacts.' },
+          { status: 400 }
+        );
+      }
+      for (const id of cleanIds) {
+        if (!this.areFriends(account.user_id, id) || this.isBlockedEither(account.user_id, id)) {
+          return Response.json(
+            { error: `@${id} is not an accepted friend.` },
+            { status: 400 }
+          );
+        }
+      }
+      this.sql.exec('DELETE FROM emergency_contacts WHERE user_id = ?', account.user_id);
+      const nowTs = Date.now();
+      cleanIds.forEach((id, i) => {
+        this.sql.exec(
+          'INSERT INTO emergency_contacts (user_id, contact_id, created_at) VALUES (?, ?, ?)',
+          account.user_id,
+          id,
+          nowTs + i
+        );
+      });
+      return Response.json({
+        ok: true,
+        emergencyContacts: this.getEmergencyContacts(account.user_id),
+      });
+    }
+
+    // Friend invite link: signed, expiring code (7 days). Opening it
+    // prompts "add friend" — it never auto-adds.
+    if (pathname === '/api/invites/friend' && request.method === 'POST') {
+      if (!this.checkRateLimit(`invite:${account.user_id}`, 30, 60 * 60 * 1000)) {
+        return this.tooMany();
+      }
+      const exp = Date.now() + 7 * 24 * 60 * 60 * 1000;
+      const payload = toBase64Url(
+        new TextEncoder().encode(JSON.stringify({ u: account.user_id, exp }))
+      );
+      const sig = await hmacSha256(
+        new TextEncoder().encode(this.getSessionSecret()),
+        new TextEncoder().encode(`invite:${payload}`)
+      );
+      return Response.json({ ok: true, code: `${payload}.${toBase64Url(sig)}`, expiresAt: exp });
+    }
+
+    if (
+      (pathname === '/api/invites/friend/preview' ||
+        pathname === '/api/invites/friend/accept') &&
+      request.method === 'POST'
+    ) {
+      if (!this.checkRateLimit(`inviteuse:${account.user_id}`, 60, 60 * 60 * 1000)) {
+        return this.tooMany();
+      }
+      const body = (await request.json().catch(() => ({}))) as { code?: string };
+      const code = String(body.code || '');
+      const parts = code.split('.');
+      let ownerId = '';
+      let exp = 0;
+      if (parts.length === 2) {
+        try {
+          const expected = await hmacSha256(
+            new TextEncoder().encode(this.getSessionSecret()),
+            new TextEncoder().encode(`invite:${parts[0]}`)
+          );
+          if (timingSafeEqual(fromBase64Url(parts[1]), expected)) {
+            const parsed = JSON.parse(
+              new TextDecoder().decode(fromBase64Url(parts[0]))
+            ) as { u?: string; exp?: number };
+            ownerId = normalizeUserId(String(parsed.u || '')) || '';
+            exp = Number(parsed.exp) || 0;
+          }
+        } catch {
+          ownerId = '';
+        }
+      }
+      if (!ownerId || Date.now() > exp) {
+        return Response.json({ error: 'This invite link is invalid or expired.' }, { status: 400 });
+      }
+      if (ownerId === account.user_id) {
+        return Response.json({ error: 'That is your own invite link.' }, { status: 400 });
+      }
+      const owner = this.sql
+        .exec<AccountRow>('SELECT * FROM accounts WHERE user_id = ?', ownerId)
+        .toArray()[0];
+      if (!owner || this.isBlockedBy(ownerId, account.user_id)) {
+        return Response.json({ error: 'This invite link is invalid or expired.' }, { status: 400 });
+      }
+      const rel = this.getFriendship(account.user_id, ownerId);
+      const relationStatus = this.isBlockedBy(account.user_id, ownerId)
+        ? 'blocked'
+        : !rel
+          ? 'none'
+          : rel.status === 'accepted'
+            ? 'accepted'
+            : rel.from_id === account.user_id
+              ? 'outgoing_pending'
+              : 'incoming_pending';
+      if (pathname.endsWith('/preview')) {
+        return Response.json({
+          ok: true,
+          user: {
+            userId: owner.user_id,
+            displayName: owner.display_name,
+            relationStatus,
+          },
+          expiresAt: exp,
+        });
+      }
+      if (relationStatus === 'blocked') {
+        return Response.json(
+          { error: 'You blocked this user. Unblock them in Settings first.' },
+          { status: 403 }
+        );
+      }
+      if (relationStatus === 'accepted' || relationStatus === 'outgoing_pending') {
+        return Response.json({
+          ok: true,
+          status: relationStatus,
+          ...this.buildFriendsStateForUser(account.user_id),
+        });
+      }
+      const now = Date.now();
+      if (relationStatus === 'incoming_pending') {
+        this.sql.exec(
+          'UPDATE friendships SET status = ?, updated_at = ? WHERE pair_key = ?',
+          'accepted',
+          now,
+          this.getPairKey(account.user_id, ownerId)
+        );
+        this.broadcastFriendsForAffected([account.user_id, ownerId]);
+        return Response.json({
+          ok: true,
+          status: 'accepted',
+          ...this.buildFriendsStateForUser(account.user_id),
+        });
+      }
+      this.sql.exec(
+        'INSERT INTO friendships (pair_key, from_id, to_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        this.getPairKey(account.user_id, ownerId),
+        account.user_id,
+        ownerId,
+        'pending',
+        now,
+        now
+      );
+      this.broadcastFriendsForAffected([account.user_id, ownerId]);
+      return Response.json({
+        ok: true,
+        status: 'outgoing_pending',
+        ...this.buildFriendsStateForUser(account.user_id),
+      });
+    }
+
     if (pathname === '/api/channels' && request.method === 'GET') {
       return Response.json(this.channelsStateForUser(account.user_id));
     }
 
     if (pathname === '/api/channels/create' && request.method === 'POST') {
+      if (!this.checkRateLimit(`channel:${account.user_id}`, 30, 60 * 60 * 1000)) {
+        return this.tooMany();
+      }
       const body = (await request.json().catch(() => ({}))) as { code?: string };
       const cleanCode = normalizeChannelCode(String(body.code || ''));
       if (!cleanCode || cleanCode.length < 4) {
@@ -1908,6 +2934,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
     }
 
     if (pathname === '/api/channels/join' && request.method === 'POST') {
+      if (!this.checkRateLimit(`channel:${account.user_id}`, 30, 60 * 60 * 1000)) {
+        return this.tooMany();
+      }
       const body = (await request.json().catch(() => ({}))) as { code?: string };
       const cleanCode = normalizeChannelCode(String(body.code || ''));
       if (!cleanCode) {
@@ -2026,11 +3055,14 @@ export class VoiceRelayDO extends DurableObject<Env> {
     if (
       pathname.startsWith('/api/channels/') &&
       request.method === 'POST' &&
-      ['kick', 'role', 'invite', 'respond', 'mode', 'delete'].includes(
+      ['kick', 'role', 'invite', 'respond', 'mode', 'speakmode', 'delete'].includes(
         pathname.slice('/api/channels/'.length)
       )
     ) {
       const action = pathname.slice('/api/channels/'.length);
+      if (!this.checkRateLimit(`channeladmin:${account.user_id}`, 60, 60 * 60 * 1000)) {
+        return this.tooMany();
+      }
       const body = (await request.json().catch(() => ({}))) as {
         code?: string;
         userId?: string;
@@ -2038,6 +3070,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         kind?: string;
         respondAction?: string;
         joinMode?: string;
+        speakMode?: string;
       };
       const cleanCode = normalizeChannelCode(String(body.code || ''));
       if (!cleanCode) {
@@ -2149,6 +3182,12 @@ export class VoiceRelayDO extends DurableObject<Env> {
         return Response.json({ ok: true, channelCode: cleanCode, ...state() });
       }
 
+      if (action === 'speakmode') {
+        const speakMode = body.speakMode === 'listen_only' ? 'listen_only' : 'normal';
+        this.sql.exec('UPDATE channels SET speak_mode = ? WHERE code = ?', speakMode, cleanCode);
+        return Response.json({ ok: true, channelCode: cleanCode, ...state() });
+      }
+
       const targetId = normalizeUserId(String(body.userId || ''));
       if (!targetId) {
         return Response.json({ error: 'Enter a valid @ID.' }, { status: 400 });
@@ -2166,6 +3205,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
         }
         if (this.isChannelMember(targetId, cleanCode)) {
           return Response.json({ error: `@${targetId} is already a member.` }, { status: 409 });
+        }
+        if (this.isBlockedEither(account.user_id, targetId)) {
+          return Response.json({ error: 'You cannot invite this user.' }, { status: 403 });
         }
         // If they already asked to join, inviting = approving.
         const pendingReq = this.sql
@@ -2355,8 +3397,24 @@ export class VoiceRelayDO extends DurableObject<Env> {
         cleanPlatform,
         Date.now()
       );
+      // Token hygiene: drop this account's other devices not verified
+      // in 30+ days (the just-registered token is fresh by definition).
+      this.sql.exec(
+        'DELETE FROM push_tokens WHERE user_id = ? AND updated_at < ?',
+        account.user_id,
+        Date.now() - 30 * 24 * 60 * 60 * 1000
+      );
       this.broadcastDirectory(account.user_id);
-      return Response.json({ ok: true, userId: account.user_id, platform: cleanPlatform });
+      const devices = this.sql
+        .exec<{ n: number }>('SELECT COUNT(*) AS n FROM push_tokens WHERE user_id = ?', account.user_id)
+        .one().n;
+      return Response.json({
+        ok: true,
+        userId: account.user_id,
+        platform: cleanPlatform,
+        verifiedAt: Date.now(),
+        devices,
+      });
     }
 
     if (pathname === '/api/push/unregister' && request.method === 'POST') {
@@ -2387,7 +3445,11 @@ export class VoiceRelayDO extends DurableObject<Env> {
         waveform?: number[];
       };
 
-      if (!body.audioBase64 || typeof body.audioBase64 !== 'string') {
+      if (
+        !body.audioBase64 ||
+        typeof body.audioBase64 !== 'string' ||
+        body.audioBase64.length > 3 * 1024 * 1024
+      ) {
         return Response.json({ error: 'Invalid voice payload' }, { status: 400 });
       }
 
@@ -2401,6 +3463,15 @@ export class VoiceRelayDO extends DurableObject<Env> {
         cleanTargetType === 'direct' && body.targetUserId
           ? normalizeUserId(String(body.targetUserId)) || undefined
           : undefined;
+
+      // Personal inbox and channel/group: 12 voice clips per minute each.
+      const voiceRateOk =
+        cleanTargetType === 'direct'
+          ? this.checkRateLimit(`voice-direct:${account.user_id}`, 12, 60 * 1000)
+          : this.checkRateLimit(`voice-channel:${account.user_id}`, 12, 60 * 1000);
+      if (!voiceRateOk) {
+        return this.tooMany();
+      }
 
       if (cleanTargetType === 'direct') {
         if (!cleanTargetUserId) {
@@ -2427,6 +3498,13 @@ export class VoiceRelayDO extends DurableObject<Env> {
         if (!cleanChannel || !this.isChannelMember(account.user_id, cleanChannel)) {
           return Response.json(
             { error: 'Create or join this channel by exact name before sending voice here.' },
+            { status: 403 }
+          );
+        }
+        const chRow = this.getChannelRow(cleanChannel);
+        if (chRow && !this.canSpeakInChannel(account.user_id, chRow)) {
+          return Response.json(
+            { error: 'This is a listen-only channel. Only admins can speak here.' },
             { status: 403 }
           );
         }
@@ -2474,7 +3552,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         : [];
       const kind: 'voice' | 'live-archive' =
         body.kind === 'live-archive' ? 'live-archive' : 'voice';
-      const durationMs = Math.max(200, Number(body.durationMs) || 1000);
+      const durationMs = Math.min(120000, Math.max(200, Number(body.durationMs) || 1000));
       const audioUrl = `/api/audio/${msgId}.wav`;
 
       this.sql.exec(
@@ -2493,6 +3571,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
         kind,
         JSON.stringify(waveformArr)
       );
+
+      this.cleanupExpiredVoice();
 
       // Keep latest 100 clips to stay lightweight in SQLite
       this.sql.exec(
@@ -2525,9 +3605,12 @@ export class VoiceRelayDO extends DurableObject<Env> {
       );
 
       // Dispatch Web Push to offline/subscribed targets
-      const allSubs = this.sql.exec<SubRow>('SELECT * FROM subscriptions').toArray();
-      const targetSubs = allSubs.filter((s) => {
+      const targetSubs = this.getTargetSubs(cleanTargetType, cleanChannel, cleanTargetUserId).filter((s) => {
         if (s.user_id === account.user_id) return false;
+        if (this.isMutedBy(s.user_id, account.user_id)) return false;
+        if (this.isInQuietHours(s.user_id)) return false;
+        if (this.isBusy(s.user_id)) return false;
+        if (this.isBlockedBy(s.user_id, account.user_id)) return false;
         if (cleanTargetType === 'direct') {
           return (
             s.user_id === cleanTargetUserId &&
@@ -2585,7 +3668,10 @@ export class VoiceRelayDO extends DurableObject<Env> {
         account.user_id,
         cleanTargetType,
         cleanChannel,
-        cleanTargetUserId
+        cleanTargetUserId,
+        true,
+        true,
+        true
       );
       const fcmSent = await this.dispatchFcmDataPush(fcmTokens, {
         type: 'voice',
@@ -2594,16 +3680,71 @@ export class VoiceRelayDO extends DurableObject<Env> {
         senderName: `${account.display_name} (@${account.user_id})`,
         msgId,
         clipUrl: fullClipUrl,
-        audioUrl: signedRelUrl,
         clipSeconds: String(clipSeconds),
         targetType: cleanTargetType,
         channelCode: cleanChannel,
       });
 
-      return Response.json({ ok: true, message: record, pushSent, fcmSent });
+      // Busy auto-reply: direct voice to a busy friend lands silently;
+      // tell the sender (rate-limited, loop-safe).
+      let busyReply = false;
+      if (
+        cleanTargetType === 'direct' &&
+        cleanTargetUserId &&
+        this.isBusy(cleanTargetUserId)
+      ) {
+        const busyAcc = this.sql
+          .exec<AccountRow>('SELECT * FROM accounts WHERE user_id = ?', cleanTargetUserId)
+          .toArray()[0];
+        if (busyAcc) {
+          this.maybeSendBusyReply(busyAcc, account.user_id);
+          busyReply = true;
+        }
+      }
+
+      return Response.json({ ok: true, message: record, pushSent, fcmSent, busyReply });
+    }
+
+    // Disappearing voice (direct only): the RECEIVER reports they listened;
+    // the message + clip are deleted for both sides. Only the direct
+    // receiver can trigger it — the sender replaying their own clip cannot.
+    // Idempotent: an already-deleted id returns ok.
+    if (pathname === '/api/voice/heard' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as { id?: string };
+      const msgId = typeof body.id === 'string' ? body.id : '';
+      if (!msgId) {
+        return Response.json({ error: 'Missing message id' }, { status: 400 });
+      }
+      const row = this.sql
+        .exec<MessageRow>('SELECT * FROM messages WHERE id = ?', msgId)
+        .toArray()[0];
+      if (!row) {
+        return Response.json({ ok: true, deleted: false });
+      }
+      if (row.target_type !== 'direct') {
+        return Response.json({ ok: true, deleted: false });
+      }
+      if (row.target_user_id !== account.user_id) {
+        return Response.json(
+          { error: 'Only the receiver can clear this voice.' },
+          { status: 403 }
+        );
+      }
+      this.sql.exec('DELETE FROM messages WHERE id = ?', msgId);
+      this.sql.exec('DELETE FROM audio_clips WHERE id = ?', msgId);
+      this.broadcastTargeted(
+        'direct',
+        '',
+        { type: 'voice:deleted', id: msgId },
+        { targetUserId: row.target_user_id || undefined, senderId: row.sender_id }
+      );
+      return Response.json({ ok: true, deleted: true });
     }
 
     if (pathname === '/api/voice/ping' && request.method === 'POST') {
+      if (!this.checkRateLimit(`ring:${account.user_id}`, 20, 60 * 1000)) {
+        return this.tooMany();
+      }
       const body = (await request.json().catch(() => ({}))) as {
         id?: string;
         channelCode?: string;
@@ -2669,6 +3810,13 @@ export class VoiceRelayDO extends DurableObject<Env> {
             { status: 403 }
           );
         }
+        const chRow = this.getChannelRow(cleanChannel);
+        if (chRow && !this.canSpeakInChannel(account.user_id, chRow)) {
+          return Response.json(
+            { error: 'This is a listen-only channel. Only admins can ring here.' },
+            { status: 403 }
+          );
+        }
       }
 
       const now = Date.now();
@@ -2705,8 +3853,6 @@ export class VoiceRelayDO extends DurableObject<Env> {
           fromId: `@${account.user_id}`,
           senderId: account.user_id,
           msgId: ringId,
-          clipUrl: '',
-          clipSeconds: '0',
           targetType: cleanTargetType,
           channelCode: cleanChannel,
         });
@@ -2746,9 +3892,13 @@ export class VoiceRelayDO extends DurableObject<Env> {
         { targetUserId: cleanTargetUserId, senderId: account.user_id }
       );
 
-      const allSubs = this.sql.exec<SubRow>('SELECT * FROM subscriptions').toArray();
-      const targetSubs = allSubs.filter((s) => {
+      const targetSubs = this.getTargetSubs(cleanTargetType, cleanChannel, cleanTargetUserId).filter((s) => {
         if (s.user_id === account.user_id) return false;
+        // Quiet hours silence ring wake push too (mute does not).
+        if (this.isInQuietHours(s.user_id)) return false;
+        // Busy mode silences ring too (busy means busy).
+        if (this.isBusy(s.user_id)) return false;
+        if (this.isBlockedBy(s.user_id, account.user_id)) return false;
         if (cleanTargetType === 'direct') {
           return (
             s.user_id === cleanTargetUserId &&
@@ -2799,7 +3949,10 @@ export class VoiceRelayDO extends DurableObject<Env> {
         account.user_id,
         cleanTargetType,
         cleanChannel,
-        cleanTargetUserId
+        cleanTargetUserId,
+        false,
+        true,
+        true
       );
       const fcmSent = await this.dispatchFcmDataPush(fcmTokens, {
         type: 'ring',
@@ -2807,14 +3960,132 @@ export class VoiceRelayDO extends DurableObject<Env> {
         senderId: account.user_id,
         senderName: `${account.display_name} (@${account.user_id})`,
         msgId: ringId,
-        clipUrl: '',
-        clipSeconds: '0',
         targetType: cleanTargetType,
         channelCode: cleanChannel,
         toneId: cleanToneId,
       });
 
-      return Response.json({ ok: true, id: ringId, pushSent, fcmSent, toneId: cleanToneId });
+      let busyReply = false;
+      if (
+        cleanTargetType === 'direct' &&
+        cleanTargetUserId &&
+        this.isBusy(cleanTargetUserId)
+      ) {
+        const busyAcc = this.sql
+          .exec<AccountRow>('SELECT * FROM accounts WHERE user_id = ?', cleanTargetUserId)
+          .toArray()[0];
+        if (busyAcc) {
+          this.maybeSendBusyReply(busyAcc, account.user_id);
+          busyReply = true;
+        }
+      }
+
+      return Response.json({ ok: true, id: ringId, pushSent, fcmSent, toneId: cleanToneId, busyReply });
+    }
+
+    // Emergency / panic: one press alerts the user's CHOSEN emergency
+    // contacts (max 5 accepted friends) with a loud distinct tone,
+    // closed-app included. Overrides mute + quiet hours (that is its
+    // purpose), respects blocks. Rate-limited 1 per 5 min.
+    if (pathname === '/api/voice/panic' && request.method === 'POST') {
+      const recipientIds = this.getEmergencyContacts(account.user_id).filter(
+        (id) => !this.isBlockedBy(id, account.user_id)
+      );
+      if (recipientIds.length === 0) {
+        return Response.json(
+          {
+            error:
+              'Choose your emergency contacts first (up to 5 friends) in Settings.',
+            code: 'no_emergency_contacts',
+          },
+          { status: 400 }
+        );
+      }
+      if (!this.checkRateLimit(`panic:${account.user_id}`, 1, 5 * 60 * 1000)) {
+        return Response.json(
+          { error: 'Emergency alert already sent. Wait 5 minutes before sending again.' },
+          { status: 429 }
+        );
+      }
+      const now = Date.now();
+      const panicId = `panic-${now}`;
+      const recipientSet = new Set(recipientIds);
+      let onlineDelivered = 0;
+      for (const ws of this.ctx.getWebSockets()) {
+        const att = ws.deserializeAttachment() as WsAttachment | null;
+        if (!att || !recipientSet.has(att.userId)) continue;
+        try {
+          ws.send(
+            JSON.stringify({
+              type: 'panic:alert',
+              msgId: panicId,
+              senderId: account.user_id,
+              senderName: account.display_name,
+              createdAt: now,
+            })
+          );
+          onlineDelivered += 1;
+        } catch {
+          // ignore closed sockets
+        }
+      }
+
+      const targetSubs = recipientIds.flatMap((id) =>
+        this.sql.exec<SubRow>('SELECT * FROM subscriptions WHERE user_id = ?', id).toArray()
+      );
+      let pushSent = 0;
+      if (targetSubs.length > 0) {
+        const vapid = await this.getVapidPair();
+        const pushPayload = JSON.stringify({
+          type: 'panic:push',
+          msgId: panicId,
+          targetType: 'direct',
+          senderId: account.user_id,
+          senderName: `${account.display_name} (@${account.user_id})`,
+          scopeLabel: 'Emergency',
+          toneId: 'emergency',
+          toneLabel: 'Emergency',
+          createdAt: now,
+        });
+        await Promise.all(
+          targetSubs.map(async (sub) => {
+            try {
+              const status = await sendWebPushNotification(sub, pushPayload, vapid);
+              if (status >= 200 && status < 300) {
+                pushSent += 1;
+              } else if (status === 404 || status === 410) {
+                this.sql.exec('DELETE FROM subscriptions WHERE user_id = ?', sub.user_id);
+              }
+            } catch {
+              // ignore transient push delivery errors
+            }
+          })
+        );
+      }
+
+      const fcmTokens = recipientIds.flatMap((id) =>
+        this.sql
+          .exec<PushTokenRow>('SELECT * FROM push_tokens WHERE user_id = ?', id)
+          .toArray()
+      );
+      const fcmSent = await this.dispatchFcmDataPush(fcmTokens, {
+        type: 'panic',
+        fromId: `@${account.user_id}`,
+        senderId: account.user_id,
+        senderName: `Emergency from ${account.display_name} (@${account.user_id})`,
+        msgId: panicId,
+        targetType: 'direct',
+        toneId: 'emergency',
+      });
+
+      return Response.json({
+        ok: true,
+        id: panicId,
+        recipients: recipientIds.length,
+        onlineDelivered,
+        pushSent,
+        fcmSent,
+      });
     }
 
     if (pathname === '/api/voice/cancel' && request.method === 'POST') {
@@ -2878,8 +4149,6 @@ export class VoiceRelayDO extends DurableObject<Env> {
         fromId: `@${account.user_id}`,
         senderId: account.user_id,
         msgId: cancelId,
-        clipUrl: '',
-        clipSeconds: '0',
         targetType: cleanTargetType,
         channelCode: cleanChannel,
       });
@@ -2971,6 +4240,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
           incomingRequests: friendsState.incoming,
           outgoingRequests: friendsState.outgoing,
           channels: this.getChannelsForUser(att.userId),
+          quietHours: this.getQuietHours(att.userId),
+          busyMode: this.isBusy(att.userId),
+          emergencyContacts: this.getEmergencyContacts(att.userId),
           messages: this.getMessagesForUser(att.userId),
         })
       );
@@ -2994,6 +4266,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
         if (!targetUserId || !this.areFriends(att.userId, targetUserId)) return;
       } else {
         if (!activeChannel || !this.isChannelMember(att.userId, activeChannel)) return;
+        const chRow = this.getChannelRow(activeChannel);
+        if (chRow && !this.canSpeakInChannel(att.userId, chRow)) return;
       }
 
       const liveMode = data.mode === 'ptt' ? 'ptt' : 'live';
@@ -3042,6 +4316,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
         if (!targetUserId || !this.areFriends(att.userId, targetUserId)) return;
       } else {
         if (!activeChannel || !this.isChannelMember(att.userId, activeChannel)) return;
+        const chRow = this.getChannelRow(activeChannel);
+        if (chRow && !this.canSpeakInChannel(att.userId, chRow)) return;
       }
 
       this.broadcastTargeted(
@@ -3136,14 +4412,50 @@ export class VoiceRelayDO extends DurableObject<Env> {
   }
 }
 
+const SECURITY_HEADERS: Record<string, string> = {
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'same-origin',
+  'X-Frame-Options': 'SAMEORIGIN',
+  // Inline theme script + style attributes need 'unsafe-inline'; Google
+  // Fonts is the only external origin. Audio: same-origin + blob/data.
+  'Content-Security-Policy': [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob: data:",
+    "connect-src 'self'",
+    "worker-src 'self' blob:",
+    "manifest-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'self'",
+  ].join('; '),
+};
+
+function withSecurityHeaders(res: Response): Response {
+  if (res.status === 101) return res; // WebSocket upgrade: leave untouched
+  const headers = new Headers(res.headers);
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+    headers.set(k, v);
+  }
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/') || url.pathname === '/ws') {
       const id = env.RELAY.idFromName('global-relay-v1');
       const stub = env.RELAY.get(id);
-      return stub.fetch(request);
+      return withSecurityHeaders(await stub.fetch(request));
     }
-    return env.ASSETS.fetch(request);
+    return withSecurityHeaders(await env.ASSETS.fetch(request));
   },
 } satisfies ExportedHandler<Env>;

@@ -26,11 +26,14 @@ export type FriendRelationStatus =
   | 'none'
   | 'outgoing_pending'
   | 'incoming_pending'
-  | 'accepted';
+  | 'accepted'
+  | 'blocked';
 
 export interface AuthUser {
   userId: string;
   displayName: string;
+  bio?: string;
+  avatarColor?: string;
   channelCode: string;
   createdAt: number;
   lastSeenAt: number;
@@ -44,6 +47,10 @@ export interface UserDirectoryEntry {
   hasPush: boolean;
   channelCode: string;
   lastSeenAt: number;
+  /** Epoch ms until which this contact's voice is muted for me; null = not muted. */
+  mutedUntil?: number | null;
+  bio?: string;
+  avatarColor?: string;
 }
 
 export interface UserLookupResult {
@@ -88,6 +95,8 @@ export interface ChannelSummary {
   isCreator: boolean;
   myRole?: ChannelRole;
   joinMode?: 'open' | 'approval';
+  speakMode?: 'normal' | 'listen_only';
+  canSpeak?: boolean;
   members?: ChannelMemberEntry[];
   pendingRequests?: ChannelPendingRequest[];
 }
@@ -122,4 +131,19 @@ export interface LiveSpeaker {
   targetUserId?: string;
   channelCode?: string;
   startedAt: number;
+}
+
+export interface BlockedUserEntry {
+  userId: string;
+  displayName: string;
+  createdAt: number;
+}
+
+export interface QuietHoursSettings {
+  enabled: boolean;
+  /** Minutes from midnight in the user's timezone. */
+  startMin: number;
+  endMin: number;
+  /** Minutes east of UTC (Dhaka = +360). */
+  tzOffsetMin: number;
 }

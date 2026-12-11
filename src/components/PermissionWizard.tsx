@@ -18,6 +18,7 @@ import { ToggleSwitch } from './ToggleSwitch';
 import { getRuntimePlatform, isNativeCapacitor } from '../lib/nativeBridge';
 import {
   checkAllPermissions,
+  getBrandInstructions,
   getPlatformPermissions,
   getSkippedPermissions,
   isPermissionConfirmed,
@@ -110,6 +111,18 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
     };
   }, [refreshStatuses]);
 
+  // Show brand-specific steps up front on autostart/battery steps.
+  useEffect(() => {
+    let alive = true;
+    void getBrandInstructions(currentStep.id).then((guide) => {
+      if (alive && guide) setSettingsGuide(guide);
+    });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stepIndex]);
+
   const notificationsReady =
     statuses.notifications === 'granted' || Boolean(skippedMap.notifications);
   const microphoneReady =
@@ -172,7 +185,8 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
         setSettingsGuide(res.webHelp);
       } else if (res.settingsOpened) {
         setSettingsGuide(
-          'Toggle the permission on in the Android/iOS settings page, then return here.'
+          (await getBrandInstructions(currentStep.id)) ||
+            'Toggle the permission on in the Android/iOS settings page, then return here.'
         );
       } else if (effectiveState === 'denied') {
         setSettingsGuide(currentStep.webInstructions);
@@ -189,13 +203,9 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
     setBusy(true);
     try {
       const res = await openSystemSettingsForPermission(currentStep.id);
-      if (!res.openedNative) {
-        setSettingsGuide(res.instructions);
-      } else {
-        setSettingsGuide(
-          'Turn the setting on in the system screen, then return to VoiceBeam.'
-        );
-      }
+      // Brand steps stay visible even when the settings screen opened,
+      // so the user knows which toggle to flip there.
+      setSettingsGuide(res.instructions);
     } finally {
       inFlightRef.current = false;
       setBusy(false);

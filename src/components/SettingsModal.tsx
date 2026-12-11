@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Ban,
   Bell,
   Check,
   CheckCircle2,
@@ -7,19 +8,30 @@ import {
   Hash,
   LogOut,
   Moon,
+  MoonStar,
+  OctagonPause,
   RefreshCw,
+  Share2,
   ShieldAlert,
   ShieldCheck,
+  Siren,
   Sun,
   User,
   Volume2,
   X,
 } from 'lucide-react';
 import type { ThemeMode } from '../hooks/useTheme';
+import { apiFetch } from '../lib/api';
+import type {
+  BlockedUserEntry,
+  QuietHoursSettings,
+  UserDirectoryEntry,
+} from '../types';
 import {
   VoiceBeamNative,
   getNativePushSyncStatus,
   getStoredNativeTokens,
+  heartbeatNativePushToken,
   isNativeCapacitor,
   retryUploadNativePushToken,
   type NativePushSyncState,
@@ -45,6 +57,8 @@ interface SettingsModalProps {
   onSetTheme: (mode: ThemeMode) => void;
   boostLevel: number;
   onChangeBoost: (lvl: number) => void;
+  sentGain: number;
+  onChangeSentGain: (gain: number) => void;
   audioArmed: boolean;
   onToggleAudioArmed: () => void;
   lockStandby: boolean;
@@ -60,11 +74,35 @@ interface SettingsModalProps {
   wakeLockError: string | null;
   onToggleWakeLock: () => void;
   lastFcmSend: LastFcmSendStatus | null;
-  onSaveProfile: (displayName: string) => void;
+  bio?: string;
+  avatarColor?: string;
+  onSaveProfile: (displayName: string, bio?: string, avatarColor?: string) => void;
   onLogout: () => void;
   onSubscribeWebPush?: () => Promise<boolean>;
   onOpenPermissionWizard?: () => void;
+  quietHours: QuietHoursSettings;
+  onChangeQuietHours: (next: QuietHoursSettings) => void;
+  busyMode: boolean;
+  onToggleBusyMode: (enabled: boolean) => void;
+  friends: UserDirectoryEntry[];
+  emergencyContacts: string[];
+  onSaveEmergencyContacts: (
+    contactIds: string[]
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onFriendsChanged?: () => void;
 }
+
+const AVATAR_BG: Record<string, string> = {
+  orange: 'bg-orange-500',
+  red: 'bg-red-500',
+  pink: 'bg-pink-500',
+  purple: 'bg-purple-500',
+  blue: 'bg-blue-500',
+  teal: 'bg-teal-500',
+  green: 'bg-green-600',
+  amber: 'bg-amber-500',
+  zinc: 'bg-zinc-500',
+};
 
 function formatClockTime(ts: number): string {
   try {
@@ -88,6 +126,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSetTheme,
   boostLevel,
   onChangeBoost,
+  sentGain,
+  onChangeSentGain,
   audioArmed,
   onToggleAudioArmed,
   lockStandby,
@@ -103,18 +143,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   wakeLockError,
   onToggleWakeLock,
   lastFcmSend,
+  bio = '',
+  avatarColor = '',
   onSaveProfile,
   onLogout,
   onSubscribeWebPush,
   onOpenPermissionWizard,
+  quietHours,
+  onChangeQuietHours,
+  busyMode,
+  onToggleBusyMode,
+  friends,
+  emergencyContacts,
+  onSaveEmergencyContacts,
+  onFriendsChanged,
 }) => {
   const [nameInput, setNameInput] = useState(displayName);
+  const [bioInput, setBioInput] = useState(bio);
+  const [colorInput, setColorInput] = useState(avatarColor);
+  const [aboutOpen, setAboutOpen] = useState<'about' | 'privacy' | 'terms' | null>(null);
   const [copiedIdLink, setCopiedIdLink] = useState(false);
   const [copiedRoomLink, setCopiedRoomLink] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [fcmToken, setFcmToken] = useState<string | null>(null);
   const [fcmSyncState, setFcmSyncState] = useState<NativePushSyncState>('idle');
+  const [fcmVerifiedAt, setFcmVerifiedAt] = useState<number | null>(null);
+  const [fcmSyncError, setFcmSyncError] = useState<string | null>(null);
   const [retryingSync, setRetryingSync] = useState(false);
+  const [blockedUsers, setBlockedUsers] = useState<BlockedUserEntry[]>([]);
+  const [unblockBusyId, setUnblockBusyId] = useState<string | null>(null);
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [emergencyDraft, setEmergencyDraft] = useState<string[]>([]);
+  const [emergencySaving, setEmergencySaving] = useState(false);
+  const [emergencyError, setEmergencyError] = useState<string | null>(null);
+  const [emergencySaved, setEmergencySaved] = useState(false);
 
   const isNative = isNativeCapacitor();
 
@@ -122,9 +184,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!open) return;
 
     setNameInput(displayName);
+    setBioInput(bio);
+    setColorInput(avatarColor);
     setSavedNotice(false);
+    setEmergencyDraft(emergencyContacts.slice(0, 5));
+    setEmergencyError(null);
+    setEmergencySaved(false);
     setFcmToken(getStoredNativeTokens().fcmToken);
-    setFcmSyncState(getNativePushSyncStatus().state);
+    const sync0 = getNativePushSyncStatus();
+    setFcmSyncState(sync0.state);
+    setFcmVerifiedAt(sync0.verifiedAt);
+    setFcmSyncError(sync0.lastError);
+    // Opening Settings re-verifies the token row with the server, so the
+    // badge below is honest, not a stale "confirmed" from days ago.
+    if (isNative) void heartbeatNativePushToken(true);
 
     if (isNative) {
       void VoiceBeamNative.getFcmToken()
@@ -140,15 +213,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setFcmToken(getStoredNativeTokens().fcmToken);
     };
     const onSync = () => {
-      setFcmSyncState(getNativePushSyncStatus().state);
+      const sync = getNativePushSyncStatus();
+      setFcmSyncState(sync.state);
+      setFcmVerifiedAt(sync.verifiedAt);
+      setFcmSyncError(sync.lastError);
     };
+    void apiFetch('/api/users/blocked')
+      .then(async (res) => {
+        if (res.ok) {
+          const data = (await res.json()) as { blocked?: BlockedUserEntry[] };
+          if (Array.isArray(data.blocked)) setBlockedUsers(data.blocked);
+        }
+      })
+      .catch(() => {});
+
     window.addEventListener('voicebeam:fcm-token', onToken);
     window.addEventListener('voicebeam:fcm-sync', onSync);
     return () => {
       window.removeEventListener('voicebeam:fcm-token', onToken);
       window.removeEventListener('voicebeam:fcm-sync', onSync);
     };
-  }, [open, displayName, isNative]);
+  }, [open, displayName, bio, avatarColor, isNative, emergencyContacts]);
 
   if (!open) return null;
 
@@ -156,16 +241,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const roomUrl = channelCode
     ? `${window.location.origin}/?channel=${encodeURIComponent(channelCode)}`
     : '';
-
-  const handleCopyIdLink = async () => {
-    try {
-      await navigator.clipboard.writeText(directUrl);
-      setCopiedIdLink(true);
-      setTimeout(() => setCopiedIdLink(false), 1800);
-    } catch {
-      // ignore clipboard blocks
-    }
-  };
 
   const handleCopyRoomLink = async () => {
     if (!roomUrl) return;
@@ -181,7 +256,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleProfileSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = nameInput.trim().slice(0, 32) || userId;
-    onSaveProfile(cleanName);
+    onSaveProfile(cleanName, bioInput.trim().slice(0, 120), colorInput);
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 1800);
   };
@@ -192,10 +267,74 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       await retryUploadNativePushToken();
       setFcmToken(getStoredNativeTokens().fcmToken);
-      setFcmSyncState(getNativePushSyncStatus().state);
+      const sync = getNativePushSyncStatus();
+      setFcmSyncState(sync.state);
+      setFcmVerifiedAt(sync.verifiedAt);
+      setFcmSyncError(sync.lastError);
     } finally {
       setRetryingSync(false);
     }
+  };
+
+  const shareInviteLink = async () => {
+    if (inviteBusy) return;
+    setInviteBusy(true);
+    let shareUrl = directUrl;
+    try {
+      const res = await apiFetch('/api/invites/friend', { method: 'POST', body: '{}' });
+      if (res.ok) {
+        const data = (await res.json()) as { code?: string };
+        if (data.code) {
+          shareUrl = `${window.location.origin}/?invite=${encodeURIComponent(data.code)}`;
+        }
+      }
+    } catch {
+      // fall back to plain ID link
+    }
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: 'VoiceBeam invite',
+          text: `Add me on VoiceBeam: @${userId}`,
+          url: shareUrl,
+        });
+      } else {
+        await navigator.clipboard.writeText(shareUrl);
+        setCopiedIdLink(true);
+        setTimeout(() => setCopiedIdLink(false), 1800);
+      }
+    } catch {
+      // user cancelled share sheet
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
+  const handleUnblock = async (uid: string) => {
+    setUnblockBusyId(uid);
+    try {
+      const res = await apiFetch('/api/users/unblock', {
+        method: 'POST',
+        body: JSON.stringify({ userId: uid }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { blocked?: BlockedUserEntry[] };
+        if (Array.isArray(data.blocked)) setBlockedUsers(data.blocked);
+        onFriendsChanged?.();
+      }
+    } catch {
+      // ignore
+    } finally {
+      setUnblockBusyId(null);
+    }
+  };
+
+  const minToTime = (min: number) =>
+    `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+  const timeToMin = (value: string, fallback: number) => {
+    const [h, m] = value.split(':').map(Number);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return fallback;
+    return Math.max(0, Math.min(1439, h * 60 + m));
   };
 
   return (
@@ -279,7 +418,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="flex items-center justify-between gap-2.5 pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80">
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                    Shareable Friend Request Link
+                    Friend Invite Link (signed, 7 days)
                   </p>
                   <p className="text-xs font-mono text-zinc-800 dark:text-zinc-200 truncate mt-0.5">
                     {directUrl}
@@ -287,18 +426,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => void handleCopyIdLink()}
-                  className="min-h-[36px] px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.97] transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  disabled={inviteBusy}
+                  onClick={() => void shareInviteLink()}
+                  className="min-h-[38px] px-3 rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.97] transition-all flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
                 >
                   {copiedIdLink ? (
                     <>
-                      <Check className="w-3.5 h-3.5 text-orange-500" />
+                      <Check className="w-3.5 h-3.5" />
                       <span>Copied</span>
                     </>
                   ) : (
                     <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copy</span>
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>{inviteBusy ? 'Making...' : 'Share Invite'}</span>
                     </>
                   )}
                 </button>
@@ -332,27 +472,63 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <form
                 onSubmit={handleProfileSubmit}
-                className="flex items-end gap-2 pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80"
+                className="space-y-2.5 pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80"
               >
-                <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-12 h-12 rounded-2xl flex items-center justify-center text-base font-bold text-white shrink-0 ${AVATAR_BG[colorInput] || AVATAR_BG.orange}`}
+                    aria-hidden="true"
+                  >
+                    {(nameInput.trim() || userId).slice(0, 2).toUpperCase()}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                      Display Name
+                    </label>
+                    <input
+                      type="text"
+                      value={nameInput}
+                      onChange={(e) => setNameInput(e.target.value)}
+                      maxLength={32}
+                      required
+                      className="w-full min-h-[40px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-zinc-950 dark:text-zinc-100 focus:border-orange-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <div>
                   <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                    Display Name
+                    Status / Bio
                   </label>
                   <input
                     type="text"
-                    value={nameInput}
-                    onChange={(e) => setNameInput(e.target.value)}
-                    maxLength={32}
-                    required
+                    value={bioInput}
+                    onChange={(e) => setBioInput(e.target.value)}
+                    maxLength={120}
+                    placeholder="Say something short…"
                     className="w-full min-h-[40px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-zinc-950 dark:text-zinc-100 focus:border-orange-500 focus:outline-none"
                   />
                 </div>
-                <button
-                  type="submit"
-                  className="min-h-[40px] px-3.5 rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.97] transition-all shrink-0 cursor-pointer"
-                >
-                  {savedNotice ? 'Saved!' : 'Save'}
-                </button>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Avatar colour">
+                    {Object.keys(AVATAR_BG).map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        role="radio"
+                        aria-checked={colorInput === c}
+                        aria-label={`${c} avatar`}
+                        onClick={() => setColorInput(c)}
+                        className={`w-8 h-8 rounded-full ${AVATAR_BG[c]} cursor-pointer active:scale-95 transition-all ${colorInput === c ? 'ring-2 ring-offset-2 ring-zinc-900 dark:ring-zinc-100 ring-offset-white dark:ring-offset-zinc-950' : ''}`}
+                      />
+                    ))}
+                  </div>
+                  <button
+                    type="submit"
+                    className="min-h-[40px] px-3.5 rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.97] transition-all shrink-0 cursor-pointer"
+                  >
+                    {savedNotice ? 'Saved!' : 'Save Profile'}
+                  </button>
+                </div>
               </form>
             </div>
           </section>
@@ -408,8 +584,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {retryingSync || fcmSyncState === 'pending'
                         ? 'Server: checking...'
                         : fcmSyncState === 'confirmed'
-                          ? 'Server: confirmed'
-                          : 'Server: not confirmed'}
+                          ? `Server: confirmed${fcmVerifiedAt ? ` · verified ${new Date(fcmVerifiedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}`
+                          : `Server: not confirmed${fcmSyncError ? ` · ${fcmSyncError}` : ''}`}
                     </span>
 
                     <button
@@ -543,25 +719,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     Test Sound
                   </button>
                 </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {[
-                    { label: 'Normal 1.5x', val: 1.5 },
-                    { label: 'Loud 2.5x', val: 2.5 },
-                    { label: 'Max 3.5x', val: 3.5 },
-                  ].map((opt) => (
-                    <button
-                      key={opt.val}
-                      type="button"
-                      onClick={() => onChangeBoost(opt.val)}
-                      className={`min-h-[38px] px-1 rounded-xl border text-[11px] sm:text-xs font-semibold active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap ${
-                        Math.abs(boostLevel - opt.val) < 0.2
-                          ? 'border-orange-500 bg-orange-500/15 text-orange-700 dark:text-orange-200'
-                          : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+                <div className="flex items-center gap-2.5">
+                  <input
+                    type="range"
+                    min={1}
+                    max={3.5}
+                    step={0.1}
+                    value={boostLevel}
+                    onChange={(e) => onChangeBoost(Number(e.target.value))}
+                    aria-label="Received voice loudness boost"
+                    className="flex-1 min-w-0 accent-orange-500 cursor-pointer"
+                  />
+                  <span className="font-mono text-xs font-semibold text-orange-600 dark:text-orange-400 w-10 text-right shrink-0">
+                    {boostLevel.toFixed(1)}x
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2.5 pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">Sent Voice Volume</p>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    How loud your voice is for the other side
+                  </p>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={3}
+                    step={0.1}
+                    value={sentGain}
+                    onChange={(e) => onChangeSentGain(Number(e.target.value))}
+                    aria-label="Sent voice volume"
+                    className="flex-1 min-w-0 accent-orange-500 cursor-pointer"
+                  />
+                  <span className="font-mono text-xs font-semibold text-orange-600 dark:text-orange-400 w-10 text-right shrink-0">
+                    {sentGain.toFixed(1)}x
+                  </span>
                 </div>
               </div>
 
@@ -609,6 +804,282 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <strong>Strict Privacy &amp; Auto-Clear:</strong> Accounts are searchable only by exact real <span className="font-mono">@username</span>, voice unlocks only after a friend request is accepted, and private channels are only joined via exact full name.
                 </p>
               </div>
+            </div>
+          </section>
+
+          {/* Section: Busy Mode auto-reply */}
+          <section className="space-y-3">
+            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+              <OctagonPause className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span>Busy Mode</span>
+            </h3>
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4">
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">Busy auto-reply</p>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Voice &amp; ring stay silent in inbox; sender is told you
+                    are busy. Emergency still blasts.
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={busyMode}
+                  onClick={() => onToggleBusyMode(!busyMode)}
+                  ariaLabel={
+                    busyMode
+                      ? 'Busy mode on — tap to turn off'
+                      : 'Busy mode off — tap to turn on'
+                  }
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Section 6: Quiet Hours */}
+          <section className="space-y-3">
+            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+              <MoonStar className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+              <span>Quiet Hours</span>
+            </h3>
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3.5">
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">Quiet hours</p>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Voice &amp; ring stay silent in inbox. Emergency still blasts.
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={quietHours.enabled}
+                  onClick={() =>
+                    onChangeQuietHours({ ...quietHours, enabled: !quietHours.enabled })
+                  }
+                  ariaLabel={
+                    quietHours.enabled
+                      ? 'Quiet hours on — tap to turn off'
+                      : 'Quiet hours off — tap to turn on'
+                  }
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="min-w-0">
+                  <span className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                    From
+                  </span>
+                  <input
+                    type="time"
+                    value={minToTime(quietHours.startMin)}
+                    disabled={!quietHours.enabled}
+                    onChange={(e) =>
+                      onChangeQuietHours({
+                        ...quietHours,
+                        startMin: timeToMin(e.target.value, quietHours.startMin),
+                      })
+                    }
+                    aria-label="Quiet hours start time"
+                    className="w-full min-w-0 min-h-[42px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-zinc-950 dark:text-zinc-100 focus:border-orange-500 focus:outline-none disabled:opacity-50"
+                  />
+                </label>
+                <label className="min-w-0">
+                  <span className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                    Until
+                  </span>
+                  <input
+                    type="time"
+                    value={minToTime(quietHours.endMin)}
+                    disabled={!quietHours.enabled}
+                    onChange={(e) =>
+                      onChangeQuietHours({
+                        ...quietHours,
+                        endMin: timeToMin(e.target.value, quietHours.endMin),
+                      })
+                    }
+                    aria-label="Quiet hours end time"
+                    className="w-full min-w-0 min-h-[42px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-zinc-950 dark:text-zinc-100 focus:border-orange-500 focus:outline-none disabled:opacity-50"
+                  />
+                </label>
+              </div>
+            </div>
+          </section>
+
+          {/* Section: Emergency Contacts (max 5 chosen friends) */}
+          <section className="space-y-3">
+            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+              <Siren className="w-3.5 h-3.5 text-red-500 shrink-0" />
+              <span>Emergency Contacts ({emergencyDraft.length}/5)</span>
+            </h3>
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-2">
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Hold for Emergency alerts only these chosen friends (max 5) —
+                even if they muted you or it is quiet hours.
+              </p>
+              {friends.length === 0 ? (
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Add an accepted friend first, then choose them here.
+                </p>
+              ) : (
+                friends.map((f) => {
+                  const chosen = emergencyDraft.includes(f.userId);
+                  const full = !chosen && emergencyDraft.length >= 5;
+                  return (
+                    <div key={f.userId} className="flex items-center gap-2 min-w-0 py-0.5">
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-semibold truncate">{f.displayName}</p>
+                        <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">
+                          @{f.userId}
+                        </p>
+                      </div>
+                      <ToggleSwitch
+                        checked={chosen}
+                        disabled={full || emergencySaving}
+                        onClick={() => {
+                          setEmergencySaved(false);
+                          setEmergencyError(null);
+                          setEmergencyDraft((curr) =>
+                            chosen
+                              ? curr.filter((id) => id !== f.userId)
+                              : curr.length >= 5
+                                ? curr
+                                : [...curr, f.userId]
+                          );
+                        }}
+                        ariaLabel={
+                          chosen
+                            ? `${f.displayName} is an emergency contact — tap to remove`
+                            : full
+                              ? 'Emergency contacts full (5/5)'
+                              : `Make ${f.displayName} an emergency contact`
+                        }
+                      />
+                    </div>
+                  );
+                })
+              )}
+              {emergencyError && (
+                <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                  {emergencyError}
+                </p>
+              )}
+              <button
+                type="button"
+                disabled={
+                  emergencySaving ||
+                  JSON.stringify([...emergencyDraft].sort()) ===
+                    JSON.stringify([...emergencyContacts].sort())
+                }
+                onClick={async () => {
+                  setEmergencySaving(true);
+                  setEmergencyError(null);
+                  const res = await onSaveEmergencyContacts(emergencyDraft);
+                  setEmergencySaving(false);
+                  if (res.ok) {
+                    setEmergencySaved(true);
+                    setTimeout(() => setEmergencySaved(false), 2000);
+                  } else {
+                    setEmergencyError(res.error || 'Could not save.');
+                  }
+                }}
+                className="w-full min-h-[42px] rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.99] transition-all"
+              >
+                {emergencySaving
+                  ? 'Saving...'
+                  : emergencySaved
+                    ? 'Saved'
+                    : `Save Emergency Contacts (${emergencyDraft.length}/5)`}
+              </button>
+            </div>
+          </section>
+
+          {/* Section 7: Blocked Users */}
+          <section className="space-y-3">
+            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+              <Ban className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+              <span>Blocked Users ({blockedUsers.length})</span>
+            </h3>
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-2">
+              {blockedUsers.length === 0 ? (
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Nobody blocked. Blocked users cannot voice, ring, or request you.
+                </p>
+              ) : (
+                blockedUsers.map((b) => (
+                  <div key={b.userId} className="flex items-center gap-2 min-w-0 py-0.5">
+                    <div className="flex-1 min-w-0">
+                      <p className="text-sm font-semibold truncate">{b.displayName}</p>
+                      <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">
+                        @{b.userId}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={unblockBusyId === b.userId}
+                      onClick={() => void handleUnblock(b.userId)}
+                      className="shrink-0 min-h-[38px] px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer disabled:opacity-60"
+                    >
+                      {unblockBusyId === b.userId ? 'Unblocking...' : 'Unblock'}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+
+          {/* Section: About, Privacy, Terms */}
+          <section className="space-y-3">
+            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+              <span>About VoiceBeam</span>
+            </h3>
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3">
+              <div className="min-w-0">
+                <p className="text-sm font-bold">VoiceBeam</p>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Direct @ID routing · Max speaker boost · Offline push wake-up
+                </p>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+                  Developed by Abir Hossain · © 2026 Abir Hossain. All rights reserved.
+                </p>
+                <p className="text-xs mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
+                  <a href="https://github.com/hossainabirdev/VoiceBeam" target="_blank" rel="noreferrer" className="text-orange-600 dark:text-orange-400 font-semibold">GitHub</a>
+                  <a href="https://voicebeam.hossainabirdev.workers.dev" target="_blank" rel="noreferrer" className="text-orange-600 dark:text-orange-400 font-semibold">Web App</a>
+                </p>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(['about', 'privacy', 'terms'] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setAboutOpen(aboutOpen === k ? null : k)}
+                    className={`min-h-[38px] px-2 rounded-xl text-xs font-bold cursor-pointer active:scale-[0.97] transition-all ${aboutOpen === k ? 'bg-orange-500 text-zinc-950' : 'border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200'}`}
+                  >
+                    {k === 'about' ? 'About' : k === 'privacy' ? 'Privacy Policy' : 'Terms'}
+                  </button>
+                ))}
+              </div>
+              {aboutOpen === 'about' && (
+                <div className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300 space-y-1.5">
+                  <p>VoiceBeam lets accepted friends speak or ring directly out of your phone speaker — like a speaker box in the room. No call screen for voice or ring; it plays once, loudly, then stops.</p>
+                  <p>Every user gets equal treatment: the same features, limits, and rules apply to all accounts, with no special privileges for anyone.</p>
+                </div>
+              )}
+              {aboutOpen === 'privacy' && (
+                <div className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300 space-y-1.5">
+                  <p><strong>What we store:</strong> your @ID, display name, bio, avatar colour, friend/channel lists, settings (mute, busy, quiet hours, emergency contacts), and push tokens for your devices.</p>
+                  <p><strong>Voice clips:</strong> a direct voice is deleted from the server after the receiver listens, and every voice (direct or channel) auto-deletes after 24 hours, heard or not.</p>
+                  <p><strong>Encryption:</strong> traffic is encrypted in transit (HTTPS/WSS). VoiceBeam is not end-to-end encrypted — clips pass through the server briefly so closed-app push delivery works.</p>
+                  <p><strong>Push:</strong> closed-app alerts use Google Firebase Cloud Messaging (Android) or Web Push. Only alert data is sent, never your password.</p>
+                  <p><strong>No ads, no tracking, no selling data.</strong> Block and report tools are built in; reports are stored for safety review.</p>
+                  <p><strong>Your control:</strong> mute, busy mode, quiet hours, and blocking decide who can reach your speaker. To delete your account and data, contact the developer via GitHub.</p>
+                </div>
+              )}
+              {aboutOpen === 'terms' && (
+                <div className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300 space-y-1.5">
+                  <p>Use VoiceBeam respectfully: no spam, harassment, impersonation, or blasting people who have muted or blocked you.</p>
+                  <p>Limits apply equally to everyone: up to 12 voice messages per minute (personal and channel), ring and emergency rate limits, and a maximum of 5 emergency contacts.</p>
+                  <p>Emergency alerts are for real emergencies only. Misuse may lead to account restriction.</p>
+                  <p>Voice auto-deletes after listening (direct) or 24 hours (all). Do not rely on VoiceBeam as your only emergency communication channel.</p>
+                </div>
+              )}
             </div>
           </section>
 

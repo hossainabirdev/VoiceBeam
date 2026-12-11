@@ -57,14 +57,23 @@ export function normalizeRingToneId(raw: unknown): RingToneId {
   return 'chime';
 }
 
+// Soft limiter: linear for normal voice, smoothly compresses peaks so a
+// high sent-voice gain gets louder without hard-clipping crackle.
+function softLimit(x: number): number {
+  const ax = Math.abs(x);
+  if (ax <= 0.75) return x;
+  return Math.sign(x) * (0.75 + 0.25 * Math.tanh((ax - 0.75) / 0.25));
+}
+
 export function downsampleTo16kHz(
   input: Float32Array,
-  inputSampleRate: number
+  inputSampleRate: number,
+  gain = 1
 ): Int16Array {
   if (inputSampleRate === TARGET_SAMPLE_RATE) {
     const out = new Int16Array(input.length);
     for (let i = 0; i < input.length; i++) {
-      const s = Math.max(-1, Math.min(1, input[i]));
+      const s = softLimit(input[i] * gain);
       out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
     }
     return out;
@@ -84,7 +93,7 @@ export function downsampleTo16kHz(
       count++;
     }
     const avg = count > 0 ? sum / count : 0;
-    const clamped = Math.max(-1, Math.min(1, avg));
+    const clamped = softLimit(avg * gain);
     out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
   }
 
@@ -494,6 +503,40 @@ export class VoiceAudioEngine {
     }
   }
 
+  /** Emergency tone: loud two-tone siren, repeated. Separate from the
+   *  ring-tone picker on purpose — it must sound unlike anything else. */
+  public async playEmergencyTone(): Promise<boolean> {
+    try {
+      const ctx = await this.unlockContext();
+      if (ctx.state !== 'running') return false;
+      const base = ctx.currentTime;
+      for (let rep = 0; rep < 4; rep++) {
+        const t0 = base + rep * 0.62;
+        for (const [freq, off] of [
+          [880, 0],
+          [1318, 0.31],
+        ] as const) {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'square';
+          osc.frequency.setValueAtTime(freq, t0 + off);
+          gain.gain.setValueAtTime(0.001, t0 + off);
+          gain.gain.linearRampToValueAtTime(0.16, t0 + off + 0.02);
+          gain.gain.setValueAtTime(0.16, t0 + off + 0.24);
+          gain.gain.exponentialRampToValueAtTime(0.001, t0 + off + 0.31);
+          osc.connect(gain);
+          gain.connect(this.outputBoostNode || ctx.destination);
+          osc.start(t0 + off);
+          osc.stop(t0 + off + 0.33);
+        }
+      }
+      this.scheduleIdleSuspend();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   public async enableBackgroundSession(label: string, keepLoop = false): Promise<boolean> {
     this.backgroundStandby = keepLoop;
     try {
@@ -635,15 +678,33 @@ export class VoiceAudioEngine {
       channelData[i] = int16[i] / 32768;
     }
 
+    const now = ctx.currentTime;
+    // Jitter buffer: keep ~180ms of audio queued ahead so network timing
+    // wobble (the old 35ms buffer) does not open audible gaps/crackle.
+    // On underrun, re-buffer instead of playing immediately at the edge.
+    if (this.nextPlayTime < now + 0.02) {
+      this.nextPlayTime = now + 0.18;
+    } else if (this.nextPlayTime > now + 0.9) {
+      // Latency ran away (long stall then burst): drop this chunk to
+      // pull playback back near real time instead of lagging seconds.
+      return;
+    }
+
     const source = ctx.createBufferSource();
     source.buffer = buffer;
-    source.connect(this.outputBoostNode || ctx.destination);
+    // 4ms fades at chunk edges kill the click/crackle where separately
+    // scheduled buffers butt against each other.
+    const fade = ctx.createGain();
+    const startAt = this.nextPlayTime;
+    const fadeDur = Math.min(0.004, buffer.duration / 4);
+    fade.gain.setValueAtTime(0, startAt);
+    fade.gain.linearRampToValueAtTime(1, startAt + fadeDur);
+    fade.gain.setValueAtTime(1, Math.max(startAt + fadeDur, startAt + buffer.duration - fadeDur));
+    fade.gain.linearRampToValueAtTime(0, startAt + buffer.duration);
+    source.connect(fade);
+    fade.connect(this.outputBoostNode || ctx.destination);
 
-    const now = ctx.currentTime;
-    if (this.nextPlayTime < now || this.nextPlayTime > now + 1.2) {
-      this.nextPlayTime = now + 0.035;
-    }
-    source.start(this.nextPlayTime);
+    source.start(startAt);
     this.nextPlayTime += buffer.duration;
   }
 
@@ -672,7 +733,19 @@ export class VoiceAudioEngine {
         const decoded = await ctx.decodeAudioData(arrayBuf);
         const src = ctx.createBufferSource();
         src.buffer = decoded;
-        src.connect(this.outputBoostNode || ctx.destination);
+        // Makeup gain for faint clips: normalize peak toward 0.9, capped
+        // at 4x so silence/noise is not blown up. The boost chain's
+        // compressor still guards against distortion.
+        let peak = 0;
+        const ch = decoded.getChannelData(0);
+        for (let i = 0; i < ch.length; i += 4) {
+          const a = Math.abs(ch[i]);
+          if (a > peak) peak = a;
+        }
+        const makeup = ctx.createGain();
+        makeup.gain.value = peak > 0.02 ? Math.max(1, Math.min(4, 0.9 / peak)) : 1;
+        src.connect(makeup);
+        makeup.connect(this.outputBoostNode || ctx.destination);
         this.activeBufferSource = src;
 
         const startedAt = ctx.currentTime;

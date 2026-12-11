@@ -1,9 +1,11 @@
 import { PushNotifications } from '@capacitor/push-notifications';
 import {
   VoiceBeamNative,
+  detectDeviceBrand,
   getRuntimePlatform,
   isNativeCapacitor,
   registerNativePushIfPermitted,
+  type DeviceBrand,
   type RuntimePlatform,
 } from './nativeBridge';
 
@@ -129,6 +131,54 @@ const WEB_PERMISSIONS: PermissionDefinition[] = [
     webInstructions: 'Click the tune/lock icon in your browser address bar → Site settings → Allow Microphone.',
   },
 ];
+
+// Brand-specific background/autostart steps. OEM skins kill closed apps
+// differently; the generic text sent users to menus their phone lacks.
+const BRAND_GUIDES: Record<DeviceBrand, Partial<Record<PermissionId, string>>> = {
+  infinix: {
+    autostart:
+      'Infinix (XOS): Phone Master → App management → Auto-start → enable VoiceBeam. Also Settings → Apps → VoiceBeam → allow background running / auto-launch if shown. Infinix kills closed apps aggressively — both switches matter.',
+    battery_optimization:
+      'Infinix (XOS): Settings → Battery → VoiceBeam → No restriction. Also Phone Master → Battery → allow VoiceBeam background running.',
+  },
+  xiaomi: {
+    autostart:
+      'Xiaomi (MIUI/HyperOS): Settings → Apps → VoiceBeam → Autostart ON. Also long-press VoiceBeam in Recents → lock it, and allow "Display pop-up windows while running in background" in app info if shown.',
+    battery_optimization:
+      'Xiaomi (MIUI/HyperOS): Settings → Apps → VoiceBeam → Battery saver → No restrictions.',
+  },
+  samsung: {
+    autostart:
+      'Samsung (One UI): Settings → Battery → Background usage limits → Never sleeping apps → add VoiceBeam. Samsung has no separate autostart switch; Never sleeping is the equivalent.',
+    battery_optimization:
+      'Samsung (One UI): Settings → Apps → VoiceBeam → Battery → Unrestricted, and add VoiceBeam to Battery → Background usage limits → Never sleeping apps.',
+  },
+  oppo: {
+    autostart:
+      'Oppo (ColorOS): Settings → Apps → VoiceBeam → Allow auto-launch ON, and Run in Background / Allow background running ON if shown.',
+    battery_optimization:
+      'Oppo (ColorOS): Settings → Battery → VoiceBeam → Allow background running, battery use Unrestricted.',
+  },
+  vivo: {
+    autostart:
+      'Vivo/iQOO (FuntouchOS/OriginOS): Settings → Apps → VoiceBeam → Autostart ON and Allow background running ON if shown. Also open Recents, long-press VoiceBeam → Lock it so it is not cleared.',
+    battery_optimization:
+      'Vivo/iQOO (FuntouchOS/OriginOS): Settings → Battery → Background power consumption management → VoiceBeam → Allow high background power consumption. Also Settings → Apps → VoiceBeam → Battery → Unrestricted if shown.',
+  },
+  generic: {
+    autostart:
+      'Open device Settings → Apps / Battery → Autostart (or App Launch) → Enable VoiceBeam.',
+    battery_optimization:
+      'Open Android Settings → Apps → VoiceBeam → Battery → Unrestricted.',
+  },
+};
+
+export async function getBrandInstructions(id: PermissionId): Promise<string | null> {
+  if (id !== 'autostart' && id !== 'battery_optimization') return null;
+  if (getRuntimePlatform() !== 'android') return null;
+  const brand = await detectDeviceBrand();
+  return BRAND_GUIDES[brand][id] || null;
+}
 
 export function getPlatformPermissions(
   platform: RuntimePlatform = getRuntimePlatform()
@@ -383,6 +433,7 @@ export async function openSystemSettingsForPermission(
   const platform = getRuntimePlatform();
   const def = getPlatformPermissions(platform).find((p) => p.id === id);
   const instructions =
+    (await getBrandInstructions(id)) ||
     def?.webInstructions ||
     'Open your device or browser settings and allow this permission for VoiceBeam.';
 

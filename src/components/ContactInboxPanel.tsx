@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Ban,
+  BellOff,
   BellRing,
   Check,
   ChevronDown,
+  Ear,
+  Flag,
   Hash,
   LogOut,
   MessageSquare,
@@ -10,7 +14,10 @@ import {
   Plus,
   Radio,
   Search,
+  Share2,
   Shield,
+  ShieldAlert,
+  Siren,
   Trash2,
   UserCheck,
   UserPlus,
@@ -53,6 +60,19 @@ interface ContactInboxPanelProps {
   onAcceptFriendRequest: (userId: string) => Promise<{ ok: boolean; error?: string }>;
   onDeclineFriendRequest: (userId: string) => Promise<void>;
   onRemoveFriend: (userId: string) => Promise<void>;
+  onMuteFriend?: (
+    userId: string,
+    hours: number
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onUnmuteFriend?: (userId: string) => Promise<{ ok: boolean; error?: string }>;
+  onBlockUser?: (userId: string) => Promise<{ ok: boolean; error?: string }>;
+  onReportUser?: (
+    userId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onPanic?: () => Promise<{ ok: boolean; error?: string }>;
+  emergencyContactIds?: string[];
+  onSetupEmergency?: () => void;
   onCreateChannel: (code: string) => Promise<{ ok: boolean; channelCode?: string; error?: string }>;
   onJoinChannel: (
     code: string
@@ -61,10 +81,22 @@ interface ContactInboxPanelProps {
   myChannelInvites?: ChannelInvite[];
   onRefreshChannels?: () => Promise<void>;
   onChannelAdminAction?: (
-    action: 'kick' | 'role' | 'invite' | 'respond' | 'mode' | 'delete',
+    action: 'kick' | 'role' | 'invite' | 'respond' | 'mode' | 'speakmode' | 'delete',
     payload: Record<string, string>
   ) => Promise<{ ok: boolean; channelCode?: string; error?: string }>;
 }
+
+const AVATAR_BG: Record<string, string> = {
+  orange: 'bg-orange-500 text-white border-orange-400',
+  red: 'bg-red-500 text-white border-red-400',
+  pink: 'bg-pink-500 text-white border-pink-400',
+  purple: 'bg-purple-500 text-white border-purple-400',
+  blue: 'bg-blue-500 text-white border-blue-400',
+  teal: 'bg-teal-500 text-white border-teal-400',
+  green: 'bg-green-600 text-white border-green-500',
+  amber: 'bg-amber-500 text-white border-amber-400',
+  zinc: 'bg-zinc-500 text-white border-zinc-400',
+};
 
 function getInitials(displayName: string, userId: string): string {
   const source = (displayName || userId || '?').trim();
@@ -111,6 +143,17 @@ function formatLastSeen(user: UserDirectoryEntry, nowMs: number): string {
   }
 }
 
+function formatMuteRemaining(untilTs: number, nowMs: number): string {
+  const diffMs = untilTs - nowMs;
+  if (diffMs <= 0) return '';
+  const totalMin = Math.ceil(diffMs / 60000);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (h <= 0) return `${m}m left`;
+  if (m === 0) return `${h}h left`;
+  return `${h}h ${m}m left`;
+}
+
 export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
   currentUserId,
   channelCode,
@@ -134,6 +177,13 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
   onAcceptFriendRequest,
   onDeclineFriendRequest,
   onRemoveFriend,
+  onMuteFriend,
+  onUnmuteFriend,
+  onBlockUser,
+  onReportUser,
+  onPanic,
+  emergencyContactIds = [],
+  onSetupEmergency,
   onCreateChannel,
   onJoinChannel,
   onLeaveChannel,
@@ -142,16 +192,35 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
   onChannelAdminAction,
 }) => {
   const [searchId, setSearchId] = useState('');
+  const [friendQuery, setFriendQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [requestBusyId, setRequestBusyId] = useState<string | null>(null);
   const [ringBusyId, setRingBusyId] = useState<string | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [safetyId, setSafetyId] = useState<string | null>(null);
+  const [confirmBlockId, setConfirmBlockId] = useState<string | null>(null);
+  const [safetyBusyId, setSafetyBusyId] = useState<string | null>(null);
+  const [panicProgress, setPanicProgress] = useState(0);
+  const [panicBusy, setPanicBusy] = useState(false);
+  const [mutePickerId, setMutePickerId] = useState<string | null>(null);
+  const [muteBusyId, setMuteBusyId] = useState<string | null>(null);
   const [confirmLeaveCode, setConfirmLeaveCode] = useState<string | null>(null);
   const [lookupResult, setLookupResult] = useState<UserLookupResult | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [feedbackOk, setFeedbackOk] = useState<string | null>(null);
 
   const [manageCode, setManageCode] = useState<string | null>(null);
+
+  // Friend search: filter inbox contacts by name or @ID (channel search
+  // intentionally not included).
+  const friendQueryClean = friendQuery.trim().toLowerCase().replace(/^@/, '');
+  const filteredFriends = friendQueryClean
+    ? friends.filter(
+        (f) =>
+          f.userId.toLowerCase().includes(friendQueryClean) ||
+          f.displayName.toLowerCase().includes(friendQueryClean)
+      )
+    : friends;
   const [inviteInputs, setInviteInputs] = useState<Record<string, string>>({});
   const [adminBusy, setAdminBusy] = useState(false);
   const [adminError, setAdminError] = useState<string | null>(null);
@@ -346,6 +415,102 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
     }
   };
 
+  // Emergency: press-and-hold 1.2s so it can never fire by accident.
+  const panicTimerRef = React.useRef<number | null>(null);
+  const panicStartRef = React.useRef(0);
+  const cancelPanicHold = () => {
+    if (panicTimerRef.current) {
+      window.clearInterval(panicTimerRef.current);
+      panicTimerRef.current = null;
+    }
+    setPanicProgress(0);
+  };
+  const startPanicHold = () => {
+    if (panicBusy || !onPanic) return;
+    if (emergencyContactIds.length === 0) {
+      // No chosen contacts yet: prompt setup instead of sending.
+      setFeedbackError('Choose your emergency contacts first (up to 5 friends).');
+      onSetupEmergency?.();
+      return;
+    }
+    panicStartRef.current = Date.now();
+    cancelPanicHold();
+    panicTimerRef.current = window.setInterval(() => {
+      const pct = Math.min(100, ((Date.now() - panicStartRef.current) / 1200) * 100);
+      setPanicProgress(pct);
+      if (pct >= 100) {
+        cancelPanicHold();
+        setPanicBusy(true);
+        void onPanic()
+          .then((res) => {
+            if (res.ok) showTimedOk('Emergency alert sent to your emergency contacts.');
+            else setFeedbackError(res.error || 'Emergency alert could not be sent.');
+          })
+          .finally(() => setPanicBusy(false));
+      }
+    }, 30);
+  };
+  useEffect(() => cancelPanicHold, []);
+
+  const handleBlock = async (uid: string) => {
+    setSafetyBusyId(uid);
+    try {
+      const res = await onBlockUser?.(uid);
+      if (res?.ok) {
+        setLookupResult((prev) =>
+          prev && prev.userId === uid ? { ...prev, relationStatus: 'blocked' } : prev
+        );
+        setSafetyId(null);
+        setConfirmBlockId(null);
+        showTimedOk(`Blocked @${uid}. They can no longer reach you.`);
+      } else {
+        setFeedbackError(res?.error || 'Could not block.');
+      }
+    } finally {
+      setSafetyBusyId(null);
+    }
+  };
+
+  const handleReport = async (uid: string, reason: string) => {
+    setSafetyBusyId(uid);
+    try {
+      const res = await onReportUser?.(uid, reason);
+      if (res?.ok) {
+        setLookupResult((prev) =>
+          prev && prev.userId === uid ? { ...prev, relationStatus: 'blocked' } : prev
+        );
+        setSafetyId(null);
+        showTimedOk(`Reported @${uid}. Thank you — our team will review.`);
+      } else {
+        setFeedbackError(res?.error || 'Could not report.');
+      }
+    } finally {
+      setSafetyBusyId(null);
+    }
+  };
+
+  const shareChannelInvite = async (code: string) => {
+    const url = `${window.location.origin}/?channel=${encodeURIComponent(code)}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: 'VoiceBeam channel invite',
+          text: `Join my VoiceBeam channel #${code}`,
+          url,
+        });
+        return;
+      }
+      throw new Error('no share');
+    } catch {
+      try {
+        await navigator.clipboard.writeText(url);
+        setAdminOk(`Invite link for #${code} copied.`);
+      } catch {
+        setAdminError('Could not copy invite link.');
+      }
+    }
+  };
+
   const handleChannelSubmit = async (mode: 'join' | 'create') => {
     const clean = normalizeInputChannel(channelInput);
     setChannelError(null);
@@ -388,7 +553,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
   };
 
   const runChannelAdminAction = async (
-    action: 'kick' | 'role' | 'invite' | 'respond' | 'mode' | 'delete',
+    action: 'kick' | 'role' | 'invite' | 'respond' | 'mode' | 'speakmode' | 'delete',
     payload: Record<string, string>,
     okMsg?: string
   ) => {
@@ -511,13 +676,20 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                     : lookupResult.relationStatus === 'outgoing_pending'
                       ? 'Request Pending'
                       : lookupResult.relationStatus === 'incoming_pending'
-                        ? 'Sent You Request'
+                      ? 'Sent You Request'
+                      : lookupResult.relationStatus === 'blocked'
+                        ? 'Blocked by you'
                         : 'Account Found'}
                 </p>
               </div>
             </div>
 
-            {lookupResult.relationStatus === 'accepted' ? (
+            {lookupResult.relationStatus === 'blocked' ? (
+              <span className="min-h-[38px] px-3 rounded-xl border border-red-300 dark:border-red-500/40 bg-white dark:bg-zinc-900 text-xs font-semibold text-red-600 dark:text-red-400 flex items-center gap-1.5 shrink-0">
+                <Ban className="w-3.5 h-3.5" />
+                Blocked
+              </span>
+            ) : lookupResult.relationStatus === 'accepted' ? (
               <button
                 type="button"
                 onClick={() => {
@@ -559,15 +731,27 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                disabled={requestBusyId === lookupResult.userId}
-                onClick={() => void handleSendRequest(lookupResult.userId)}
-                className="min-h-[38px] px-3 rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>{requestBusyId === lookupResult.userId ? 'Sending...' : 'Add Friend'}</span>
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={requestBusyId === lookupResult.userId}
+                  onClick={() => void handleSendRequest(lookupResult.userId)}
+                  className="min-h-[38px] px-3 rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>{requestBusyId === lookupResult.userId ? 'Sending...' : 'Add Friend'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={safetyBusyId === lookupResult.userId}
+                  onClick={() => void handleBlock(lookupResult.userId)}
+                  aria-label={`Block @${lookupResult.userId}`}
+                  title="Block"
+                  className="min-h-[38px] min-w-[38px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center cursor-pointer disabled:opacity-60"
+                >
+                  <Ban className="w-3.5 h-3.5" />
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -575,6 +759,89 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
 
       {/* 2. Scrollable Serial Inbox: Friend Requests -> Friends List -> Private Channels */}
       <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4">
+        {/* Emergency: chosen contacts (max 5) + hold-to-send button */}
+        <div className="rounded-2xl border border-red-200 dark:border-red-500/30 bg-red-50/60 dark:bg-red-950/20 p-2 space-y-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="shrink-0 text-[11px] font-bold uppercase tracking-wider text-red-700 dark:text-red-300">
+              Emergency ({emergencyContactIds.length}/5)
+            </span>
+            <button
+              type="button"
+              onClick={() => onSetupEmergency?.()}
+              aria-label="Edit emergency contacts"
+              className="flex-1 min-w-0 flex items-center gap-1 overflow-hidden cursor-pointer text-left"
+            >
+              {emergencyContactIds.length === 0 ? (
+                <span className="truncate text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  No contacts chosen yet
+                </span>
+              ) : (
+                emergencyContactIds.map((id) => {
+                  const f = friends.find((x) => x.userId === id);
+                  const name = f?.displayName || id;
+                  return (
+                    <span
+                      key={id}
+                      title={`${name} (@${id})`}
+                      className="flex min-w-0 items-center gap-1 rounded-full border border-red-300/70 dark:border-red-500/40 bg-white dark:bg-zinc-900 py-0.5 pl-0.5 pr-2"
+                    >
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-red-500/15 text-[9px] font-extrabold text-red-700 dark:text-red-300">
+                        {getInitials(name, id)}
+                      </span>
+                      <span className="max-w-[64px] truncate text-[11px] font-semibold text-zinc-800 dark:text-zinc-100">
+                        {name}
+                      </span>
+                    </span>
+                  );
+                })
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => onSetupEmergency?.()}
+              className="shrink-0 min-h-[32px] rounded-lg border border-red-300 dark:border-red-500/40 bg-white dark:bg-zinc-900 px-2.5 text-[11px] font-bold text-red-700 dark:text-red-300 cursor-pointer active:scale-[0.97] transition-all"
+            >
+              {emergencyContactIds.length === 0 ? 'Choose' : 'Edit'}
+            </button>
+          </div>
+        <button
+          type="button"
+          disabled={panicBusy}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            startPanicHold();
+          }}
+          onPointerUp={cancelPanicHold}
+          onPointerCancel={cancelPanicHold}
+          onLostPointerCapture={cancelPanicHold}
+          onContextMenu={(e) => e.preventDefault()}
+          style={{ touchAction: 'none' }}
+          aria-label={
+            emergencyContactIds.length > 0
+              ? `Hold to send emergency alert to ${emergencyContactIds.length} chosen contacts`
+              : 'Set up emergency contacts'
+          }
+          className="relative w-full min-h-[48px] overflow-hidden rounded-2xl border border-red-300 dark:border-red-500/50 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 active:scale-[0.99] transition-all cursor-pointer select-none disabled:opacity-60"
+        >
+          <span
+            className="absolute inset-y-0 left-0 bg-red-500/25 transition-[width] duration-75"
+            style={{ width: `${panicProgress}%` }}
+          />
+          <span className="relative flex items-center justify-center gap-2 px-3 text-xs font-bold">
+            <Siren className="w-4 h-4 shrink-0" />
+            <span className="truncate">
+              {panicBusy
+                ? 'Sending emergency alert...'
+                : panicProgress > 0
+                  ? 'Keep holding...'
+                  : emergencyContactIds.length > 0
+                    ? `Hold for Emergency — alerts ${emergencyContactIds.length}/5 chosen`
+                    : 'Set up Emergency contacts (max 5)'}
+            </span>
+          </span>
+        </button>
+        </div>
         {/* Pending Friend Requests (Incoming + Outgoing) */}
         {(incomingRequests.length > 0 || outgoingRequests.length > 0) && (
           <div className="space-y-2">
@@ -619,6 +886,16 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                         className="min-h-[36px] min-w-[36px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center cursor-pointer disabled:opacity-60"
                       >
                         <X className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={safetyBusyId === req.userId}
+                        onClick={() => void handleBlock(req.userId)}
+                        aria-label={`Block @${req.userId}`}
+                        title="Block"
+                        className="min-h-[36px] min-w-[36px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center cursor-pointer disabled:opacity-60"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
@@ -680,6 +957,30 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
             )}
           </div>
 
+          {friends.length > 1 && (
+            <div className="relative">
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
+              <input
+                type="text"
+                value={friendQuery}
+                onChange={(e) => setFriendQuery(e.target.value)}
+                placeholder="Search friends by name or @ID"
+                aria-label="Search friends by name or ID"
+                className="w-full min-w-0 min-h-[42px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 pl-9 pr-10 py-2 text-sm text-zinc-950 dark:text-zinc-100 focus:border-orange-500 focus:outline-none"
+              />
+              {friendQuery.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setFriendQuery('')}
+                  aria-label="Clear friend search"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          )}
+
           {friends.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 p-4 text-center space-y-1.5">
               <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
@@ -690,12 +991,19 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                 them. Quick Voice, Ring, and Live controls unlock here once accepted.
               </p>
             </div>
+          ) : filteredFriends.length === 0 ? (
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 text-center py-3">
+              No friend matches &ldquo;{friendQuery.trim()}&rdquo;
+            </p>
           ) : (
-            friends.map((u) => {
+            filteredFriends.map((u) => {
               const active = targetType === 'direct' && targetUserId === u.userId;
               const isRinging = activeRingUserId === u.userId;
               const isRingBusy = ringBusyId === u.userId;
               const isConfirmingRemove = confirmRemoveId === u.userId;
+              const mutedUntil =
+                u.mutedUntil && u.mutedUntil > nowMs ? u.mutedUntil : null;
+              const isMutePickerOpen = mutePickerId === u.userId;
 
               const threadMsgs = messages.filter(
                 (m) =>
@@ -732,9 +1040,11 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                         className={`w-10 h-10 rounded-xl border font-display text-xs font-extrabold flex items-center justify-center shrink-0 ${
                           u.isTalking
                             ? 'bg-orange-500 text-zinc-950 border-orange-400'
-                            : u.online
-                              ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/40'
-                              : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800'
+                            : u.avatarColor && AVATAR_BG[u.avatarColor]
+                              ? AVATAR_BG[u.avatarColor]
+                              : u.online
+                                ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/40'
+                                : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800'
                         }`}
                       >
                         {getInitials(u.displayName, u.userId)}
@@ -764,8 +1074,24 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                             ·
                           </span>
                           <span className="text-zinc-500 dark:text-zinc-400">{lastSeenLabel}</span>
+                          {mutedUntil && (
+                            <>
+                              <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">
+                                ·
+                              </span>
+                              <span className="inline-flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400">
+                                <BellOff className="w-3 h-3 shrink-0" />
+                                Muted · {formatMuteRemaining(mutedUntil, nowMs)}
+                              </span>
+                            </>
+                          )}
                         </div>
 
+                        {u.bio ? (
+                          <p className="mt-0.5 text-[11px] text-zinc-600 dark:text-zinc-300 truncate">
+                            {u.bio}
+                          </p>
+                        ) : null}
                         <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400 truncate tabular-nums">
                           {lastMsg
                             ? `${lastMsg.senderId === currentUserId ? 'You' : u.displayName}: ${Math.max(1, Math.round(lastMsg.durationMs / 1000))}s voice · ${formatShortTime(lastMsg.createdAt)}${threadMsgs.length > 1 ? ` · ${threadMsgs.length} clips` : ''}`
@@ -778,20 +1104,155 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
 
                     <button
                       type="button"
-                      onClick={() =>
-                        setConfirmRemoveId((curr) => (curr === u.userId ? null : u.userId))
+                      disabled={muteBusyId === u.userId}
+                      onClick={() => {
+                        if (mutedUntil) {
+                          setMuteBusyId(u.userId);
+                          void onUnmuteFriend?.(u.userId).finally(() =>
+                            setMuteBusyId(null)
+                          );
+                        } else {
+                          setMutePickerId((curr) => (curr === u.userId ? null : u.userId));
+                        }
+                      }}
+                      aria-label={
+                        mutedUntil ? `Unmute @${u.userId}` : `Mute @${u.userId} voice`
                       }
-                      aria-label={`Remove @${u.userId}`}
-                      title={`Remove @${u.userId}`}
+                      title={
+                        mutedUntil
+                          ? `Unmute @${u.userId}`
+                          : `Mute @${u.userId} voice (ring still plays)`
+                      }
+                      className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 disabled:opacity-60 ${
+                        mutedUntil
+                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                          : isMutePickerOpen
+                            ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200'
+                            : 'text-zinc-400 hover:text-amber-600 dark:hover:text-amber-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <BellOff className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSafetyId((curr) => (curr === u.userId ? null : u.userId));
+                        setConfirmRemoveId(null);
+                        setConfirmBlockId(null);
+                      }}
+                      aria-label={`Safety actions for @${u.userId}`}
+                      title="Report, block or remove"
                       className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 ${
-                        isConfirmingRemove
+                        safetyId === u.userId
                           ? 'bg-red-500/15 text-red-600 dark:text-red-400'
                           : 'text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
                       }`}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <ShieldAlert className="w-3.5 h-3.5" />
                     </button>
                   </div>
+
+                  {isMutePickerOpen && !mutedUntil && (
+                    <div className="flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/70 px-2.5 py-2">
+                      <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300 truncate">
+                        Mute voice
+                      </span>
+                      <div className="flex items-center gap-1.5 ml-auto shrink-0">
+                        {[2, 6, 8, 12].map((h) => (
+                          <button
+                            key={h}
+                            type="button"
+                            disabled={muteBusyId === u.userId}
+                            onClick={() => {
+                              setMuteBusyId(u.userId);
+                              void onMuteFriend?.(u.userId, h)
+                                .then((res) => {
+                                  if (res?.ok) setMutePickerId(null);
+                                })
+                                .finally(() => setMuteBusyId(null));
+                            }}
+                            className="min-h-[32px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-bold text-zinc-800 dark:text-zinc-200 hover:border-amber-500 hover:text-amber-600 dark:hover:text-amber-400 cursor-pointer disabled:opacity-60"
+                          >
+                            {h}h
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {safetyId === u.userId && (
+                    <div className="space-y-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/70 px-2.5 py-2.5">
+                      <p className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">
+                        Report @{u.userId}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            ['spam', 'Spam'],
+                            ['harassment', 'Harassment'],
+                            ['abuse', 'Abuse'],
+                            ['impersonation', 'Impersonation'],
+                            ['other', 'Other'],
+                          ] as const
+                        ).map(([reason, label]) => (
+                          <button
+                            key={reason}
+                            type="button"
+                            disabled={safetyBusyId === u.userId}
+                            onClick={() => void handleReport(u.userId, reason)}
+                            className="min-h-[34px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 hover:border-red-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer disabled:opacity-60 flex items-center gap-1"
+                          >
+                            <Flag className="w-3 h-3" />
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      {confirmBlockId === u.userId ? (
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-red-300 dark:border-red-500/40 bg-red-50 dark:bg-red-950/40 px-2.5 py-2">
+                          <span className="text-[11px] font-medium text-red-700 dark:text-red-300 min-w-0">
+                            Block @{u.userId}? They cannot reach you at all.
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={safetyBusyId === u.userId}
+                              onClick={() => void handleBlock(u.userId)}
+                              className="min-h-[34px] px-2.5 rounded-lg bg-red-600 text-[11px] font-bold text-white hover:bg-red-500 cursor-pointer disabled:opacity-60"
+                            >
+                              Block
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmBlockId(null)}
+                              className="min-h-[34px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmBlockId(u.userId)}
+                            className="min-h-[38px] rounded-lg border border-red-300 dark:border-red-500/40 bg-white dark:bg-zinc-900 text-[11px] font-bold text-red-600 dark:text-red-400 cursor-pointer flex items-center justify-center gap-1.5"
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                            Block
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemoveId(u.userId)}
+                            className="min-h-[38px] rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer flex items-center justify-center gap-1.5"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Remove friend
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {isConfirmingRemove && (
                     <div className="flex items-center justify-between gap-2 rounded-xl border border-red-300 dark:border-red-500/40 bg-red-50 dark:bg-red-950/40 px-2.5 py-2">
@@ -1047,8 +1508,14 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                           <Hash className="w-4 h-4 text-orange-500" />
                         </div>
                         <div className="min-w-0">
-                          <p className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-100 truncate">
-                            {ch.code}
+                          <p className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-100 truncate flex items-center gap-1.5">
+                            <span className="truncate">{ch.code}</span>
+                            {ch.speakMode === 'listen_only' && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-zinc-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[9px] font-bold text-zinc-600 dark:text-zinc-300 shrink-0">
+                                <Ear className="w-2.5 h-2.5" />
+                                Listen-only
+                              </span>
+                            )}
                           </p>
                           <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate tabular-nums">
                             {lastChMsg
@@ -1154,6 +1621,43 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                           }
                         />
                       </div>
+
+                      {/* Listen-only */}
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                            Listen-only
+                          </p>
+                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                            {ch.speakMode === 'listen_only'
+                              ? 'Only admins can speak or ring'
+                              : 'Every member can speak'}
+                          </p>
+                        </div>
+                        <ToggleSwitch
+                          checked={ch.speakMode === 'listen_only'}
+                          disabled={
+                            adminBusy || (ch.myRole !== 'owner' && ch.myRole !== 'admin')
+                          }
+                          ariaLabel={`Listen-only #${ch.code}`}
+                          onClick={() =>
+                            void runChannelAdminAction('speakmode', {
+                              code: ch.code,
+                              speakMode:
+                                ch.speakMode === 'listen_only' ? 'normal' : 'listen_only',
+                            })
+                          }
+                        />
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => void shareChannelInvite(ch.code)}
+                        className="w-full min-h-[38px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer flex items-center justify-center gap-1.5"
+                      >
+                        <Share2 className="w-3.5 h-3.5 text-orange-500" />
+                        Share invite link
+                      </button>
 
                       {/* Members */}
                       <div className="space-y-1">

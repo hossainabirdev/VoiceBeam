@@ -12,6 +12,9 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.audiofx.LoudnessEnhancer
+import android.os.Handler
+import android.os.Looper
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -61,6 +64,9 @@ class VoicePlaybackForegroundService : Service() {
     private var savedMusicVolume: Int? = null
     private var savedAlarmVolume: Int? = null
     private var savedMode: Int? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var currentMsgId: String = ""
+    private var currentTargetType: String = "direct"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -84,6 +90,8 @@ class VoicePlaybackForegroundService : Service() {
         } else if (action == ACTION_PLAY_VOICE_CLIP) {
             val audioUrl = intent?.getStringExtra(EXTRA_AUDIO_URL) ?: ""
             val toneId = intent?.getStringExtra(EXTRA_TONE_ID) ?: "chime"
+            currentMsgId = intent?.getStringExtra(EXTRA_MSG_ID) ?: ""
+            currentTargetType = intent?.getStringExtra(EXTRA_TARGET_TYPE) ?: "direct"
             playIncomingVoiceClipLoudly(audioUrl, toneId)
         }
 
@@ -175,29 +183,35 @@ class VoicePlaybackForegroundService : Service() {
             .build()
     }
 
-    private fun boostSpeakerAndAcquireFocus(useRingStream: Boolean): Boolean {
+    private fun boostSpeakerAndAcquireFocus(
+        useRingStream: Boolean,
+        forceAlarmStream: Boolean = false
+    ): Boolean {
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (savedMode == null) savedMode = am.mode
         am.mode = AudioManager.MODE_NORMAL
         @Suppress("DEPRECATION")
         am.isSpeakerphoneOn = true
 
-        val useAlarm = shouldUseAlarmStream(am)
-        val streamType = when {
-            useAlarm -> AudioManager.STREAM_ALARM
-            useRingStream -> AudioManager.STREAM_RING
-            else -> AudioManager.STREAM_MUSIC
-        }
-        val maxVol = am.getStreamMaxVolume(streamType)
-        when (streamType) {
-            AudioManager.STREAM_ALARM -> if (savedAlarmVolume == null) savedAlarmVolume = am.getStreamVolume(AudioManager.STREAM_ALARM)
-            AudioManager.STREAM_RING -> if (savedRingVolume == null) savedRingVolume = am.getStreamVolume(AudioManager.STREAM_RING)
-            else -> if (savedMusicVolume == null) savedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        }
-        try {
-            am.setStreamVolume(streamType, maxVol, 0)
-        } catch (_: Throwable) {
-            // DND policy restricted; alarm attributes still attempt bypass where OEM permits
+        // Voice clips always use the alarm stream: on many phones the media
+        // stream is capped quieter (faint closed-app voice), while alarm is
+        // the loudest path and bypasses silent/DND like a real alarm.
+        val useAlarm = forceAlarmStream || shouldUseAlarmStream(am)
+        // Raise every stream playback could land on to max; previous values
+        // are saved once and restored in restoreAudioState().
+        if (savedAlarmVolume == null) savedAlarmVolume = am.getStreamVolume(AudioManager.STREAM_ALARM)
+        if (savedRingVolume == null) savedRingVolume = am.getStreamVolume(AudioManager.STREAM_RING)
+        if (savedMusicVolume == null) savedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        for (stream in intArrayOf(
+            AudioManager.STREAM_ALARM,
+            AudioManager.STREAM_RING,
+            AudioManager.STREAM_MUSIC
+        )) {
+            try {
+                am.setStreamVolume(stream, am.getStreamMaxVolume(stream), 0)
+            } catch (_: Throwable) {
+                // DND policy restricted; alarm attributes still attempt bypass where OEM permits
+            }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -232,6 +246,7 @@ class VoicePlaybackForegroundService : Service() {
         "spark" -> R.raw.tone_spark
         "trill" -> R.raw.tone_trill
         "bird" -> R.raw.tone_bird
+        "emergency" -> R.raw.tone_emergency
         else -> R.raw.tone_chime
     }
 
@@ -270,6 +285,7 @@ class VoicePlaybackForegroundService : Service() {
                     true
                 }
                 prepare()
+                attachLoudnessBoost(this)
                 if (playbackGen.get() == myGen) {
                     start()
                 } else {
@@ -287,7 +303,7 @@ class VoicePlaybackForegroundService : Service() {
     private fun playIncomingVoiceClipLoudly(rawUrl: String, toneId: String = "chime") {
         val myGen = playbackGen.incrementAndGet()
         stopPlaybackOnly()
-        val useAlarm = boostSpeakerAndAcquireFocus(useRingStream = false)
+        val useAlarm = boostSpeakerAndAcquireFocus(useRingStream = false, forceAlarmStream = true)
         startShortAlertVibration()
 
         if (rawUrl.isBlank()) {
@@ -337,7 +353,9 @@ class VoicePlaybackForegroundService : Service() {
                     setOnCompletionListener {
                         tmpFile.delete()
                         if (playbackGen.get() == myGen) {
-                            stopAllAndFinish()
+                            // Receiver listened (closed-app auto-play counts):
+                            // direct clips disappear for both sides.
+                            reportHeardAndFinish()
                         }
                     }
                     setOnErrorListener { _, _, _ ->
@@ -348,6 +366,7 @@ class VoicePlaybackForegroundService : Service() {
                         true
                     }
                     prepare()
+                    attachLoudnessBoost(this)
                     if (playbackGen.get() == myGen) {
                         start()
                     } else {
@@ -396,7 +415,74 @@ class VoicePlaybackForegroundService : Service() {
         }
     }
 
+    /** +12 dB loudness enhancement on the player's audio session. */
+    private fun attachLoudnessBoost(player: MediaPlayer) {
+        try {
+            loudnessEnhancer?.release()
+            loudnessEnhancer = LoudnessEnhancer(player.audioSessionId).apply {
+                setTargetGain(1200)
+                enabled = true
+            }
+        } catch (_: Throwable) {
+            // Some OEMs reject audio effects; stream max + alarm path remain.
+            loudnessEnhancer = null
+        }
+    }
+
+    /**
+     * Disappearing voice: after a direct clip finishes auto-playing, tell
+     * the server the receiver heard it so it is deleted for both sides.
+     * Channel clips and failed playback (tone fallback) never report.
+     */
+    private fun reportHeardAndFinish() {
+        val msgId = currentMsgId
+        if (currentTargetType != "direct" || msgId.isBlank()) {
+            stopAllAndFinish()
+            return
+        }
+        executor.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                val url = "$WORKER_ORIGIN/api/voice/heard"
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("X-Requested-With", "VoiceBeam")
+                    val cookies = try {
+                        CookieManager.getInstance().getCookie(url)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (!cookies.isNullOrBlank()) {
+                        setRequestProperty("Cookie", cookies)
+                    }
+                }
+                val safeId = msgId.replace("\\", "").replace("\"", "")
+                conn.outputStream.use { it.write("{\"id\":\"$safeId\"}".toByteArray()) }
+                conn.responseCode
+            } catch (_: Throwable) {
+                // Clip stays on server; next manual play will clear it.
+            } finally {
+                try {
+                    conn?.disconnect()
+                } catch (_: Throwable) {
+                    // ignore
+                }
+            }
+            Handler(Looper.getMainLooper()).post { stopAllAndFinish() }
+        }
+    }
+
     private fun stopPlaybackOnly() {
+        try {
+            loudnessEnhancer?.release()
+        } catch (_: Throwable) {
+            // ignore
+        }
+        loudnessEnhancer = null
         try {
             mediaPlayer?.stop()
         } catch (_: Throwable) {

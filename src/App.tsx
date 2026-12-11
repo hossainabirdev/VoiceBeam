@@ -5,8 +5,8 @@ import {
   BellOff,
   BellRing,
   Check,
-  Copy,
   Download,
+  Ear,
   Hash,
   Mic,
   MicOff,
@@ -14,6 +14,8 @@ import {
   Radio,
   Send,
   Settings,
+  Share2,
+  Siren,
   Sun,
   Trash2,
   User,
@@ -32,7 +34,7 @@ import { SettingsModal, type LastFcmSendStatus } from './components/SettingsModa
 import { VoiceMessageRow } from './components/VoiceMessageRow';
 import { useTheme } from './hooks/useTheme';
 import { useWebPush } from './hooks/useWebPush';
-import { apiFetch } from './lib/api';
+import { apiFetch, apiFetchRetry } from './lib/api';
 import {
   VoiceBeamNative,
   initNativeBridge,
@@ -56,6 +58,7 @@ import type {
   ChannelSummary,
   FriendRequestEntry,
   LiveSpeaker,
+  QuietHoursSettings,
   RingToneId,
   UserDirectoryEntry,
   UserLookupResult,
@@ -84,6 +87,51 @@ function getUrlDirectParam(): string {
     .replace(/^@+/, '')
     .replace(/[^A-Z0-9_-]/g, '')
     .slice(0, 20);
+}
+
+type PendingInvite =
+  | { kind: 'friend'; code: string }
+  | { kind: 'channel'; code: string };
+
+const PENDING_INVITE_KEY = 'voicebeam_pending_invite';
+
+function readPendingInvite(): PendingInvite | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const invite = params.get('invite');
+    if (invite && invite.length <= 512) {
+      const pending: PendingInvite = { kind: 'friend', code: invite };
+      localStorage.setItem(PENDING_INVITE_KEY, JSON.stringify(pending));
+      return pending;
+    }
+    const channel = getUrlChannelParam();
+    if (channel) {
+      const pending: PendingInvite = { kind: 'channel', code: channel };
+      localStorage.setItem(PENDING_INVITE_KEY, JSON.stringify(pending));
+      return pending;
+    }
+    const raw = localStorage.getItem(PENDING_INVITE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as PendingInvite;
+      if (
+        (parsed.kind === 'friend' && typeof parsed.code === 'string' && parsed.code) ||
+        (parsed.kind === 'channel' && typeof parsed.code === 'string' && parsed.code)
+      ) {
+        return parsed;
+      }
+    }
+  } catch {
+    // storage unavailable: invite simply will not persist across login
+  }
+  return null;
+}
+
+function clearPendingInviteStorage() {
+  try {
+    localStorage.removeItem(PENDING_INVITE_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 export default function App() {
@@ -115,6 +163,33 @@ export default function App() {
     toneLabel?: string;
   } | null>(null);
   const [incomingAlert, setIncomingAlert] = useState<VoiceMessage | null>(null);
+  const [incomingPanic, setIncomingPanic] = useState<{
+    senderId: string;
+    senderName: string;
+  } | null>(null);
+  const [emergencyContacts, setEmergencyContacts] = useState<string[]>([]);
+  const [quietHours, setQuietHours] = useState<QuietHoursSettings>({
+    enabled: false,
+    startMin: 23 * 60,
+    endMin: 7 * 60,
+    tzOffsetMin: -new Date().getTimezoneOffset(),
+  });
+  const [busyMode, setBusyMode] = useState(false);
+  const [busyReply, setBusyReply] = useState<{
+    senderId: string;
+    senderName: string;
+  } | null>(null);
+  const [pendingInvite, setPendingInvite] = useState<PendingInvite | null>(() =>
+    readPendingInvite()
+  );
+  const [invitePreview, setInvitePreview] = useState<{
+    userId: string;
+    displayName: string;
+    relationStatus: string;
+  } | null>(null);
+  const [invitePromptError, setInvitePromptError] = useState<string | null>(null);
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [sessionLoaded, setSessionLoaded] = useState(false);
 
   const [txMode, setTxMode] = useState<'live' | 'ptt' | 'note' | 'ring'>('live');
   const [selectedRingTone, setSelectedRingTone] = useState<RingToneId>(() => {
@@ -150,12 +225,20 @@ export default function App() {
   const [boostLevel, setBoostLevel] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem('voicebeam_boost'));
-      return saved === 1.5 || saved === 2.5 || saved === 3.5 ? saved : 3.5;
+      return saved >= 1 && saved <= 3.5 ? saved : 3.5;
     } catch {
       return 3.5;
     }
   });
   const [autoClearPlayed, setAutoClearPlayed] = useState(true);
+  const [sentGain, setSentGain] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('voicebeam_sent_gain'));
+      return saved >= 0.5 && saved <= 3 ? saved : 1.8;
+    } catch {
+      return 1.8;
+    }
+  });
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const [wakeLockError, setWakeLockError] = useState<string | null>(null);
   const [lastFcmSend, setLastFcmSend] = useState<LastFcmSendStatus | null>(null);
@@ -179,6 +262,7 @@ export default function App() {
   const audioArmedRef = useRef(audioArmed);
   const lockStandbyRef = useRef(lockStandby);
   const autoClearRef = useRef(autoClearPlayed);
+  const sentGainRef = useRef(sentGain);
   const lastMicUiRef = useRef(0);
   const lastLiveRxAtRef = useRef<Map<string, number>>(new Map());
   const playedPushIdsRef = useRef<Set<string>>(new Set());
@@ -214,6 +298,8 @@ export default function App() {
   const channelCodeRef = useRef(channelCode);
   const friendsRef = useRef(friends);
   const channelsRef = useRef(channels);
+  const quietHoursRef = useRef(quietHours);
+  const busyModeRef = useRef(busyMode);
   const feedBottomRef = useRef<HTMLDivElement | null>(null);
 
   const currentUserId = authUser?.userId || '';
@@ -256,6 +342,15 @@ export default function App() {
   }, [autoClearPlayed]);
 
   useEffect(() => {
+    sentGainRef.current = sentGain;
+    try {
+      localStorage.setItem('voicebeam_sent_gain', String(sentGain));
+    } catch {
+      // ignore storage quota
+    }
+  }, [sentGain]);
+
+  useEffect(() => {
     txModeRef.current = txMode;
   }, [txMode]);
 
@@ -270,6 +365,43 @@ export default function App() {
     channelsRef.current = channels;
   }, [friends, channels]);
 
+  useEffect(() => {
+    quietHoursRef.current = quietHours;
+  }, [quietHours]);
+
+  useEffect(() => {
+    busyModeRef.current = busyMode;
+  }, [busyMode]);
+
+  // Busy reply banner auto-dismisses.
+  useEffect(() => {
+    if (!busyReply) return;
+    const t = window.setTimeout(() => setBusyReply(null), 6000);
+    return () => window.clearTimeout(t);
+  }, [busyReply]);
+
+  // Quiet hours: voice + ring land silently, no speaker blast.
+  // Emergency panic always overrides.
+  const isQuietNow = useCallback((): boolean => {
+    const q = quietHoursRef.current;
+    if (!q.enabled || q.startMin === q.endMin) return false;
+    const now = new Date();
+    const localMin = now.getHours() * 60 + now.getMinutes();
+    if (q.startMin < q.endMin) {
+      return localMin >= q.startMin && localMin < q.endMin;
+    }
+    return localMin >= q.startMin || localMin < q.endMin;
+  }, []);
+
+  // Temporary per-contact mute: sender's VOICE clips/live never auto-play
+  // while muted (clip lands silently in inbox). Ring Ping is NOT muted —
+  // ringtone still plays normally, even closed-app.
+  const isSenderMuted = useCallback((senderId?: string): boolean => {
+    if (!senderId) return false;
+    const f = friendsRef.current.find((x) => x.userId === senderId);
+    return Boolean(f?.mutedUntil && f.mutedUntil > Date.now());
+  }, []);
+
   const markClipCleared = useCallback((msgId: string) => {
     if (!msgId) return;
     clearedIdsRef.current.add(msgId);
@@ -281,6 +413,27 @@ export default function App() {
     }
     setMessages((prev) => prev.filter((m) => m.id !== msgId));
   }, []);
+
+  // Disappearing voice (direct only): once the RECEIVER has listened, the
+  // clip is deleted server-side for both sides. The sender replaying their
+  // own clip never triggers this (senderId check), channel clips excluded.
+  const deleteHeardDirectClip = useCallback(
+    (msg: { id: string; targetType: VoiceTargetType; senderId: string; targetUserId?: string }) => {
+      if (!authUser) return;
+      if (msg.targetType !== 'direct') return;
+      if (msg.senderId === authUser.userId) return;
+      if (msg.targetUserId && msg.targetUserId !== authUser.userId) return;
+      setMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      setIncomingAlert((curr) => (curr?.id === msg.id ? null : curr));
+      void apiFetch('/api/voice/heard', {
+        method: 'POST',
+        body: JSON.stringify({ id: msg.id }),
+      }).catch(() => {
+        // Server copy may remain until next play; local list already clean.
+      });
+    },
+    [authUser]
+  );
 
   // Verify existing HttpOnly session on boot
   useEffect(() => {
@@ -377,6 +530,7 @@ export default function App() {
         () => {
           setPlayingId((curr) => (curr === message.id ? null : curr));
           setPlayProgress(0);
+          deleteHeardDirectClip(message);
           if (clearAfter && autoClearRef.current) {
             markClipCleared(message.id);
           }
@@ -388,7 +542,7 @@ export default function App() {
         }
       );
     },
-    [playingId, markClipCleared]
+    [playingId, markClipCleared, deleteHeardDirectClip]
   );
 
   useEffect(() => {
@@ -444,10 +598,22 @@ export default function App() {
         return;
       }
 
+      if (payload.type === 'sw:incoming-panic') {
+        navigator.vibrate?.([400, 100, 400, 100, 400, 100, 600]);
+        void voiceEngine.playEmergencyTone();
+        setIncomingPanic({
+          senderId: payload.senderId || '',
+          senderName: payload.senderName || 'Friend',
+        });
+        return;
+      }
+
       if (payload.type === 'sw:incoming-ring') {
         const toneId = normalizeRingToneId(payload.toneId);
-        navigator.vibrate?.([220, 70, 220, 70, 220]);
-        void voiceEngine.playRingBell(toneId);
+        if (!isQuietNow()) {
+          navigator.vibrate?.([220, 70, 220, 70, 220]);
+          void voiceEngine.playRingBell(toneId);
+        }
         const tType: VoiceTargetType = payload.targetType === 'channel' ? 'channel' : 'direct';
         setIncomingRing({
           senderId: payload.senderId || '',
@@ -505,6 +671,13 @@ export default function App() {
             () => {
               setPlayingId((curr) => (curr === playKey ? null : curr));
               setPlayProgress(0);
+              if (payload.msgId && payload.senderId) {
+                deleteHeardDirectClip({
+                  id: payload.msgId,
+                  targetType: payload.targetType === 'channel' ? 'channel' : 'direct',
+                  senderId: payload.senderId,
+                });
+              }
               if (autoClearRef.current && payload.msgId) {
                 markClipCleared(payload.msgId);
               }
@@ -539,6 +712,13 @@ export default function App() {
             () => {
               setPlayingId((curr) => (curr === msgId ? null : curr));
               setPlayProgress(0);
+              if (payload.senderId) {
+                deleteHeardDirectClip({
+                  id: msgId,
+                  targetType: payload.targetType === 'channel' ? 'channel' : 'direct',
+                  senderId: payload.senderId,
+                });
+              }
               if (autoClearRef.current) {
                 markClipCleared(msgId);
               }
@@ -557,7 +737,7 @@ export default function App() {
     return () => {
       navigator.serviceWorker.removeEventListener('message', onSwMessage);
     };
-  }, [authUser, markClipCleared]);
+  }, [authUser, markClipCleared, deleteHeardDirectClip, isQuietNow]);
 
   // Native Capacitor bridge (FCM / CallStyle / iOS CallKit actions)
   useEffect(() => {
@@ -598,6 +778,16 @@ export default function App() {
           return;
         }
 
+        if (payload.action === 'incoming_panic') {
+          navigator.vibrate?.([400, 100, 400, 100, 400, 100, 600]);
+          setIncomingPanic({
+            senderId: payload.senderId || '',
+            senderName: payload.senderName || 'Friend',
+          });
+          void voiceEngine.playEmergencyTone();
+          return;
+        }
+
         if (payload.action === 'incoming_ring') {
           const toneId = normalizeRingToneId(payload.toneId);
           setIncomingRing({
@@ -607,7 +797,7 @@ export default function App() {
             channelCode: payload.channelCode,
             toneId,
           });
-          void voiceEngine.playRingBell(toneId);
+          if (!isQuietNow()) void voiceEngine.playRingBell(toneId);
           return;
         }
 
@@ -622,6 +812,13 @@ export default function App() {
               () => {
                 setPlayingId((curr) => (curr === clipId ? null : curr));
                 setPlayProgress(0);
+                if (payload.msgId && payload.senderId) {
+                  deleteHeardDirectClip({
+                    id: payload.msgId,
+                    targetType: payload.targetType === 'channel' ? 'channel' : 'direct',
+                    senderId: payload.senderId,
+                  });
+                }
                 if (autoClearRef.current && payload.msgId) {
                   markClipCleared(payload.msgId);
                 }
@@ -635,7 +832,7 @@ export default function App() {
         }
       },
     });
-  }, [authUser, markClipCleared]);
+  }, [authUser, markClipCleared, deleteHeardDirectClip, isQuietNow]);
 
   // Authenticated WebSocket connection
   useEffect(() => {
@@ -689,6 +886,7 @@ export default function App() {
                 ? data.channelCode
                 : nextChannels[0]?.code || '';
 
+            setSessionLoaded(true);
             setFriends(nextFriends);
             setIncomingRequests(nextIncoming);
             setOutgoingRequests(nextOutgoing);
@@ -697,6 +895,37 @@ export default function App() {
               Array.isArray(data.myInvites) ? (data.myInvites as ChannelInvite[]) : []
             );
             setChannelCode(nextChannelCode);
+            if (data.quietHours && typeof data.quietHours === 'object') {
+              setQuietHours(data.quietHours as QuietHoursSettings);
+            }
+            if (typeof data.busyMode === 'boolean') {
+              setBusyMode(data.busyMode);
+            }
+            if (typeof data.bio === 'string' || typeof data.avatarColor === 'string') {
+              setAuthUser((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      displayName:
+                        typeof data.displayName === 'string' && data.displayName
+                          ? data.displayName
+                          : prev.displayName,
+                      bio: typeof data.bio === 'string' ? data.bio : prev.bio,
+                      avatarColor:
+                        typeof data.avatarColor === 'string'
+                          ? data.avatarColor
+                          : prev.avatarColor,
+                    }
+                  : prev
+              );
+            }
+            if (Array.isArray(data.emergencyContacts)) {
+              setEmergencyContacts(
+                (data.emergencyContacts as unknown[]).filter(
+                  (id): id is string => typeof id === 'string'
+                )
+              );
+            }
 
             const incomingMsgs = (Array.isArray(data.messages) ? data.messages : []) as VoiceMessage[];
             setMessages(
@@ -820,6 +1049,9 @@ export default function App() {
             const missedAlerts = incomingMsgs.filter(
               (m) =>
                 m.senderId !== authUser.userId &&
+                !isSenderMuted(m.senderId) &&
+                !isQuietNow() &&
+                !busyModeRef.current &&
                 m.kind === 'voice' &&
                 m.createdAt >= recentCutoff &&
                 !clearedIdsRef.current.has(m.id) &&
@@ -879,6 +1111,12 @@ export default function App() {
             return;
           }
 
+          if (data.type === 'voice:deleted' && data.id) {
+            setMessages((prev) => prev.filter((m) => m.id !== data.id));
+            setIncomingAlert((curr) => (curr?.id === data.id ? null : curr));
+            return;
+          }
+
           if (data.type === 'messages:sync') {
             const incomingMsgs = (Array.isArray(data.messages) ? data.messages : []) as VoiceMessage[];
             setMessages(
@@ -886,6 +1124,32 @@ export default function App() {
                 ? incomingMsgs.filter((m) => !clearedIdsRef.current.has(m.id))
                 : incomingMsgs
             );
+            return;
+          }
+
+          if (data.type === 'busy:reply') {
+            if (data.senderId && data.senderId !== authUser.userId) {
+              setBusyReply({
+                senderId: data.senderId,
+                senderName: data.senderName || data.senderId,
+              });
+              if (audioArmedRef.current) {
+                void voiceEngine.playCue('tx-end');
+              }
+            }
+            return;
+          }
+
+          if (data.type === 'panic:alert') {
+            if (data.senderId && data.senderId !== authUser.userId) {
+              navigator.vibrate?.([400, 100, 400, 100, 400, 100, 600]);
+              setIncomingPanic({
+                senderId: data.senderId,
+                senderName: data.senderName || data.senderId,
+              });
+              void voiceEngine.playEmergencyTone();
+              void refreshFriends();
+            }
             return;
           }
 
@@ -912,9 +1176,11 @@ export default function App() {
             });
             voiceEngine.resetLiveBuffer();
             if (data.senderId !== authUser.userId) {
-              navigator.vibrate?.([140, 60, 140]);
-              if (audioArmedRef.current) {
-                void voiceEngine.playCue('rx-start');
+              if (!isSenderMuted(data.senderId) && !isQuietNow() && !busyModeRef.current) {
+                navigator.vibrate?.([140, 60, 140]);
+                if (audioArmedRef.current) {
+                  void voiceEngine.playCue('rx-start');
+                }
               }
               void refreshFriends();
             }
@@ -936,6 +1202,9 @@ export default function App() {
             if (
               audioArmedRef.current &&
               data.senderId !== authUser.userId &&
+              !isSenderMuted(data.senderId) &&
+              !isQuietNow() &&
+              !busyModeRef.current &&
               data.pcmBase64
             ) {
               lastLiveRxAtRef.current.set(data.senderId, Date.now());
@@ -946,7 +1215,13 @@ export default function App() {
 
           if (data.type === 'live:stop') {
             setLiveSpeaker((curr) => (curr?.senderId === data.senderId ? null : curr));
-            if (audioArmedRef.current && data.senderId !== authUser.userId) {
+            if (
+              audioArmedRef.current &&
+              data.senderId !== authUser.userId &&
+              !isSenderMuted(data.senderId) &&
+              !isQuietNow() &&
+              !busyModeRef.current
+            ) {
               void voiceEngine.playCue('rx-end');
             }
             return;
@@ -974,8 +1249,11 @@ export default function App() {
                 return;
               }
 
+              // Busy mode: ring lands silently too; sender already got
+              // the busy auto-reply from the server.
+              if (busyModeRef.current) return;
               const toneId = normalizeRingToneId(data.toneId);
-              navigator.vibrate?.([180, 70, 180]);
+              if (!isQuietNow()) navigator.vibrate?.([180, 70, 180]);
               setIncomingRing({
                 senderId: data.senderId,
                 senderName: data.senderName || data.senderId,
@@ -984,7 +1262,7 @@ export default function App() {
                 toneId,
                 toneLabel: typeof data.toneLabel === 'string' ? data.toneLabel : undefined,
               });
-              void voiceEngine.playRingBell(toneId);
+              if (!isQuietNow()) void voiceEngine.playRingBell(toneId);
               void refreshFriends();
             }
             return;
@@ -1017,6 +1295,9 @@ export default function App() {
 
             if (
               incoming.senderId !== authUser.userId &&
+              !isSenderMuted(incoming.senderId) &&
+              !isQuietNow() &&
+              !busyModeRef.current &&
               (incoming.kind === 'voice' || !heardLiveRecently)
             ) {
               navigator.vibrate?.([240, 70, 240, 70, 280]);
@@ -1038,6 +1319,7 @@ export default function App() {
                       setPlayingId((curr) => (curr === incoming.id ? null : curr));
                       setPlayProgress(0);
                       setIncomingAlert((curr) => (curr?.id === incoming.id ? null : curr));
+                      deleteHeardDirectClip(incoming);
                       if (autoClearRef.current) {
                         markClipCleared(incoming.id);
                       }
@@ -1116,11 +1398,127 @@ export default function App() {
         wsRef.current = null;
       }
     };
-  }, [authUser, refreshFriends, markClipCleared]);
+  }, [authUser, refreshFriends, markClipCleared, deleteHeardDirectClip, isSenderMuted, isQuietNow]);
 
   useEffect(() => {
     feedBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, targetType, targetUserId, channelCode]);
+
+  // Invite link prompt: works logged-in, and after login when the link was
+  // opened logged-out (pending invite survives in localStorage).
+  useEffect(() => {
+    if (!authUser || !pendingInvite || !sessionLoaded) return;
+    if (pendingInvite.kind === 'channel') {
+      if (channelsRef.current.some((c) => c.code === pendingInvite.code)) {
+        // Already a member (e.g. normal reload with ?channel=): no prompt.
+        clearPendingInviteStorage();
+        setPendingInvite(null);
+      }
+      return;
+    }
+    let active = true;
+    void (async () => {
+      try {
+        const res = await apiFetch('/api/invites/friend/preview', {
+          method: 'POST',
+          body: JSON.stringify({ code: pendingInvite.code }),
+        });
+        const data = (await res.json()) as {
+          user?: { userId: string; displayName: string; relationStatus: string };
+          error?: string;
+        };
+        if (!active) return;
+        if (res.ok && data.user) {
+          if (data.user.relationStatus === 'accepted') {
+            clearPendingInviteStorage();
+            setPendingInvite(null);
+            setTargetType('direct');
+            setTargetUserId(data.user.userId);
+            setMobilePane('thread');
+            return;
+          }
+          setInvitePreview(data.user);
+          setInvitePromptError(null);
+        } else {
+          setInvitePreview(null);
+          setInvitePromptError(data.error || 'This invite link is invalid or expired.');
+        }
+      } catch {
+        if (active) setInvitePromptError('Could not check this invite link.');
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [authUser, pendingInvite, channels, sessionLoaded]);
+
+  const dismissPendingInvite = () => {
+    clearPendingInviteStorage();
+    setPendingInvite(null);
+    setInvitePreview(null);
+    setInvitePromptError(null);
+    const url = new URL(window.location.href);
+    url.searchParams.delete('invite');
+    window.history.replaceState({}, '', url.toString());
+  };
+
+  const acceptPendingInvite = async () => {
+    if (!pendingInvite || inviteBusy) return;
+    setInviteBusy(true);
+    try {
+      if (pendingInvite.kind === 'friend') {
+        const res = await apiFetch('/api/invites/friend/accept', {
+          method: 'POST',
+          body: JSON.stringify({ code: pendingInvite.code }),
+        });
+        const data = (await res.json()) as {
+          status?: string;
+          friends?: UserDirectoryEntry[];
+          incoming?: FriendRequestEntry[];
+          outgoing?: FriendRequestEntry[];
+          error?: string;
+        };
+        if (!res.ok) {
+          setInvitePromptError(data.error || 'Could not use this invite link.');
+          return;
+        }
+        if (Array.isArray(data.friends)) setFriends(data.friends);
+        if (Array.isArray(data.incoming)) setIncomingRequests(data.incoming);
+        if (Array.isArray(data.outgoing)) setOutgoingRequests(data.outgoing);
+        const ownerId = invitePreview?.userId;
+        dismissPendingInvite();
+        if (data.status === 'accepted' && ownerId) {
+          setTargetType('direct');
+          setTargetUserId(ownerId);
+          setMobilePane('thread');
+        } else {
+          setMobilePane('inbox');
+          setRingSentNotice('Friend request sent from invite link');
+          window.setTimeout(() => setRingSentNotice(null), 3500);
+        }
+      } else {
+        const res = await handleJoinChannel(pendingInvite.code);
+        if (!res.ok) {
+          setInvitePromptError(res.error || 'Could not join this channel.');
+          return;
+        }
+        const code = pendingInvite.code;
+        dismissPendingInvite();
+        if (res.pending) {
+          setMobilePane('inbox');
+          setRingSentNotice(`Join request sent to #${code}. An admin must approve it.`);
+          window.setTimeout(() => setRingSentNotice(null), 4000);
+        } else {
+          setChannelCode(res.channelCode || code);
+          setTargetType('channel');
+          setTargetUserId('');
+          setMobilePane('thread');
+        }
+      }
+    } finally {
+      setInviteBusy(false);
+    }
+  };
 
   const toggleArmSpeaker = async () => {
     if (audioArmed) {
@@ -1251,6 +1649,13 @@ export default function App() {
       );
       return;
     }
+    if (targetTypeRef.current === 'channel') {
+      const ch = channelsRef.current.find((c) => c.code === channelCodeRef.current);
+      if (ch && ch.canSpeak === false) {
+        setMicError('Listen-only channel — only admins can speak here.');
+        return;
+      }
+    }
 
     recordingIntentRef.current = true;
 
@@ -1328,7 +1733,7 @@ export default function App() {
           setMicLevel(Math.min(1, peak * 2.2));
         }
 
-        const downsampled = downsampleTo16kHz(input, ctx.sampleRate);
+        const downsampled = downsampleTo16kHz(input, ctx.sampleRate, sentGainRef.current);
 
         pcmChunksRef.current.push(downsampled);
         if (txModeRef.current === 'live' && pcmChunksRef.current.length > 1400) {
@@ -1340,7 +1745,7 @@ export default function App() {
           let batchSamples = 0;
           for (const b of liveBatchRef.current) batchSamples += b.length;
 
-          if (batchSamples >= 2400 && wsRef.current?.readyState === WebSocket.OPEN) {
+          if (batchSamples >= 960 && wsRef.current?.readyState === WebSocket.OPEN) {
             const merged = new Int16Array(batchSamples);
             let offset = 0;
             for (const b of liveBatchRef.current) {
@@ -1455,7 +1860,7 @@ export default function App() {
 
     setIsUploading(true);
     try {
-      const res = await apiFetch('/api/voice/send', {
+      const res = await apiFetchRetry('/api/voice/send', {
         method: 'POST',
         body: JSON.stringify({
           id: msgId,
@@ -1539,13 +1944,19 @@ export default function App() {
     };
   }, [authUser, settingsOpen]);
 
-  const handleUpdateProfile = async (nextDisplayName: string) => {
+  const handleUpdateProfile = async (
+    nextDisplayName: string,
+    bio?: string,
+    avatarColor?: string
+  ) => {
     try {
       const res = await apiFetch('/api/auth/profile', {
         method: 'POST',
         body: JSON.stringify({
           displayName: nextDisplayName,
           channelCode,
+          bio,
+          avatarColor,
         }),
       });
       if (res.ok) {
@@ -1684,7 +2095,7 @@ export default function App() {
       const waveform = [0.3, 0.7, 0.9, 0.8, 0.6, 0.9, 0.7, 0.5, 0.8, 0.9, 0.6, 0.4];
       const msgId = crypto.randomUUID ? crypto.randomUUID() : `msg-${Date.now()}`;
 
-      const res = await apiFetch('/api/voice/send', {
+      const res = await apiFetchRetry('/api/voice/send', {
         method: 'POST',
         body: JSON.stringify({
           id: msgId,
@@ -1772,6 +2183,180 @@ export default function App() {
       }
     } catch {
       // ignore
+    }
+  };
+
+  const handleMuteFriend = async (
+    uid: string,
+    hours: number
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await apiFetch('/api/friends/mute', {
+        method: 'POST',
+        body: JSON.stringify({ userId: uid, hours }),
+      });
+      const data = (await res.json()) as {
+        friends?: UserDirectoryEntry[];
+        incoming?: FriendRequestEntry[];
+        outgoing?: FriendRequestEntry[];
+        error?: string;
+      };
+      if (!res.ok) return { ok: false, error: data.error || 'Could not mute.' };
+      applyFriendsPayload(data);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error while muting.' };
+    }
+  };
+
+  const handleUnmuteFriend = async (
+    uid: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await apiFetch('/api/friends/unmute', {
+        method: 'POST',
+        body: JSON.stringify({ userId: uid }),
+      });
+      const data = (await res.json()) as {
+        friends?: UserDirectoryEntry[];
+        incoming?: FriendRequestEntry[];
+        outgoing?: FriendRequestEntry[];
+        error?: string;
+      };
+      if (!res.ok) return { ok: false, error: data.error || 'Could not unmute.' };
+      applyFriendsPayload(data);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error while unmuting.' };
+    }
+  };
+
+  const handleBlockUser = async (
+    uid: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await apiFetch('/api/users/block', {
+        method: 'POST',
+        body: JSON.stringify({ userId: uid }),
+      });
+      const data = (await res.json()) as {
+        friends?: UserDirectoryEntry[];
+        incoming?: FriendRequestEntry[];
+        outgoing?: FriendRequestEntry[];
+        error?: string;
+      };
+      if (!res.ok) return { ok: false, error: data.error || 'Could not block.' };
+      applyFriendsPayload(data);
+      setMessages((prev) => prev.filter((m) => m.senderId !== uid));
+      if (targetTypeRef.current === 'direct' && targetUserIdRef.current === uid) {
+        setTargetUserId('');
+        setMobilePane('inbox');
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error while blocking.' };
+    }
+  };
+
+  const handleReportUser = async (
+    uid: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await apiFetch('/api/users/report', {
+        method: 'POST',
+        body: JSON.stringify({ userId: uid, reason }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) return { ok: false, error: data.error || 'Could not report.' };
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error while reporting.' };
+    }
+  };
+
+  const handlePanic = async (): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await apiFetch('/api/voice/panic', {
+        method: 'POST',
+        body: '{}',
+      });
+      const data = (await res.json()) as {
+        recipients?: number;
+        onlineDelivered?: number;
+        pushSent?: number;
+        fcmSent?: number;
+        error?: string;
+        code?: string;
+      };
+      if (!res.ok) {
+        if (data.code === 'no_emergency_contacts') setSettingsOpen(true);
+        setMicError(data.error || 'Emergency alert could not be sent.');
+        return { ok: false, error: data.error };
+      }
+      setRingSentNotice(
+        `Emergency alert sent to ${data.recipients ?? 0} emergency contact${data.recipients === 1 ? '' : 's'}`
+      );
+      window.setTimeout(() => setRingSentNotice(null), 4000);
+      return { ok: true };
+    } catch {
+      setMicError('Emergency alert could not be sent. Check your internet connection.');
+      return { ok: false, error: 'Network error' };
+    }
+  };
+
+  const handleSaveEmergencyContacts = async (
+    contactIds: string[]
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await apiFetch('/api/settings/emergency-contacts', {
+        method: 'POST',
+        body: JSON.stringify({ contactIds: contactIds.slice(0, 5) }),
+      });
+      const data = (await res.json()) as {
+        emergencyContacts?: string[];
+        error?: string;
+      };
+      if (!res.ok) return { ok: false, error: data.error || 'Could not save.' };
+      if (Array.isArray(data.emergencyContacts)) {
+        setEmergencyContacts(data.emergencyContacts);
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error while saving.' };
+    }
+  };
+
+  const handleQuietHoursChange = async (next: QuietHoursSettings) => {
+    const withTz = { ...next, tzOffsetMin: -new Date().getTimezoneOffset() };
+    setQuietHours(withTz);
+    try {
+      const res = await apiFetch('/api/settings/quiet-hours', {
+        method: 'POST',
+        body: JSON.stringify(withTz),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { quietHours?: QuietHoursSettings };
+        if (data.quietHours) setQuietHours(data.quietHours);
+      }
+    } catch {
+      // local state stays; server copy updates on next change
+    }
+  };
+
+  const handleToggleBusyMode = async (enabled: boolean) => {
+    setBusyMode(enabled);
+    try {
+      const res = await apiFetch('/api/settings/busy-mode', {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { busyMode?: boolean };
+        if (typeof data.busyMode === 'boolean') setBusyMode(data.busyMode);
+      }
+    } catch {
+      // local state stays; server copy updates on next toggle
     }
   };
 
@@ -1896,7 +2481,7 @@ export default function App() {
   };
 
   const handleChannelAdminAction = async (
-    action: 'kick' | 'role' | 'invite' | 'respond' | 'mode' | 'delete',
+    action: 'kick' | 'role' | 'invite' | 'respond' | 'mode' | 'speakmode' | 'delete',
     payload: Record<string, string>
   ): Promise<{ ok: boolean; channelCode?: string; error?: string }> => {
     try {
@@ -1941,13 +2526,36 @@ export default function App() {
 
   const handleCopyDirectLink = async () => {
     if (!authUser) return;
-    const shareUrl = `${window.location.origin}/?to=${encodeURIComponent(authUser.userId)}`;
+    let shareUrl = `${window.location.origin}/?to=${encodeURIComponent(authUser.userId)}`;
     try {
-      await navigator.clipboard.writeText(shareUrl);
-      setCopiedInvite(true);
-      setTimeout(() => setCopiedInvite(false), 1800);
+      const res = await apiFetch('/api/invites/friend', { method: 'POST', body: '{}' });
+      if (res.ok) {
+        const data = (await res.json()) as { code?: string };
+        if (data.code) {
+          shareUrl = `${window.location.origin}/?invite=${encodeURIComponent(data.code)}`;
+        }
+      }
     } catch {
-      setSettingsOpen(true);
+      // fall back to plain ID link
+    }
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: 'VoiceBeam invite',
+          text: `Add me on VoiceBeam: @${authUser.userId}`,
+          url: shareUrl,
+        });
+        return;
+      }
+      throw new Error('no share');
+    } catch {
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        setCopiedInvite(true);
+        setTimeout(() => setCopiedInvite(false), 1800);
+      } catch {
+        setSettingsOpen(true);
+      }
     }
   };
 
@@ -1992,10 +2600,11 @@ export default function App() {
       effectiveType === 'direct' ? (overrideUserId ?? targetUserId) : '';
     const effectiveChannel = channelCode;
 
+    const selectedCh = channelsRef.current.find((c) => c.code === effectiveChannel);
     const authorized =
       effectiveType === 'direct'
         ? Boolean(effectiveUserId && friendsRef.current.some((f) => f.userId === effectiveUserId))
-        : Boolean(effectiveChannel && channelsRef.current.some((c) => c.code === effectiveChannel));
+        : Boolean(effectiveChannel && selectedCh && selectedCh.canSpeak !== false);
 
     setMicError(null);
     setRingSentNotice(null);
@@ -2005,7 +2614,9 @@ export default function App() {
       const errMsg =
         effectiveType === 'direct'
           ? 'Friend request must be accepted before ringing.'
-          : 'Create or join a private channel by exact name first.';
+          : selectedCh && selectedCh.canSpeak === false
+            ? 'Listen-only channel — only admins can ring here.'
+            : 'Create or join a private channel by exact name first.';
       setMicError(errMsg);
       return { ok: false, error: errMsg };
     }
@@ -2272,7 +2883,7 @@ export default function App() {
 
             {!isNativeCapacitor() && (
               <a
-                href="https://github.com/hossainabirdev/VoiceBeam/releases/download/v0.1.1/VoiceBeam.apk"
+                href="https://github.com/hossainabirdev/VoiceBeam/releases/latest/download/VoiceBeam.apk"
                 target="_blank"
                 rel="noreferrer"
                 aria-label="Download Android APK"
@@ -2364,6 +2975,13 @@ export default function App() {
             onAcceptFriendRequest={handleAcceptFriendRequest}
             onDeclineFriendRequest={handleDeclineFriendRequest}
             onRemoveFriend={handleRemoveFriend}
+            onMuteFriend={handleMuteFriend}
+            onUnmuteFriend={handleUnmuteFriend}
+            onBlockUser={handleBlockUser}
+            onReportUser={handleReportUser}
+            onPanic={handlePanic}
+            emergencyContactIds={emergencyContacts}
+            onSetupEmergency={() => setSettingsOpen(true)}
             onCreateChannel={handleCreateChannel}
             onJoinChannel={handleJoinChannel}
             onLeaveChannel={handleLeaveChannel}
@@ -2410,6 +3028,13 @@ export default function App() {
                       @{selectedFriend.userId}
                     </span>
                   )}
+                  {targetType === 'channel' &&
+                    selectedChannel?.speakMode === 'listen_only' && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-[10px] font-bold text-zinc-600 dark:text-zinc-300 shrink-0">
+                        <Ear className="w-3 h-3" />
+                        Listen-only
+                      </span>
+                    )}
                 </div>
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
                   {wsStatus === 'connected'
@@ -2441,12 +3066,12 @@ export default function App() {
                 {copiedInvite ? (
                   <>
                     <Check className="w-3.5 h-3.5 text-orange-500" />
-                    <span className="hidden sm:inline">ID Link Copied</span>
+                    <span className="hidden sm:inline">Invite Copied</span>
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Share My ID</span>
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Invite</span>
                   </>
                 )}
               </button>
@@ -2489,6 +3114,73 @@ export default function App() {
                   className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-200 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Busy auto-reply banner */}
+          {busyReply && (
+            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-amber-500/50 bg-amber-50 dark:bg-amber-500/15 px-4 py-3 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-amber-950 dark:text-amber-100 truncate">
+                  {busyReply.senderName} (@{busyReply.senderId}) is busy
+                </p>
+                <p className="text-xs text-amber-700 dark:text-amber-300/90">
+                  Your voice is in their inbox — they will hear it later
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBusyReply(null)}
+                aria-label="Dismiss busy reply"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-amber-700 dark:text-amber-200 hover:bg-amber-500/20 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Emergency Panic Banner — overrides mute + quiet hours */}
+          {incomingPanic && (
+            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-red-500/60 bg-red-50 dark:bg-red-500/15 px-4 py-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-red-500/20 border border-red-500/40 flex items-center justify-center shrink-0">
+                  <Siren className="w-4 h-4 text-red-600 dark:text-red-400" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-red-950 dark:text-red-100 truncate">
+                    Emergency from {incomingPanic.senderName}
+                    {incomingPanic.senderId ? ` (@${incomingPanic.senderId})` : ''}
+                  </p>
+                  <p className="text-xs text-red-700 dark:text-red-300/90">
+                    They pressed the emergency button — check on them now
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {incomingPanic.senderId &&
+                  friends.some((f) => f.userId === incomingPanic.senderId) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTargetType('direct');
+                        setTargetUserId(incomingPanic.senderId);
+                        setMobilePane('thread');
+                        setIncomingPanic(null);
+                      }}
+                      className="min-h-[40px] rounded-xl bg-red-600 px-3 text-xs font-bold text-white whitespace-nowrap cursor-pointer"
+                    >
+                      Open
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => setIncomingPanic(null)}
+                  aria-label="Dismiss emergency alert"
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-red-700 dark:text-red-200 hover:bg-red-500/20 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -2741,6 +3433,17 @@ export default function App() {
 
           {/* Bottom Transceiver Deck */}
           <div className="shrink-0 border-t border-zinc-200 dark:border-zinc-800/90 bg-zinc-100/95 dark:bg-zinc-900/95 acoustic-grill px-3 sm:px-4 pt-2.5 sm:pt-3 pb-safe">
+            {targetType === 'channel' &&
+              selectedChannel?.speakMode === 'listen_only' &&
+              selectedChannel.canSpeak === false && (
+                <div className="mb-2.5 flex items-center gap-2 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-950/90 px-3 py-2 text-xs text-zinc-600 dark:text-zinc-300">
+                  <Ear className="w-4 h-4 text-orange-500 shrink-0" />
+                  <span className="min-w-0">
+                    Listen-only channel — only admins can speak or ring here.
+                  </span>
+                </div>
+              )}
+
             {/* Compact Speaker / Boost / Push Quick Controls */}
             <div className="mb-2.5 flex items-center gap-1.5 sm:gap-2">
               <div className="flex-1 min-w-0 min-h-[40px] flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-950/90 px-2.5 sm:px-3 py-1.5 text-xs">
@@ -3134,8 +3837,9 @@ export default function App() {
         onChangeBoost={(lvl) => {
           setBoostLevel(lvl);
           voiceEngine.setLoudnessBoost(lvl);
-          void voiceEngine.playLoudTestTone();
         }}
+        sentGain={sentGain}
+        onChangeSentGain={setSentGain}
         audioArmed={audioArmed}
         onToggleAudioArmed={() => void toggleArmSpeaker()}
         lockStandby={lockStandby}
@@ -3164,8 +3868,10 @@ export default function App() {
         wakeLockError={wakeLockError}
         onToggleWakeLock={() => void toggleWakeLock()}
         lastFcmSend={lastFcmSend}
-        onSaveProfile={(nextName) => {
-          void handleUpdateProfile(nextName);
+        bio={authUser?.bio || ''}
+        avatarColor={authUser?.avatarColor || ''}
+        onSaveProfile={(nextName, nextBio, nextColor) => {
+          void handleUpdateProfile(nextName, nextBio, nextColor);
         }}
         onLogout={() => void handleLogout()}
         onSubscribeWebPush={subscribePush}
@@ -3173,7 +3879,87 @@ export default function App() {
           setSettingsOpen(false);
           setForceWizardOpen(true);
         }}
+        quietHours={quietHours}
+        onChangeQuietHours={(next) => void handleQuietHoursChange(next)}
+        busyMode={busyMode}
+        onToggleBusyMode={(enabled) => void handleToggleBusyMode(enabled)}
+        friends={friends}
+        emergencyContacts={emergencyContacts}
+        onSaveEmergencyContacts={handleSaveEmergencyContacts}
+        onFriendsChanged={() => void refreshFriends()}
       />
+
+      {/* Invite link prompt (friend / channel) */}
+      {pendingInvite &&
+        sessionLoaded &&
+        (pendingInvite.kind === 'channel' ||
+          invitePreview ||
+          invitePromptError) && (
+          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-sm p-0 sm:p-4">
+            <div className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl text-zinc-950 dark:text-zinc-100 p-5 space-y-4 pb-safe">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-orange-500/15 border border-orange-500/30 flex items-center justify-center shrink-0">
+                  {pendingInvite.kind === 'channel' ? (
+                    <Hash className="w-5 h-5 text-orange-500" />
+                  ) : (
+                    <Share2 className="w-5 h-5 text-orange-500" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-display text-base font-bold truncate">
+                    {pendingInvite.kind === 'channel'
+                      ? `Join #${pendingInvite.code}?`
+                      : invitePreview
+                        ? `Add @${invitePreview.userId}?`
+                        : 'Invite link'}
+                  </h2>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    {pendingInvite.kind === 'channel'
+                      ? 'You opened a channel invite link.'
+                      : invitePreview
+                        ? `${invitePreview.displayName} invited you to connect on VoiceBeam.`
+                        : 'This invite could not be used.'}
+                  </p>
+                </div>
+              </div>
+              {invitePromptError && (
+                <p className="text-xs text-amber-700 dark:text-amber-300">{invitePromptError}</p>
+              )}
+              {invitePreview?.relationStatus === 'blocked' && (
+                <p className="text-xs text-amber-700 dark:text-amber-300">
+                  You blocked this user. Unblock them in Settings first.
+                </p>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={dismissPendingInvite}
+                  className="min-h-[44px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                >
+                  Not now
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    inviteBusy ||
+                    Boolean(invitePromptError) ||
+                    invitePreview?.relationStatus === 'blocked'
+                  }
+                  onClick={() => void acceptPendingInvite()}
+                  className="min-h-[44px] rounded-xl bg-orange-500 text-sm font-bold text-zinc-950 hover:bg-orange-400 cursor-pointer disabled:opacity-60"
+                >
+                  {inviteBusy
+                    ? 'Working...'
+                    : pendingInvite.kind === 'channel'
+                      ? 'Join Channel'
+                      : invitePreview?.relationStatus === 'incoming_pending'
+                        ? 'Accept Friend'
+                        : 'Add Friend'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
     </div>
   );
 }

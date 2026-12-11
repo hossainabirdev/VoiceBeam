@@ -236,9 +236,10 @@ sw.addEventListener('push', (event: SWPushEvent) => {
         return;
       }
 
+      const isPanic = data.type === 'panic:push';
       const isRing = data.type === 'ring:push';
       const isLive = data.type === 'live:push';
-      const isAlert = !isRing && !isLive && data.kind === 'voice';
+      const isAlert = !isRing && !isLive && !isPanic && data.kind === 'voice';
       const targetType = data.targetType === 'channel' ? 'channel' : 'direct';
       const channelCode = data.channelCode || '';
       const scopeLabel = data.scopeLabel || channelCode || 'Direct Voice';
@@ -280,8 +281,12 @@ sw.addEventListener('push', (event: SWPushEvent) => {
 
       // Notify backgrounded, sleeping, or closed clients
       if (!hasVisibleClient) {
-        await sw.registration.showNotification(`${senderName} · ${scopeLabel}`, {
-          body: isRing
+        await sw.registration.showNotification(
+          isPanic ? `Emergency from ${senderName}` : `${senderName} · ${scopeLabel}`,
+          {
+          body: isPanic
+            ? 'Emergency alert — Tap to open VoiceBeam now'
+            : isRing
             ? `${toneLabel} alert — Tap to hear & reply live`
             : isLive
               ? `${liveMode === 'ptt' ? 'Hold Speak' : 'Direct Mic'} live right now — Tap to listen`
@@ -290,10 +295,14 @@ sw.addEventListener('push', (event: SWPushEvent) => {
                 : `Voice clip (${durationSec}s) — Tap to hear now`,
           icon: '/pwa-192x192.png',
           badge: '/pwa-192x192.png',
-          tag: `voxbeam-${channelCode || 'direct'}-${isLive ? `live-${senderId}` : msgId}`,
+          tag: isPanic
+            ? `voxbeam-panic-${msgId}`
+            : `voxbeam-${channelCode || 'direct'}-${isLive ? `live-${senderId}` : msgId}`,
           renotify: true,
           requireInteraction: true,
-          vibrate: isRing
+          vibrate: isPanic
+            ? [400, 100, 400, 100, 400, 100, 600]
+            : isRing
             ? [220, 70, 220, 70, 220]
             : isLive
               ? [260, 70, 260, 70, 320]
@@ -301,6 +310,7 @@ sw.addEventListener('push', (event: SWPushEvent) => {
                 ? [280, 80, 280, 80, 340]
                 : [220, 80, 220, 80, 320],
           data: {
+            isPanic,
             isRing,
             isLive,
             mode: liveMode,
@@ -317,7 +327,7 @@ sw.addEventListener('push', (event: SWPushEvent) => {
           actions: [
             {
               action: 'play',
-              title: isRing ? 'Reply Live' : isLive ? 'Listen Live' : isAlert ? 'Play Loudly' : 'Play Voice',
+              title: isPanic ? 'Open Now' : isRing ? 'Reply Live' : isLive ? 'Listen Live' : isAlert ? 'Play Loudly' : 'Play Voice',
             },
           ],
         });
@@ -326,7 +336,13 @@ sw.addEventListener('push', (event: SWPushEvent) => {
       // Also notify any open background/sleeping tabs so they can auto-play immediately
       for (const client of windowClients) {
         client.postMessage({
-          type: isRing ? 'sw:incoming-ring' : isLive ? 'sw:incoming-live' : 'sw:incoming-push',
+          type: isPanic
+            ? 'sw:incoming-panic'
+            : isRing
+              ? 'sw:incoming-ring'
+              : isLive
+                ? 'sw:incoming-live'
+                : 'sw:incoming-push',
           mode: liveMode,
           kind: data.kind || 'voice',
           msgId,
@@ -346,6 +362,7 @@ sw.addEventListener('push', (event: SWPushEvent) => {
 sw.addEventListener('notificationclick', (event: SWNotificationEvent) => {
   event.notification.close();
   const data = event.notification.data || {};
+  const isPanic = Boolean(data.isPanic);
   const isRing = Boolean(data.isRing);
   const isLive = Boolean(data.isLive);
   const kind = String(data.kind || 'voice');
@@ -359,7 +376,9 @@ sw.addEventListener('notificationclick', (event: SWNotificationEvent) => {
   const toneLabel = String(data.toneLabel || 'Soft Chime');
 
   let targetUrl = '/';
-  if (isRing) {
+  if (isPanic) {
+    targetUrl = senderId ? `/?to=${encodeURIComponent(senderId)}` : '/';
+  } else if (isRing) {
     const toneQuery = `&tone=${encodeURIComponent(toneId)}`;
     if (targetType === 'channel' && channelCode) {
       targetUrl = `/?channel=${encodeURIComponent(channelCode)}&ring=1&from=${encodeURIComponent(senderId)}${toneQuery}`;
@@ -393,7 +412,14 @@ sw.addEventListener('notificationclick', (event: SWNotificationEvent) => {
         if (client.focus) {
           await client.focus();
         }
-        if (isRing) {
+        if (isPanic) {
+          client.postMessage({
+            type: 'sw:incoming-panic',
+            msgId,
+            senderId,
+            senderName,
+          });
+        } else if (isRing) {
           client.postMessage({
             type: 'sw:incoming-ring',
             msgId,

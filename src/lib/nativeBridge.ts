@@ -6,7 +6,7 @@ import type { VoiceTargetType } from '../types';
 export type RuntimePlatform = 'android' | 'ios' | 'web';
 
 export interface NativeIncomingActionPayload {
-  action: 'reply_live' | 'play_clip' | 'incoming_ring' | 'dismiss';
+  action: 'reply_live' | 'play_clip' | 'incoming_ring' | 'incoming_panic' | 'dismiss';
   msgId?: string;
   senderId?: string;
   senderName?: string;
@@ -21,6 +21,7 @@ export interface VoiceBeamNativePlugin {
   requestPermission(options: { id: string }): Promise<{ state: string; opened?: boolean }>;
   openPermissionSettings(options: { id: string }): Promise<{ opened: boolean }>;
   getFcmToken(): Promise<{ token: string | null }>;
+  getDeviceInfo(): Promise<{ manufacturer: string; brand: string; model: string; sdk: number }>;
   getVoipToken(): Promise<{ token: string | null }>;
   getPendingLaunchAction(): Promise<NativeIncomingActionPayload | null>;
   stopIncomingAlert(): Promise<void>;
@@ -42,6 +43,8 @@ const FCM_TOKEN_STORAGE_KEY = 'voicebeam_native_fcm_token';
 const VOIP_TOKEN_STORAGE_KEY = 'voicebeam_native_voip_token';
 const FCM_SYNC_STATE_KEY = 'voicebeam_native_fcm_sync_state';
 const FCM_SYNC_AT_KEY = 'voicebeam_native_fcm_sync_at';
+const FCM_SYNC_ERROR_KEY = 'voicebeam_native_fcm_sync_error';
+const FCM_VERIFIED_AT_KEY = 'voicebeam_native_fcm_verified_at';
 
 export type NativePushSyncState = 'idle' | 'pending' | 'confirmed' | 'failed';
 
@@ -50,6 +53,42 @@ export function getRuntimePlatform(): RuntimePlatform {
   if (p === 'android') return 'android';
   if (p === 'ios') return 'ios';
   return 'web';
+}
+
+export type DeviceBrand = 'infinix' | 'samsung' | 'oppo' | 'xiaomi' | 'vivo' | 'generic';
+
+export function brandFromName(raw: string): DeviceBrand {
+  const n = raw.toLowerCase();
+  // Transsion family (Infinix / Tecno / Itel) shares XOS-style killing.
+  if (/infinix|tecno|itel|transsion/.test(n)) return 'infinix';
+  if (/samsung/.test(n)) return 'samsung';
+  if (/oppo|realme|oneplus|coloros/.test(n)) return 'oppo';
+  if (/xiaomi|redmi|poco|miui|hyperos/.test(n)) return 'xiaomi';
+  // Vivo family (Vivo / iQOO) shares FuntouchOS/OriginOS background killing.
+  if (/vivo|iqoo|funtouch|originos/.test(n)) return 'vivo';
+  return 'generic';
+}
+
+let cachedBrand: DeviceBrand | null = null;
+
+/** Native manufacturer first; user-agent parsing as web fallback. */
+export async function detectDeviceBrand(): Promise<DeviceBrand> {
+  if (cachedBrand) return cachedBrand;
+  if (isNativeCapacitor()) {
+    try {
+      const info = await VoiceBeamNative.getDeviceInfo();
+      const brand = brandFromName(`${info?.manufacturer || ''} ${info?.brand || ''} ${info?.model || ''}`);
+      if (brand !== 'generic') {
+        cachedBrand = brand;
+        return brand;
+      }
+    } catch {
+      // older APK without getDeviceInfo — fall through to UA
+    }
+  }
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  cachedBrand = brandFromName(ua);
+  return cachedBrand;
 }
 
 export function isNativeCapacitor(): boolean {
@@ -70,27 +109,43 @@ export function getStoredNativeTokens(): { fcmToken: string | null; voipToken: s
 export function getNativePushSyncStatus(): {
   state: NativePushSyncState;
   updatedAt: number | null;
+  /** Last time the server confirmed the token row exists (heartbeat). */
+  verifiedAt: number | null;
+  /** Why the last upload/verify failed (HTTP status or network), if it did. */
+  lastError: string | null;
 } {
   try {
     const raw = localStorage.getItem(FCM_SYNC_STATE_KEY);
     const state: NativePushSyncState =
       raw === 'confirmed' || raw === 'failed' || raw === 'pending' ? raw : 'idle';
     const rawAt = Number(localStorage.getItem(FCM_SYNC_AT_KEY) || '');
+    const rawVerified = Number(localStorage.getItem(FCM_VERIFIED_AT_KEY) || '');
     return {
       state,
       updatedAt: Number.isFinite(rawAt) && rawAt > 0 ? rawAt : null,
+      verifiedAt: Number.isFinite(rawVerified) && rawVerified > 0 ? rawVerified : null,
+      lastError: localStorage.getItem(FCM_SYNC_ERROR_KEY) || null,
     };
   } catch {
-    return { state: 'idle', updatedAt: null };
+    return { state: 'idle', updatedAt: null, verifiedAt: null, lastError: null };
   }
 }
 
-function setNativePushSyncState(state: NativePushSyncState): void {
+function setNativePushSyncState(state: NativePushSyncState, error?: string | null): void {
   const now = Date.now();
   try {
     localStorage.setItem(FCM_SYNC_STATE_KEY, state);
     if (state === 'confirmed' || state === 'failed') {
       localStorage.setItem(FCM_SYNC_AT_KEY, String(now));
+    }
+    if (state === 'confirmed') {
+      localStorage.setItem(FCM_VERIFIED_AT_KEY, String(now));
+      localStorage.removeItem(FCM_SYNC_ERROR_KEY);
+    } else if (state === 'failed' && error) {
+      localStorage.setItem(FCM_SYNC_ERROR_KEY, error);
+    } else if (state === 'idle') {
+      localStorage.removeItem(FCM_SYNC_ERROR_KEY);
+      localStorage.removeItem(FCM_VERIFIED_AT_KEY);
     }
   } catch {
     // ignore storage errors
@@ -105,17 +160,25 @@ function setNativePushSyncState(state: NativePushSyncState): void {
 async function postPushRegisterOnce(
   token: string,
   platform: 'android' | 'ios'
-): Promise<boolean> {
+): Promise<{ ok: boolean; error: string | null; status: number }> {
   try {
     const res = await apiFetch('/api/push/register', {
       method: 'POST',
       body: JSON.stringify({ token, platform }),
     });
-    if (!res.ok) return false;
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        error: res.status === 401 ? 'Not signed in' : `Server error (HTTP ${res.status})`,
+      };
+    }
     const data = (await res.json().catch(() => ({}))) as { ok?: boolean };
-    return Boolean(data.ok);
+    return data.ok
+      ? { ok: true, error: null, status: res.status }
+      : { ok: false, error: 'Server did not confirm', status: res.status };
   } catch {
-    return false;
+    return { ok: false, error: 'No internet connection', status: 0 };
   }
 }
 
@@ -125,13 +188,16 @@ async function uploadNativePushToken(token: string): Promise<boolean> {
   if (platform !== 'android' && platform !== 'ios') return false;
 
   setNativePushSyncState('pending');
-  let ok = await postPushRegisterOnce(token, platform);
-  if (!ok) {
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    ok = await postPushRegisterOnce(token, platform);
+  // Backoff retries: a single transient failure must not leave the phone
+  // without a server token row (closed-app voice would silently miss).
+  let result = await postPushRegisterOnce(token, platform);
+  for (const delayMs of [1200, 5000, 15000]) {
+    if (result.ok || result.status === 401) break;
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    result = await postPushRegisterOnce(token, platform);
   }
-  setNativePushSyncState(ok ? 'confirmed' : 'failed');
-  return ok;
+  setNativePushSyncState(result.ok ? 'confirmed' : 'failed', result.error);
+  return result.ok;
 }
 
 export async function retryUploadNativePushToken(): Promise<boolean> {
@@ -161,6 +227,40 @@ export async function retryUploadNativePushToken(): Promise<boolean> {
   if (!token) {
     setNativePushSyncState('failed');
     return false;
+  }
+  return uploadNativePushToken(token);
+}
+
+let lastHeartbeatAt = 0;
+
+/**
+ * Token heartbeat: re-verify with the server that this phone's token row
+ * still exists, so closed-app push never silently dies (row deleted,
+ * token rotated, earlier upload failed). Throttled to once a minute
+ * unless forced (Settings open / manual Re-sync).
+ */
+export async function heartbeatNativePushToken(force = false): Promise<boolean> {
+  if (!isNativeCapacitor()) return false;
+  const now = Date.now();
+  if (!force && now - lastHeartbeatAt < 60_000) return false;
+  lastHeartbeatAt = now;
+  // Fresh native token first (rotation-safe); stored token as fallback.
+  let token: string | null = null;
+  try {
+    const res = await VoiceBeamNative.getFcmToken();
+    if (res?.token) token = res.token;
+  } catch {
+    // fall through to stored token
+  }
+  if (!token) token = getStoredNativeTokens().fcmToken;
+  if (!token) {
+    setNativePushSyncState('failed', 'No push token on this phone yet');
+    return false;
+  }
+  try {
+    localStorage.setItem(FCM_TOKEN_STORAGE_KEY, token);
+  } catch {
+    // ignore
   }
   return uploadNativePushToken(token);
 }
@@ -263,6 +363,16 @@ function mapPushDataToAction(
 
   if (actionId === 'dismiss' || type === 'cancel') {
     return { action: 'dismiss', msgId, senderId, targetType, channelCode };
+  }
+  if (type === 'panic' || type === 'panic:push') {
+    return {
+      action: 'incoming_panic',
+      msgId,
+      senderId,
+      senderName,
+      targetType: 'direct',
+      toneId: 'emergency',
+    };
   }
   if (actionId === 'reply_live' || type === 'ring' || type === 'ring:push') {
     return {
@@ -372,8 +482,26 @@ export function initNativeBridge(callbacks: NativeBridgeCallbacks): () => void {
     await registerNativePushIfPermitted();
   })();
 
+  // Heartbeat triggers: app returns to foreground, network comes back,
+  // and every 5 minutes while open. A failed upload self-heals on the
+  // next foreground instead of staying broken until manual Re-sync.
+  const onVisible = () => {
+    if (document.visibilityState === 'visible') void heartbeatNativePushToken();
+  };
+  const onOnline = () => void heartbeatNativePushToken(true);
+  document.addEventListener('visibilitychange', onVisible);
+  window.addEventListener('focus', onVisible);
+  window.addEventListener('online', onOnline);
+  const heartbeatTimer = window.setInterval(() => {
+    if (document.visibilityState === 'visible') void heartbeatNativePushToken();
+  }, 5 * 60_000);
+
   return () => {
     disposed = true;
+    document.removeEventListener('visibilitychange', onVisible);
+    window.removeEventListener('focus', onVisible);
+    window.removeEventListener('online', onOnline);
+    window.clearInterval(heartbeatTimer);
     for (const h of handles) {
       void h.remove();
     }

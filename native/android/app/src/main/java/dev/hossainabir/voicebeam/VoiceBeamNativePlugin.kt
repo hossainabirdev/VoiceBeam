@@ -214,6 +214,17 @@ class VoiceBeamNativePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun getDeviceInfo(call: PluginCall) {
+        call.resolve(
+            JSObject()
+                .put("manufacturer", Build.MANUFACTURER ?: "")
+                .put("brand", Build.BRAND ?: "")
+                .put("model", Build.MODEL ?: "")
+                .put("sdk", Build.VERSION.SDK_INT)
+        )
+    }
+
+    @PluginMethod
     fun getVoipToken(call: PluginCall) {
         call.resolve(JSObject().put("token", null))
     }
@@ -315,12 +326,25 @@ class VoiceBeamNativePlugin : Plugin() {
             Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")),
             Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")),
             Intent().setComponent(ComponentName("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity")),
+            // Vivo family (Vivo / iQOO, FuntouchOS/OriginOS) background
+            // start-up managers; resolveActivity guards every candidate.
             Intent().setComponent(ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")),
+            Intent().setComponent(ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.PurviewTabActivity")),
             Intent().setComponent(ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity")),
+            Intent().setComponent(ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManagerActivity")),
             Intent().setComponent(ComponentName("com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity")),
             Intent().setComponent(ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")),
             Intent().setComponent(ComponentName("com.asus.mobilemanager", "com.asus.mobilemanager.autostart.AutoStartActivity")),
-            Intent().setComponent(ComponentName("com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity"))
+            Intent().setComponent(ComponentName("com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity")),
+            Intent().setComponent(ComponentName("com.samsung.android.sm", "com.samsung.android.sm.battery.ui.BatteryActivity")),
+            // Transsion (Infinix/Tecno/Itel) Phone Master auto-start managers.
+            // resolveActivity guards every candidate; unknown components
+            // simply fall through to the app-info settings page.
+            Intent().setComponent(ComponentName("com.transsion.phonemaster", "com.transsion.phonemaster.activity.MainActivity")),
+            Intent().setComponent(ComponentName("com.cyin.himgr", "com.cyin.himgr.activity.MainActivity")),
+            Intent().setComponent(ComponentName("com.transsion.phonemaster", "com.phonemaster.activity.MainActivity")),
+            Intent().setComponent(ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")),
+            Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"))
         )
     }
 }

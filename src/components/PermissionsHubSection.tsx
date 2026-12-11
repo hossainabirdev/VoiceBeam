@@ -87,11 +87,7 @@ export const PermissionsHubSection: React.FC<PermissionsHubSectionProps> = ({
 
       if (current === 'denied' || (def?.requiresSystemSettingsScreen && isNativeCapacitor())) {
         const res = await openSystemSettingsForPermission(id);
-        if (!res.openedNative) {
-          setHelpBanner(res.instructions);
-        } else {
-          setHelpBanner('Opened system settings — update the toggle, then return to refresh.');
-        }
+        setHelpBanner(res.instructions);
         return;
       }
 
