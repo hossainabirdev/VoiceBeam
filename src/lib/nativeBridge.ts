@@ -24,6 +24,7 @@ export interface VoiceBeamNativePlugin {
   getVoipToken(): Promise<{ token: string | null }>;
   getPendingLaunchAction(): Promise<NativeIncomingActionPayload | null>;
   stopIncomingAlert(): Promise<void>;
+  setKeepScreenOn(options: { enabled: boolean }): Promise<{ active: boolean }>;
   addListener(
     eventName: 'incomingVoiceAction',
     listenerFunc: (payload: NativeIncomingActionPayload) => void
@@ -39,6 +40,10 @@ export const VoiceBeamNative = registerPlugin<VoiceBeamNativePlugin>('VoiceBeamN
 export const INCOMING_VOICE_CHANNEL_ID = 'voicebeam_incoming_voice';
 const FCM_TOKEN_STORAGE_KEY = 'voicebeam_native_fcm_token';
 const VOIP_TOKEN_STORAGE_KEY = 'voicebeam_native_voip_token';
+const FCM_SYNC_STATE_KEY = 'voicebeam_native_fcm_sync_state';
+const FCM_SYNC_AT_KEY = 'voicebeam_native_fcm_sync_at';
+
+export type NativePushSyncState = 'idle' | 'pending' | 'confirmed' | 'failed';
 
 export function getRuntimePlatform(): RuntimePlatform {
   const p = Capacitor.getPlatform();
@@ -62,23 +67,104 @@ export function getStoredNativeTokens(): { fcmToken: string | null; voipToken: s
   }
 }
 
-async function uploadNativePushToken(token: string): Promise<void> {
-  if (!token || !isNativeCapacitor()) return;
-  const platform = getRuntimePlatform();
-  if (platform !== 'android' && platform !== 'ios') return;
+export function getNativePushSyncStatus(): {
+  state: NativePushSyncState;
+  updatedAt: number | null;
+} {
   try {
-    await apiFetch('/api/push/register', {
+    const raw = localStorage.getItem(FCM_SYNC_STATE_KEY);
+    const state: NativePushSyncState =
+      raw === 'confirmed' || raw === 'failed' || raw === 'pending' ? raw : 'idle';
+    const rawAt = Number(localStorage.getItem(FCM_SYNC_AT_KEY) || '');
+    return {
+      state,
+      updatedAt: Number.isFinite(rawAt) && rawAt > 0 ? rawAt : null,
+    };
+  } catch {
+    return { state: 'idle', updatedAt: null };
+  }
+}
+
+function setNativePushSyncState(state: NativePushSyncState): void {
+  const now = Date.now();
+  try {
+    localStorage.setItem(FCM_SYNC_STATE_KEY, state);
+    if (state === 'confirmed' || state === 'failed') {
+      localStorage.setItem(FCM_SYNC_AT_KEY, String(now));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('voicebeam:fcm-sync', { detail: { state, updatedAt: now } })
+    );
+  }
+}
+
+async function postPushRegisterOnce(
+  token: string,
+  platform: 'android' | 'ios'
+): Promise<boolean> {
+  try {
+    const res = await apiFetch('/api/push/register', {
       method: 'POST',
       body: JSON.stringify({ token, platform }),
     });
+    if (!res.ok) return false;
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean };
+    return Boolean(data.ok);
   } catch {
-    // ignore transient offline/network error
+    return false;
   }
+}
+
+async function uploadNativePushToken(token: string): Promise<boolean> {
+  if (!token || !isNativeCapacitor()) return false;
+  const platform = getRuntimePlatform();
+  if (platform !== 'android' && platform !== 'ios') return false;
+
+  setNativePushSyncState('pending');
+  let ok = await postPushRegisterOnce(token, platform);
+  if (!ok) {
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    ok = await postPushRegisterOnce(token, platform);
+  }
+  setNativePushSyncState(ok ? 'confirmed' : 'failed');
+  return ok;
+}
+
+export async function retryUploadNativePushToken(): Promise<boolean> {
+  if (!isNativeCapacitor()) return false;
+  setNativePushSyncState('pending');
+  let token = getStoredNativeTokens().fcmToken;
+  if (!token) {
+    try {
+      const res = await VoiceBeamNative.getFcmToken();
+      if (res?.token) {
+        token = res.token;
+        try {
+          localStorage.setItem(FCM_TOKEN_STORAGE_KEY, token);
+        } catch {
+          // ignore
+        }
+        window.dispatchEvent(new CustomEvent('voicebeam:fcm-token', { detail: { token } }));
+      }
+    } catch {
+      // ignore
+    }
+  }
+  if (!token) {
+    setNativePushSyncState('failed');
+    return false;
+  }
+  return uploadNativePushToken(token);
 }
 
 export async function unregisterNativePushToken(): Promise<void> {
   if (!isNativeCapacitor()) return;
   const { fcmToken } = getStoredNativeTokens();
+  setNativePushSyncState('idle');
   try {
     await apiFetch('/api/push/unregister', {
       method: 'POST',
@@ -151,6 +237,8 @@ export async function registerNativePushIfPermitted(): Promise<string | null> {
   const existing = getStoredNativeTokens().fcmToken;
   if (existing) {
     void uploadNativePushToken(existing);
+  } else {
+    setNativePushSyncState('failed');
   }
   return existing;
 }

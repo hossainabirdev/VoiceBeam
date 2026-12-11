@@ -1,7 +1,6 @@
 package dev.hossainabir.voicebeam
 
 import android.Manifest
-import android.app.ActivityManager
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
@@ -11,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.getcapacitor.JSObject
@@ -35,7 +35,7 @@ class VoiceBeamNativePlugin : Plugin() {
     companion object {
         private var activeInstance: VoiceBeamNativePlugin? = null
         private var pendingAction: JSObject? = null
-        private const val KEY_AUTOSTART_CONFIRMED = "autostart_confirmed"
+        private var lastSettingsOpenedAt: Long = 0L
 
         fun notifyNewToken(token: String) {
             val payload = JSObject().put("token", token)
@@ -90,10 +90,8 @@ class VoiceBeamNativePlugin : Plugin() {
         val ctx = context
 
         // 1. Notifications (POST_NOTIFICATIONS + NotificationManager)
-        // "denied" only when the user explicitly refused the runtime prompt
-        // (shouldShowRequestPermissionRationale is true after a refusal).
-        // Never asked yet, or only switched off in system settings = "prompt",
-        // so the wizard offers to ask instead of showing a red "Denied".
+        // "denied" only when the user explicitly refused the runtime prompt.
+        // Never asked yet = "prompt" ("Not set").
         val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED &&
@@ -105,7 +103,7 @@ class VoiceBeamNativePlugin : Plugin() {
             activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
         perms.put("notifications", if (notifGranted) "granted" else if (notifRefused) "denied" else "prompt")
 
-        // 2. Microphone — same rule: "denied" only after an explicit refusal.
+        // 2. Microphone — "denied" only after explicit refusal.
         val micGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         val micRefused =
@@ -113,8 +111,6 @@ class VoiceBeamNativePlugin : Plugin() {
         perms.put("microphone", if (micGranted) "granted" else if (micRefused) "denied" else "prompt")
 
         // 3. Full-screen intent (Android 14+ / API 34+)
-        // This is a system toggle, off by default — never "denied", only "prompt"
-        // until the user turns it on. Same for DND access and battery below.
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val fullScreenGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             nm.canUseFullScreenIntent()
@@ -132,23 +128,14 @@ class VoiceBeamNativePlugin : Plugin() {
         val batteryGranted = pm.isIgnoringBatteryOptimizations(ctx.packageName)
         perms.put("battery_optimization", if (batteryGranted) "granted" else "prompt")
 
-        // 6. Autostart (OEM-specific). The OEM toggle state cannot be read back
-        // from Android, so this flag is NEVER set to true by the app itself —
-        // claiming "Granted" just because the settings screen was opened was a
-        // lie. The row stays "prompt" (Fix button) and the user checks the
-        // toggle manually in the OEM screen. See openExactSettingsScreen below.
+        // 6. Autostart (OEM-specific). Android has no API to read OEM autostart toggle state,
+        // so clear any legacy cached flag and always report "prompt" ("Not set") rather than
+        // falsely claiming "Granted".
         val prefs = ctx.getSharedPreferences(VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE)
-        val autostartOpened = prefs.getBoolean(KEY_AUTOSTART_CONFIRMED, false)
-        perms.put("autostart", if (autostartOpened) "granted" else "prompt")
-
-        // 7. Background running / foreground service
-        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val bgRestricted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            am.isBackgroundRestricted
-        } else {
-            false
+        if (prefs.contains("autostart_confirmed")) {
+            prefs.edit().remove("autostart_confirmed").apply()
         }
-        perms.put("background_service", if (!bgRestricted) "granted" else "denied")
+        perms.put("autostart", "prompt")
 
         call.resolve(JSObject().put("permissions", perms))
     }
@@ -182,13 +169,18 @@ class VoiceBeamNativePlugin : Plugin() {
 
     @PermissionCallback
     private fun micPermissionCallback(call: PluginCall) {
-        val state = if (getPermissionState("microphone") == PermissionState.GRANTED) "granted" else "denied"
+        val granted = getPermissionState("microphone") == PermissionState.GRANTED
+        val refused = activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true
+        val state = if (granted) "granted" else if (refused) "denied" else "prompt"
         call.resolve(JSObject().put("state", state))
     }
 
     @PermissionCallback
     private fun notifPermissionCallback(call: PluginCall) {
-        val state = if (getPermissionState("notifications") == PermissionState.GRANTED) "granted" else "denied"
+        val granted = getPermissionState("notifications") == PermissionState.GRANTED
+        val refused = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
+        val state = if (granted) "granted" else if (refused) "denied" else "prompt"
         call.resolve(JSObject().put("state", state))
     }
 
@@ -238,7 +230,32 @@ class VoiceBeamNativePlugin : Plugin() {
         call.resolve()
     }
 
+    @PluginMethod
+    fun setKeepScreenOn(call: PluginCall) {
+        val enabled = call.getBoolean("enabled") ?: false
+        val act = activity
+        if (act == null) {
+            call.resolve(JSObject().put("active", false))
+            return
+        }
+        act.runOnUiThread {
+            if (enabled) {
+                act.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                act.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            val active = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
+            call.resolve(JSObject().put("active", active))
+        }
+    }
+
     private fun openExactSettingsScreen(id: String): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastSettingsOpenedAt < 650L) {
+            return false
+        }
+        lastSettingsOpenedAt = now
+
         val pkgUri = Uri.parse("package:${context.packageName}")
         val candidates = mutableListOf<Intent>()
 
@@ -268,12 +285,6 @@ class VoiceBeamNativePlugin : Plugin() {
                 candidates.add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
             "autostart" -> {
-                // NOTE: do NOT set KEY_AUTOSTART_CONFIRMED here. Opening the OEM
-                // settings screen is not proof the user turned the toggle on —
-                // setting the flag here made the hub show a false "Granted".
-                // The flag is only ever set by an explicit user confirmation
-                // after returning (no such flow exists yet, so the row honestly
-                // stays "prompt" and the user checks the toggle manually).
                 candidates.addAll(buildOemAutostartIntents())
             }
         }

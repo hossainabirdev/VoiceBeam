@@ -48,7 +48,6 @@ function getPermissionIcon(id: PermissionId) {
       return BatteryCharging;
     case 'autostart':
       return Zap;
-    case 'background_service':
     case 'background_app_refresh':
       return Layers;
     default:
@@ -72,7 +71,6 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
     dnd_access: 'prompt',
     battery_optimization: 'prompt',
     autostart: 'prompt',
-    background_service: 'prompt',
     background_app_refresh: 'prompt',
   });
   const [skippedMap, setSkippedMap] = useState<Record<string, boolean>>(() =>
@@ -81,8 +79,7 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
   const [busy, setBusy] = useState(false);
   const [settingsGuide, setSettingsGuide] = useState<string | null>(null);
   const [gateNotice, setGateNotice] = useState<string | null>(null);
-
-  const autoOpenedFullScreenRef = useRef(false);
+  const inFlightRef = useRef(false);
 
   const currentStep: PermissionDefinition = steps[Math.min(stepIndex, steps.length - 1)];
   const currentStatus = statuses[currentStep.id];
@@ -109,31 +106,16 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
     };
   }, [refreshStatuses]);
 
-  // Android 14+ revokes USE_FULL_SCREEN_INTENT by default: auto-open its settings toggle on first run
-  useEffect(() => {
-    if (
-      platform === 'android' &&
-      isNativeCapacitor() &&
-      currentStep.autoOpenSettingsOnFirstRun &&
-      currentStatus !== 'granted' &&
-      !autoOpenedFullScreenRef.current
-    ) {
-      autoOpenedFullScreenRef.current = true;
-      void openSystemSettingsForPermission(currentStep.id).then((res) => {
-        if (!res.openedNative) {
-          setSettingsGuide(res.instructions);
-        }
-      });
-    }
-  }, [platform, currentStep, currentStatus]);
-
   const notificationsReady =
     statuses.notifications === 'granted' || Boolean(skippedMap.notifications);
   const microphoneReady =
     statuses.microphone === 'granted' || Boolean(skippedMap.microphone);
   const canEnterInbox = notificationsReady && microphoneReady;
 
-  const advanceOrFinish = (nextStatuses?: Record<PermissionId, PermissionState>, nextSkipped?: Record<string, boolean>) => {
+  const advanceOrFinish = (
+    nextStatuses?: Record<PermissionId, PermissionState>,
+    nextSkipped?: Record<string, boolean>
+  ) => {
     const s = nextStatuses || statuses;
     const sk = nextSkipped || skippedMap;
     setSettingsGuide(null);
@@ -166,6 +148,8 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
   };
 
   const handleGrantStep = async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setBusy(true);
     setSettingsGuide(null);
     setGateNotice(null);
@@ -190,18 +174,27 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
         setSettingsGuide(currentStep.webInstructions);
       }
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
     }
   };
 
   const handleOpenSettings = async () => {
-    const res = await openSystemSettingsForPermission(currentStep.id);
-    if (!res.openedNative) {
-      setSettingsGuide(res.instructions);
-    } else {
-      setSettingsGuide(
-        'Enable the setting on the system screen, then return to VoiceBeam.'
-      );
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    setBusy(true);
+    try {
+      const res = await openSystemSettingsForPermission(currentStep.id);
+      if (!res.openedNative) {
+        setSettingsGuide(res.instructions);
+      } else {
+        setSettingsGuide(
+          'Enable the setting on the system screen, then return to VoiceBeam.'
+        );
+      }
+    } finally {
+      inFlightRef.current = false;
+      setBusy(false);
     }
   };
 
@@ -224,18 +217,18 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
   const isDenied = currentStatus === 'denied';
 
   return (
-    <div className="min-h-dvh w-full flex flex-col items-center justify-center bg-zinc-50 dark:bg-zinc-950 acoustic-grill text-zinc-950 dark:text-zinc-100 p-4 sm:p-6 overflow-y-auto">
-      <div className="w-full max-w-md rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl p-5 sm:p-6 space-y-5">
+    <div className="min-h-dvh w-full flex flex-col items-center justify-center bg-zinc-50 dark:bg-zinc-950 acoustic-grill text-zinc-950 dark:text-zinc-100 px-3 py-4 pt-safe pb-safe sm:p-6 overflow-y-auto">
+      <div className="w-full max-w-md rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl p-4 sm:p-6 space-y-4 sm:space-y-5">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <VoiceBeamMark className="w-7 h-7 shrink-0" />
-            <div>
-              <p className="font-display text-sm font-bold leading-tight">VoiceBeam Setup</p>
-              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">{platformLabel}</p>
+            <div className="min-w-0">
+              <p className="font-display text-sm font-bold leading-tight truncate">VoiceBeam Setup</p>
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">{platformLabel}</p>
             </div>
           </div>
-          <span className="font-mono text-xs font-semibold text-orange-600 dark:text-orange-400">
+          <span className="font-mono text-xs font-semibold text-orange-600 dark:text-orange-400 shrink-0">
             Step {stepIndex + 1} / {steps.length}
           </span>
         </div>
@@ -265,34 +258,34 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
         </div>
 
         {/* Single Permission Card */}
-        <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-5 space-y-4">
-          <div className="flex items-start justify-between gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-orange-500/15 border border-orange-500/30 flex items-center justify-center shrink-0">
+        <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-4 sm:p-5 space-y-3.5 sm:space-y-4">
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-orange-500/15 border border-orange-500/30 flex items-center justify-center shrink-0">
               <Icon className="w-5 h-5 text-orange-600 dark:text-orange-400" />
             </div>
-            <div className="text-right">
+            <div className="text-right min-w-0">
               <span
                 className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold ${
                   isGranted
                     ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                     : isDenied
                       ? 'bg-red-500/15 text-red-700 dark:text-red-300'
-                      : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      : 'bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300'
                 }`}
               >
-                {isGranted ? 'Granted' : isDenied ? 'Denied' : 'Needs Permission'}
+                {isGranted ? 'Granted' : isDenied ? 'Denied' : 'Not set'}
               </span>
-              <p className="mt-1 font-mono text-[10px] text-zinc-400 dark:text-zinc-500">
+              <p className="mt-1 font-mono text-[10px] text-zinc-400 dark:text-zinc-500 truncate">
                 {currentStep.systemTag}
               </p>
             </div>
           </div>
 
           <div>
-            <h1 className="font-display text-lg font-bold text-zinc-950 dark:text-zinc-100">
+            <h1 className="font-display text-base sm:text-lg font-bold text-zinc-950 dark:text-zinc-100">
               {currentStep.title}
             </h1>
-            <p className="mt-1.5 text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">
+            <p className="mt-1.5 text-xs sm:text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">
               {currentStep.reason}
             </p>
           </div>
@@ -324,9 +317,9 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
               <button
                 type="button"
                 onClick={() => advanceOrFinish()}
-                className="w-full min-h-[46px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                className="w-full min-h-[46px] rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-zinc-950 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-all"
               >
-                <CheckCircle2 className="w-4 h-4" />
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>{stepIndex < steps.length - 1 ? 'Continue to Next Step' : 'Open Inbox'}</span>
               </button>
             ) : (
@@ -334,11 +327,11 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={() => void handleGrantStep()}
-                className="w-full min-h-[46px] rounded-xl bg-orange-500 hover:bg-orange-400 text-zinc-950 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
+                className="w-full min-h-[46px] rounded-xl bg-orange-500 hover:bg-orange-400 active:scale-[0.98] text-zinc-950 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-all disabled:opacity-60 px-3 text-center"
               >
-                <span>
+                <span className="truncate">
                   {busy
-                    ? 'Checking...'
+                    ? 'Opening...'
                     : currentStep.requiresSystemSettingsScreen && isNativeCapacitor()
                       ? 'Open Settings Toggle'
                       : `Allow ${currentStep.title}`}
@@ -346,31 +339,43 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
               </button>
             )}
 
-            {(isDenied || currentStep.requiresSystemSettingsScreen) && !isGranted && (
+            {isDenied && !currentStep.requiresSystemSettingsScreen && !isGranted && (
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => void handleOpenSettings()}
-                  className="min-h-[42px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="min-h-[42px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" />
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                   <span>System Settings</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => void refreshStatuses()}
-                  className="min-h-[42px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="min-h-[42px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <RefreshCw className="w-3.5 h-3.5 shrink-0" />
                   <span>Re-check</span>
                 </button>
               </div>
+            )}
+
+            {currentStep.requiresSystemSettingsScreen && !isGranted && (
+              <button
+                type="button"
+                onClick={() => void refreshStatuses()}
+                className="w-full min-h-[40px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                <span>I Enabled It — Re-check</span>
+              </button>
             )}
           </div>
         </div>
 
         {/* Footer Controls */}
-        <div className="flex items-center justify-between gap-3 pt-1">
+        <div className="flex items-center justify-between gap-2 pt-1">
           <button
             type="button"
             disabled={stepIndex === 0}
@@ -378,17 +383,17 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
               setSettingsGuide(null);
               setStepIndex((i) => Math.max(0, i - 1));
             }}
-            className="min-h-[40px] px-3 rounded-xl text-xs font-semibold text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40 cursor-pointer"
+            className="min-h-[40px] px-3 rounded-xl text-xs font-semibold text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.97] transition-all disabled:opacity-40 cursor-pointer"
           >
             Back
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             {!isGranted && (
               <button
                 type="button"
                 onClick={handleSkipStep}
-                className="min-h-[40px] px-3 rounded-xl text-xs font-semibold text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                className="min-h-[40px] px-2.5 sm:px-3 rounded-xl text-xs font-semibold text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap"
               >
                 {stepIndex === steps.length - 1 ? 'Skip & Finish' : 'Skip for now'}
               </button>
@@ -401,7 +406,7 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
                   markInitialPermissionsCompleted(userId);
                   onComplete();
                 }}
-                className="min-h-[40px] px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                className="min-h-[40px] px-2.5 sm:px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap"
               >
                 Go to Inbox
               </button>

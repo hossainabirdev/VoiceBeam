@@ -760,17 +760,27 @@ export class VoiceRelayDO extends DurableObject<Env> {
     tokens: PushTokenRow[],
     dataPayload: Record<string, string>
   ): Promise<number> {
-    if (tokens.length === 0) return 0;
+    if (tokens.length === 0) {
+      console.log('[FCM] dispatch: no tokens for target');
+      return 0;
+    }
     const sa = parseFcmServiceAccount(this.env.FCM_SERVICE_ACCOUNT);
-    if (!sa) return 0;
+    if (!sa) {
+      console.log('[FCM] dispatch: service account missing/unparsable');
+      return 0;
+    }
 
     let access;
     try {
       access = await getFcmAccessToken(sa, this.fcmTokenCache);
-    } catch {
+    } catch (err) {
+      console.log('[FCM] dispatch: access token fetch threw', err);
       return 0;
     }
-    if (!access) return 0;
+    if (!access) {
+      console.log('[FCM] dispatch: access token null (oauth non-OK or no access_token)');
+      return 0;
+    }
 
     this.fcmTokenCache = {
       token: access.token,
@@ -785,14 +795,18 @@ export class VoiceRelayDO extends DurableObject<Env> {
           const res = await sendFcmV1DataMessage(sa, access!.token, row.token, dataPayload);
           if (res.ok) {
             sent += 1;
-          } else if (res.removeToken) {
-            this.sql.exec('DELETE FROM push_tokens WHERE token = ?', row.token);
+          } else {
+            console.log('[FCM] dispatch: send failed for a token, removeToken=', res.removeToken);
+            if (res.removeToken) {
+              this.sql.exec('DELETE FROM push_tokens WHERE token = ?', row.token);
+            }
           }
-        } catch {
-          // ignore transient FCM network errors
+        } catch (err) {
+          console.log('[FCM] dispatch: send threw for a token', err);
         }
       })
     );
+    console.log('[FCM] dispatch: tokens=', tokens.length, 'sent=', sent);
     return sent;
   }
 

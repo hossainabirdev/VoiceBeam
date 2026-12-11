@@ -1,11 +1,13 @@
 package dev.hossainabir.voicebeam
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import com.getcapacitor.BridgeActivity
 
 class MainActivity : BridgeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        window.decorView.setBackgroundColor(Color.parseColor("#09090b"))
         registerPlugin(VoiceBeamNativePlugin::class.java)
         super.onCreate(savedInstanceState)
         handleVoiceLaunchIntent(intent)

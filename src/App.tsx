@@ -27,7 +27,7 @@ import { ContactInboxPanel } from './components/ContactInboxPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { PermissionWizard } from './components/PermissionWizard';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, type LastFcmSendStatus } from './components/SettingsModal';
 import { VoiceMessageRow } from './components/VoiceMessageRow';
 import { useTheme } from './hooks/useTheme';
 import { useWebPush } from './hooks/useWebPush';
@@ -154,6 +154,8 @@ export default function App() {
   });
   const [autoClearPlayed, setAutoClearPlayed] = useState(true);
   const [wakeLockActive, setWakeLockActive] = useState(false);
+  const [wakeLockError, setWakeLockError] = useState<string | null>(null);
+  const [lastFcmSend, setLastFcmSend] = useState<LastFcmSendStatus | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [playProgress, setPlayProgress] = useState(0);
   const [pendingPlayId, setPendingPlayId] = useState<string | null>(() => {
@@ -1146,6 +1148,18 @@ export default function App() {
   };
 
   const toggleWakeLock = async () => {
+    setWakeLockError(null);
+    if (isNativeCapacitor()) {
+      const next = !wakeLockActive;
+      try {
+        const res = await VoiceBeamNative.setKeepScreenOn({ enabled: next });
+        setWakeLockActive(Boolean(res?.active));
+      } catch {
+        setWakeLockError('Could not update Keep Screen Awake on this device.');
+      }
+      return;
+    }
+
     if (wakeLockActive && wakeLockRef.current) {
       try {
         await wakeLockRef.current.release();
@@ -1167,7 +1181,10 @@ export default function App() {
         }>;
       };
     };
-    if (!nav.wakeLock) return;
+    if (!nav.wakeLock) {
+      setWakeLockError('Screen Wake Lock is not supported in this browser.');
+      return;
+    }
 
     try {
       const sentinel = await nav.wakeLock.request('screen');
@@ -1179,6 +1196,7 @@ export default function App() {
       setWakeLockActive(true);
     } catch {
       setWakeLockActive(false);
+      setWakeLockError('Browser blocked Screen Wake Lock. Keep tab focused and try again.');
     }
   };
 
@@ -1450,12 +1468,21 @@ export default function App() {
       }
       const data = (await res.json().catch(() => ({}))) as {
         message?: VoiceMessage;
+        pushSent?: number;
+        fcmSent?: number;
         error?: string;
       };
       if (!res.ok) {
         setMicError(data.error || 'Voice could not be sent.');
         return;
       }
+      setLastFcmSend({
+        fcmSent: Number(data.fcmSent ?? 0),
+        pushSent: Number(data.pushSent ?? 0),
+        targetLabel: routeType === 'direct' && routeTargetId ? `@${routeTargetId}` : `#${routeChannel}`,
+        kind: 'voice',
+        at: Date.now(),
+      });
       if (data.message && !autoClearRef.current) {
         setMessages((prev) => {
           if (prev.some((m) => m.id === data.message!.id)) return prev;
@@ -1671,12 +1698,21 @@ export default function App() {
       }
       const data = (await res.json().catch(() => ({}))) as {
         message?: VoiceMessage;
+        pushSent?: number;
+        fcmSent?: number;
         error?: string;
       };
       if (!res.ok) {
         setMicError(data.error || 'Test voice could not be sent.');
         return;
       }
+      setLastFcmSend({
+        fcmSent: Number(data.fcmSent ?? 0),
+        pushSent: Number(data.pushSent ?? 0),
+        targetLabel: targetType === 'direct' ? `@${targetUserId}` : `#${channelCode}`,
+        kind: 'voice',
+        at: Date.now(),
+      });
       if (data.message && !autoClearRef.current) {
         setMessages((prev) => {
           if (prev.some((m) => m.id === data.message!.id)) return prev;
@@ -1860,19 +1896,34 @@ export default function App() {
     }
   };
 
-  const handleSendRing = async () => {
-    if (!authUser || isUploading) return;
+  const sendRingToTarget = async (
+    overrideType?: VoiceTargetType,
+    overrideUserId?: string
+  ): Promise<{ ok: boolean; status?: string; error?: string }> => {
+    if (!authUser || isUploading) {
+      return { ok: false, error: 'Already sending another alert.' };
+    }
+    const effectiveType = overrideType ?? targetType;
+    const effectiveUserId =
+      effectiveType === 'direct' ? (overrideUserId ?? targetUserId) : '';
+    const effectiveChannel = channelCode;
+
+    const authorized =
+      effectiveType === 'direct'
+        ? Boolean(effectiveUserId && friendsRef.current.some((f) => f.userId === effectiveUserId))
+        : Boolean(effectiveChannel && channelsRef.current.some((c) => c.code === effectiveChannel));
+
     setMicError(null);
     setRingSentNotice(null);
 
-    if (!isTargetAuthorized()) {
+    if (!authorized) {
       setMobilePane('inbox');
-      setMicError(
-        targetType === 'direct'
+      const errMsg =
+        effectiveType === 'direct'
           ? 'Friend request must be accepted before ringing.'
-          : 'Create or join a private channel by exact name first.'
-      );
-      return;
+          : 'Create or join a private channel by exact name first.';
+      setMicError(errMsg);
+      return { ok: false, error: errMsg };
     }
 
     if (!audioArmedRef.current) {
@@ -1889,15 +1940,15 @@ export default function App() {
       const res = await apiFetch('/api/voice/ping', {
         method: 'POST',
         body: JSON.stringify({
-          channelCode,
-          targetType,
-          targetUserId: targetType === 'direct' ? targetUserId : undefined,
+          channelCode: effectiveChannel,
+          targetType: effectiveType,
+          targetUserId: effectiveType === 'direct' ? effectiveUserId : undefined,
           toneId: selectedRingTone,
         }),
       });
       if (res.status === 401) {
         setAuthUser(null);
-        return;
+        return { ok: false, error: 'Session expired.' };
       }
       const data = (await res.json().catch(() => ({}))) as {
         id?: string;
@@ -1907,12 +1958,21 @@ export default function App() {
         error?: string;
       };
       if (!res.ok) {
-        setMicError(data.error || 'Could not ring this target.');
-        return;
+        const errMsg = data.error || 'Could not ring this target.';
+        setMicError(errMsg);
+        return { ok: false, error: errMsg };
       }
-      const targetLabel = targetType === 'direct' ? `@${targetUserId}` : `#${channelCode}`;
+      const targetLabel =
+        effectiveType === 'direct' ? `@${effectiveUserId}` : `#${effectiveChannel}`;
       const onlineCount = Number(data.onlineDelivered || 0);
       const pushCount = Number(data.pushSent || 0) + Number(data.fcmSent || 0);
+      setLastFcmSend({
+        fcmSent: Number(data.fcmSent ?? 0),
+        pushSent: Number(data.pushSent ?? 0),
+        targetLabel,
+        kind: 'ring',
+        at: Date.now(),
+      });
       let statusLabel = `Rang ${targetLabel}`;
       if (onlineCount > 0 && pushCount > 0) {
         statusLabel = `Rang ${targetLabel} (speaker + push)`;
@@ -1928,9 +1988,9 @@ export default function App() {
         setActiveSentRing({
           id: data.id,
           targetLabel,
-          targetType,
-          targetUserId: targetType === 'direct' ? targetUserId : undefined,
-          channelCode,
+          targetType: effectiveType,
+          targetUserId: effectiveType === 'direct' ? effectiveUserId : undefined,
+          channelCode: effectiveChannel,
         });
         if (sentRingTimerRef.current) window.clearTimeout(sentRingTimerRef.current);
         sentRingTimerRef.current = window.setTimeout(() => {
@@ -1938,11 +1998,18 @@ export default function App() {
         }, 15000);
       }
       window.setTimeout(() => setRingSentNotice(null), 3500);
+      return { ok: true, status: statusLabel };
     } catch {
-      setMicError('Could not send ring alert. Check your internet connection.');
+      const errMsg = 'Could not send ring alert. Check your internet connection.';
+      setMicError(errMsg);
+      return { ok: false, error: errMsg };
     } finally {
       setIsUploading(false);
     }
+  };
+
+  const handleSendRing = async () => {
+    await sendRingToTarget();
   };
 
   const handleCancelRing = async () => {
@@ -1970,6 +2037,64 @@ export default function App() {
     }
   };
 
+  const handleQuickVoice = async (userId: string) => {
+    if (!authUser || isUploading) return;
+    if (!friendsRef.current.some((f) => f.userId === userId)) return;
+    if (isRecordingRef.current) {
+      await stopAndSendRecording(false);
+    }
+    targetTypeRef.current = 'direct';
+    targetUserIdRef.current = userId;
+    txModeRef.current = 'note';
+    setTargetType('direct');
+    setTargetUserId(userId);
+    setTxMode('note');
+    setMicError(null);
+    setMobilePane('thread');
+    await startRecording();
+  };
+
+  const handleQuickRing = async (
+    userId: string
+  ): Promise<{ ok: boolean; status?: string; stopped?: boolean; error?: string }> => {
+    if (!authUser) return { ok: false, error: 'Sign in required.' };
+    if (!friendsRef.current.some((f) => f.userId === userId)) {
+      return { ok: false, error: 'Friend request must be accepted before ringing.' };
+    }
+    if (activeSentRing?.targetType === 'direct' && activeSentRing.targetUserId === userId) {
+      await handleCancelRing();
+      return { ok: true, stopped: true, status: `Stopped ring for @${userId}` };
+    }
+    if (isRecordingRef.current) {
+      await stopAndSendRecording(false);
+    }
+    targetTypeRef.current = 'direct';
+    targetUserIdRef.current = userId;
+    txModeRef.current = 'ring';
+    setTargetType('direct');
+    setTargetUserId(userId);
+    setTxMode('ring');
+    setMicError(null);
+    return await sendRingToTarget('direct', userId);
+  };
+
+  const handleQuickLive = async (userId: string) => {
+    if (!authUser || isUploading) return;
+    if (!friendsRef.current.some((f) => f.userId === userId)) return;
+    if (isRecordingRef.current) {
+      await stopAndSendRecording(false);
+    }
+    targetTypeRef.current = 'direct';
+    targetUserIdRef.current = userId;
+    txModeRef.current = 'live';
+    setTargetType('direct');
+    setTargetUserId(userId);
+    setTxMode('live');
+    setMicError(null);
+    setMobilePane('thread');
+    await startRecording();
+  };
+
   const cycleBoostLevel = () => {
     const next = boostLevel <= 1.6 ? 2.5 : boostLevel <= 2.6 ? 3.5 : 1.5;
     setBoostLevel(next);
@@ -1979,7 +2104,7 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className="min-h-dvh w-full flex flex-col items-center justify-center bg-zinc-50 dark:bg-zinc-950 acoustic-grill text-zinc-950 dark:text-zinc-100 gap-3">
+      <div className="min-h-dvh w-full flex flex-col items-center justify-center bg-zinc-50 dark:bg-zinc-950 acoustic-grill text-zinc-950 dark:text-zinc-100 gap-3 pt-safe pb-safe">
         <VoiceBeamMark className="w-9 h-9" />
         <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
           Checking account session...
@@ -2048,11 +2173,11 @@ export default function App() {
     <div className="h-dvh w-full flex flex-col bg-zinc-50 dark:bg-zinc-950 text-zinc-950 dark:text-zinc-100 overflow-hidden">
       <OfflineIndicator />
 
-      <header className="shrink-0 h-[calc(3.5rem_+_env(safe-area-inset-top))] pt-safe border-b border-zinc-200 dark:border-zinc-800/80 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md z-30">
-        <div className="max-w-6xl mx-auto h-14 px-2.5 sm:px-6 flex items-center justify-between gap-2">
+      <header className="shrink-0 pt-safe border-b border-zinc-200 dark:border-zinc-800/80 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md z-30">
+        <div className="max-w-6xl mx-auto min-h-14 py-1.5 px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-2">
           <a
             href={channelCode ? `/?channel=${encodeURIComponent(channelCode)}` : '/'}
-            className="font-display text-lg font-extrabold tracking-tight text-zinc-950 dark:text-zinc-100 whitespace-nowrap shrink-0 flex items-center gap-2"
+            className="font-display text-base sm:text-lg font-extrabold tracking-tight text-zinc-950 dark:text-zinc-100 whitespace-nowrap shrink-0 flex items-center gap-1.5 sm:gap-2 active:opacity-80 transition-opacity"
           >
             <VoiceBeamMark className="w-6 h-6 shrink-0" />
             <span>VoiceBeam</span>
@@ -2068,7 +2193,7 @@ export default function App() {
                 rel="noreferrer"
                 aria-label="Download Android APK"
                 title="Download Android APK"
-                className="min-h-[40px] sm:min-h-[44px] flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 px-2.5 sm:px-3 py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[38px] min-w-[38px] sm:min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5 text-orange-500 shrink-0" />
                 <span className="hidden sm:inline">Download Android APK</span>
@@ -2079,7 +2204,7 @@ export default function App() {
               type="button"
               onClick={toggleTheme}
               aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
+              className="min-h-[38px] min-w-[38px] sm:min-h-[42px] sm:min-w-[42px] flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all cursor-pointer shrink-0"
             >
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
@@ -2088,7 +2213,7 @@ export default function App() {
               type="button"
               onClick={() => setSettingsOpen(true)}
               aria-label="Open Settings"
-              className="min-h-[40px] sm:min-h-[44px] flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 px-2.5 sm:px-3 py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[38px] min-w-[38px] sm:min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all whitespace-nowrap shrink-0 cursor-pointer"
             >
               <User className="w-3.5 h-3.5 text-orange-500 shrink-0 hidden sm:inline" />
               <span className="font-mono font-semibold text-orange-600 dark:text-orange-400 hidden min-[420px]:inline">
@@ -2117,9 +2242,22 @@ export default function App() {
             messages={messages}
             targetType={targetType}
             targetUserId={targetUserId}
+            activeRingUserId={
+              activeSentRing?.targetType === 'direct' ? activeSentRing.targetUserId : undefined
+            }
+            isUploading={isUploading}
             prefillLookupId={prefillLookupId}
             prefillChannelCode={prefillChannelCode}
             onSelectTarget={(t, targetId) => {
+              if (
+                isRecordingRef.current &&
+                (t !== targetTypeRef.current ||
+                  (t === 'direct'
+                    ? targetId !== targetUserIdRef.current
+                    : targetId !== channelCodeRef.current))
+              ) {
+                void stopAndSendRecording(false);
+              }
               if (t === 'channel') {
                 setChannelCode(targetId);
                 setTargetType('channel');
@@ -2134,6 +2272,9 @@ export default function App() {
               setMicError(null);
               setMobilePane('thread');
             }}
+            onQuickVoice={(userId) => void handleQuickVoice(userId)}
+            onQuickRing={handleQuickRing}
+            onQuickLive={(userId) => void handleQuickLive(userId)}
             onLookupUser={handleLookupUser}
             onSendFriendRequest={handleSendFriendRequest}
             onAcceptFriendRequest={handleAcceptFriendRequest}
@@ -2152,13 +2293,13 @@ export default function App() {
           } flex-1 min-h-0 flex-col lg:col-span-7 lg:rounded-3xl lg:border border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/40 overflow-hidden shadow-xs dark:shadow-none`}
         >
           {/* Thread Header */}
-          <div className="shrink-0 px-3.5 sm:px-5 py-3 border-b border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between gap-2 bg-white dark:bg-zinc-950/40">
+          <div className="shrink-0 px-3 sm:px-5 py-2.5 sm:py-3 border-b border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between gap-2 bg-white dark:bg-zinc-950/40">
             <div className="min-w-0 flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setMobilePane('inbox')}
                 aria-label="Back to friends & channels"
-                className="lg:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                className="lg:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all cursor-pointer shrink-0"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
@@ -2207,7 +2348,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void handleCopyDirectLink()}
-                className="min-h-[38px] flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-950 dark:hover:text-zinc-100 transition-colors cursor-pointer whitespace-nowrap"
+                aria-label="Share My ID Link"
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-950 dark:hover:text-zinc-100 active:scale-[0.95] transition-all cursor-pointer whitespace-nowrap"
               >
                 {copiedInvite ? (
                   <>
@@ -2227,7 +2369,7 @@ export default function App() {
                   type="button"
                   onClick={() => void handleClearCurrentThread()}
                   aria-label="Clear conversation clips"
-                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-zinc-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-zinc-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
@@ -2235,15 +2377,15 @@ export default function App() {
             </div>
           </div>
 
-          {/* Closed-App Push Wake-Up Opt-In Banner */}
-          {pushSupported && !pushSubscribed && pushPermission !== 'denied' && !dismissedPushBanner && (
-            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/90 dark:bg-zinc-900/80 px-4 py-2.5 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
+          {/* Closed-App Push Wake-Up Opt-In Banner (Web/PWA only; APK uses native FCM) */}
+          {!isNativeCapacitor() && pushSupported && !pushSubscribed && pushPermission !== 'denied' && !dismissedPushBanner && (
+            <div className="shrink-0 mx-3 sm:mx-4 mt-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/90 dark:bg-zinc-900/80 px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 min-w-0">
                 <div className="w-7 h-7 rounded-lg bg-orange-500/15 border border-orange-500/30 flex items-center justify-center shrink-0">
                   <Bell className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
                 </div>
                 <p className="text-xs text-zinc-700 dark:text-zinc-300 truncate">
-                  Enable Web Push so incoming rings &amp; voice alerts wake your phone even when the app is closed.
+                  Enable Web Push so incoming rings &amp; voice alerts wake your phone when closed.
                 </p>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -2251,7 +2393,7 @@ export default function App() {
                   type="button"
                   disabled={pushLoading}
                   onClick={() => void subscribePush()}
-                  className="min-h-[32px] rounded-lg bg-orange-500 px-3 text-xs font-semibold text-zinc-950 hover:bg-orange-400 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                  className="min-h-[32px] rounded-lg bg-orange-500 px-2.5 sm:px-3 text-xs font-semibold text-zinc-950 hover:bg-orange-400 active:scale-[0.97] transition-all whitespace-nowrap cursor-pointer disabled:opacity-60"
                 >
                   {pushLoading ? 'Enabling...' : 'Enable Alerts'}
                 </button>
@@ -2259,7 +2401,7 @@ export default function App() {
                   type="button"
                   onClick={() => setDismissedPushBanner(true)}
                   aria-label="Dismiss closed-app alerts prompt"
-                  className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+                  className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-200 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -2513,10 +2655,10 @@ export default function App() {
           </div>
 
           {/* Bottom Transceiver Deck */}
-          <div className="shrink-0 border-t border-zinc-200 dark:border-zinc-800/90 bg-zinc-100/95 dark:bg-zinc-900/95 acoustic-grill px-4 pt-3 pb-safe">
+          <div className="shrink-0 border-t border-zinc-200 dark:border-zinc-800/90 bg-zinc-100/95 dark:bg-zinc-900/95 acoustic-grill px-3 sm:px-4 pt-2.5 sm:pt-3 pb-safe">
             {/* Compact Speaker / Boost / Push Quick Controls */}
             <div className="mb-2.5 flex items-center gap-1.5 sm:gap-2">
-              <div className="flex-1 min-w-0 min-h-[40px] flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-950/90 px-3 py-1.5 text-xs">
+              <div className="flex-1 min-w-0 min-h-[40px] flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-950/90 px-2.5 sm:px-3 py-1.5 text-xs">
                 <span className="text-zinc-500 dark:text-zinc-400 shrink-0">To:</span>
                 <span className="font-semibold text-orange-600 dark:text-orange-400 truncate flex-1">
                   {targetSummary}
@@ -2527,7 +2669,7 @@ export default function App() {
                 type="button"
                 onClick={cycleBoostLevel}
                 title="Switch speaker loudness mode"
-                className="min-h-[40px] px-2.5 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-950/90 text-xs font-mono font-semibold text-orange-600 dark:text-orange-400 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="min-h-[40px] px-2.5 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-950/90 text-xs font-mono font-semibold text-orange-600 dark:text-orange-400 hover:bg-zinc-50 dark:hover:bg-zinc-800 active:scale-[0.96] transition-all cursor-pointer whitespace-nowrap shrink-0"
               >
                 {boostLevel >= 3.4 ? 'Max' : boostLevel >= 2.4 ? 'Loud' : 'Norm'}
               </button>
@@ -2536,7 +2678,7 @@ export default function App() {
                 type="button"
                 onClick={() => void toggleArmSpeaker()}
                 aria-label={audioArmed ? 'Speaker armed' : 'Arm speaker'}
-                className={`min-h-[40px] min-w-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                className={`min-h-[40px] min-w-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold active:scale-[0.96] transition-all cursor-pointer shrink-0 ${
                   audioArmed
                     ? 'border-orange-500/60 bg-orange-500/15 text-orange-700 dark:text-orange-300'
                     : 'border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
@@ -2555,7 +2697,7 @@ export default function App() {
                 onClick={() => void toggleLockStandby()}
                 title="Keep audio awake when phone screen sleeps or locks"
                 aria-label={lockStandby ? 'Sleep standby active' : 'Enable sleep standby'}
-                className={`min-h-[40px] min-w-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                className={`min-h-[40px] min-w-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold active:scale-[0.96] transition-all cursor-pointer shrink-0 ${
                   lockStandby
                     ? 'border-orange-500/60 bg-orange-500/15 text-orange-700 dark:text-orange-300'
                     : 'border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
@@ -2565,35 +2707,37 @@ export default function App() {
                 <span className="hidden sm:inline">{lockStandby ? 'Sleep On' : 'Sleep'}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  if (pushSubscribed) {
-                    void unsubscribePush();
-                  } else {
-                    void subscribePush();
-                  }
-                }}
-                disabled={pushLoading}
-                aria-label="Toggle closed-app push notifications"
-                className={`min-h-[40px] min-w-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
-                  pushSubscribed
-                    ? 'border-orange-500/40 bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-400'
-                    : 'border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
-                }`}
-              >
-                {pushSubscribed ? (
-                  <Bell className="w-4 h-4" />
-                ) : (
-                  <BellOff className="w-4 h-4 text-zinc-400" />
-                )}
-                <span className="hidden sm:inline">{pushSubscribed ? 'Push On' : 'Push'}</span>
-              </button>
+              {!isNativeCapacitor() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (pushSubscribed) {
+                      void unsubscribePush();
+                    } else {
+                      void subscribePush();
+                    }
+                  }}
+                  disabled={pushLoading}
+                  aria-label="Toggle closed-app push notifications"
+                  className={`min-h-[40px] min-w-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold active:scale-[0.96] transition-all cursor-pointer shrink-0 ${
+                    pushSubscribed
+                      ? 'border-orange-500/40 bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-400'
+                      : 'border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  {pushSubscribed ? (
+                    <Bell className="w-4 h-4" />
+                  ) : (
+                    <BellOff className="w-4 h-4 text-zinc-400" />
+                  )}
+                  <span className="hidden sm:inline">{pushSubscribed ? 'Push On' : 'Push'}</span>
+                </button>
+              )}
             </div>
 
             {/* 4-Mode Transmission Switcher */}
             <div className="space-y-1.5 mb-2.5">
-              <div className="grid grid-cols-4 rounded-xl bg-zinc-200/80 dark:bg-zinc-950 p-1 border border-zinc-300/70 dark:border-zinc-800">
+              <div className="grid grid-cols-4 gap-0.5 rounded-xl bg-zinc-200/80 dark:bg-zinc-950 p-1 border border-zinc-300/70 dark:border-zinc-800">
                 {(
                   [
                     { id: 'live', label: 'Direct Mic' },
@@ -2612,7 +2756,7 @@ export default function App() {
                         setTxMode(m.id);
                       }
                     }}
-                    className={`min-h-[36px] px-1.5 sm:px-2.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap truncate ${
+                    className={`min-h-[36px] px-1 sm:px-2.5 rounded-lg text-[10.5px] min-[360px]:text-[11px] sm:text-xs font-semibold active:scale-[0.97] transition-all whitespace-nowrap truncate ${
                       txMode === m.id
                         ? 'bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-300 shadow-xs cursor-pointer'
                         : isRecording
@@ -2632,7 +2776,7 @@ export default function App() {
               </p>
             </div>
 
-            {(micError || pushError) && (
+            {(micError || (!isNativeCapacitor() && pushError)) && (
               <p className="mb-2 text-xs text-amber-700 dark:text-amber-400 text-center">
                 {micError || pushError}
               </p>
@@ -2644,10 +2788,10 @@ export default function App() {
                   type="button"
                   onClick={() => void handleSendTestVoiceClip()}
                   disabled={isUploading}
-                  className="px-3 py-1.5 rounded-xl border border-orange-500/40 bg-orange-500/10 text-xs font-bold text-orange-600 dark:text-orange-400 hover:bg-orange-500/25 transition-colors cursor-pointer flex items-center gap-1.5 shadow-xs disabled:opacity-60"
+                  className="max-w-full px-3 py-1.5 rounded-xl border border-orange-500/40 bg-orange-500/10 text-xs font-bold text-orange-600 dark:text-orange-400 hover:bg-orange-500/25 active:scale-[0.98] transition-all cursor-pointer flex items-center gap-1.5 shadow-xs disabled:opacity-60"
                 >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{isUploading ? 'Sending...' : '⚡ Send Test Voice (No Mic Needed)'}</span>
+                  <Send className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{isUploading ? 'Sending...' : '⚡ Send Test Voice (No Mic Needed)'}</span>
                 </button>
               </div>
             )}
@@ -2814,7 +2958,7 @@ export default function App() {
                       {RING_TONES.find((t) => t.id === selectedRingTone)?.label}
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 min-[360px]:grid-cols-3 gap-1.5">
                     {RING_TONES.map((tone) => {
                       const active = selectedRingTone === tone.id;
                       return (
@@ -2837,7 +2981,7 @@ export default function App() {
                             }
                             void voiceEngine.playRingBell(tone.id);
                           }}
-                          className={`min-h-[36px] px-2 py-1.5 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-1 ${
+                          className={`min-h-[36px] px-2 py-1.5 rounded-xl border text-left active:scale-[0.97] transition-all cursor-pointer flex items-center justify-between gap-1 ${
                             active
                               ? 'border-amber-500 bg-amber-500/15 text-amber-900 dark:text-amber-200'
                               : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/80 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
@@ -2855,12 +2999,12 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="w-full max-w-md flex items-center gap-2">
+                <div className="w-full max-w-md flex flex-wrap min-[380px]:flex-nowrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => void handleSendRing()}
                     disabled={isUploading}
-                    className="flex-1 min-h-[50px] rounded-2xl bg-amber-500 px-4 text-sm font-bold text-zinc-950 hover:bg-amber-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-amber-500/20 disabled:opacity-60"
+                    className="flex-1 min-w-[160px] min-h-[50px] rounded-2xl bg-amber-500 px-3.5 sm:px-4 text-sm font-bold text-zinc-950 hover:bg-amber-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-amber-500/20 disabled:opacity-60"
                   >
                     <BellRing className="w-4 h-4 shrink-0" />
                     <span className="truncate">
@@ -2876,7 +3020,7 @@ export default function App() {
                       type="button"
                       onClick={() => void handleCancelRing()}
                       title="Stop ringing on receiver device"
-                      className="min-h-[50px] px-3.5 rounded-2xl border border-red-500/60 bg-red-500/15 text-xs font-bold text-red-700 dark:text-red-300 hover:bg-red-500/25 flex items-center gap-1.5 shrink-0 cursor-pointer"
+                      className="min-h-[50px] px-3 rounded-2xl border border-red-500/60 bg-red-500/15 text-xs font-bold text-red-700 dark:text-red-300 hover:bg-red-500/25 active:scale-[0.97] transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                       <span>Stop Ring</span>
@@ -2886,7 +3030,7 @@ export default function App() {
                     type="button"
                     onClick={() => setTxMode('live')}
                     title="Switch to Direct Mic to talk right after ringing"
-                    className="min-h-[50px] px-3.5 rounded-2xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    className="min-h-[50px] px-3 sm:px-3.5 rounded-2xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 active:scale-[0.97] transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"
                   >
                     <Mic className="w-3.5 h-3.5 text-orange-500" />
                     <span>Talk Live</span>
@@ -2941,7 +3085,9 @@ export default function App() {
           }
         }}
         wakeLockActive={wakeLockActive}
+        wakeLockError={wakeLockError}
         onToggleWakeLock={() => void toggleWakeLock()}
+        lastFcmSend={lastFcmSend}
         onSaveProfile={(nextName) => {
           void handleUpdateProfile(nextName);
         }}

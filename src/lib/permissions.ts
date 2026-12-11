@@ -14,7 +14,6 @@ export type PermissionId =
   | 'dnd_access'
   | 'battery_optimization'
   | 'autostart'
-  | 'background_service'
   | 'background_app_refresh';
 
 export type PermissionState = 'granted' | 'denied' | 'prompt' | 'unsupported';
@@ -26,7 +25,6 @@ export interface PermissionDefinition {
   reason: string;
   requiredForInbox: boolean;
   requiresSystemSettingsScreen?: boolean;
-  autoOpenSettingsOnFirstRun?: boolean;
   webInstructions: string;
 }
 
@@ -54,7 +52,6 @@ const ANDROID_PERMISSIONS: PermissionDefinition[] = [
     reason: 'Shows a phone-call style screen over your lock screen when someone rings or speaks.',
     requiredForInbox: false,
     requiresSystemSettingsScreen: true,
-    autoOpenSettingsOnFirstRun: true,
     webInstructions: 'Open Android Settings → Apps → Special app access → Full-screen notifications → Enable VoiceBeam.',
   },
   {
@@ -83,15 +80,6 @@ const ANDROID_PERMISSIONS: PermissionDefinition[] = [
     requiredForInbox: false,
     requiresSystemSettingsScreen: true,
     webInstructions: 'Open device Settings → Apps / Battery → Autostart (or App Launch) → Enable VoiceBeam.',
-  },
-  {
-    id: 'background_service',
-    title: 'Background Running & Audio Service',
-    systemTag: 'FOREGROUND_SERVICE',
-    reason: 'Keeps the speaker and microphone path alive when your phone screen turns off.',
-    requiredForInbox: false,
-    requiresSystemSettingsScreen: true,
-    webInstructions: 'Open Android Settings → Apps → VoiceBeam → Mobile data & battery → Allow background usage.',
   },
 ];
 
@@ -171,7 +159,6 @@ export async function checkAllPermissions(
     dnd_access: 'prompt',
     battery_optimization: 'prompt',
     autostart: 'prompt',
-    background_service: 'prompt',
     background_app_refresh: 'prompt',
   };
 
@@ -274,10 +261,11 @@ export async function requestPermissionStep(
         const nativeRes = await VoiceBeamNative.requestPermission({ id: 'microphone' });
         const mapped = normalizeNativeState(nativeRes?.state);
         if (mapped === 'granted') {
-          return { state: 'granted', settingsOpened: false };
+          localStorage.setItem(MIC_GRANTED_HINT_KEY, '1');
         }
+        return { state: mapped, settingsOpened: false };
       } catch {
-        // fallback to getUserMedia prompt
+        // fallback to getUserMedia prompt only if native bridge is unavailable
       }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -285,7 +273,7 @@ export async function requestPermissionStep(
         localStorage.setItem(MIC_GRANTED_HINT_KEY, '1');
         return { state: 'granted', settingsOpened: false };
       } catch {
-        return { state: 'denied', settingsOpened: false };
+        return { state: 'prompt', settingsOpened: false };
       }
     }
 

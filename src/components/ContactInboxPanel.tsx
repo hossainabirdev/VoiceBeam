@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BellRing,
   Check,
   Hash,
   LogOut,
   MessageSquare,
+  Mic,
   Plus,
+  Radio,
   Search,
   Trash2,
   UserCheck,
@@ -31,9 +34,16 @@ interface ContactInboxPanelProps {
   messages: VoiceMessage[];
   targetType: VoiceTargetType;
   targetUserId: string;
+  activeRingUserId?: string;
+  isUploading?: boolean;
   prefillLookupId?: string;
   prefillChannelCode?: string;
   onSelectTarget: (type: VoiceTargetType, targetId: string) => void;
+  onQuickVoice: (userId: string) => void;
+  onQuickRing: (
+    userId: string
+  ) => Promise<{ ok: boolean; status?: string; stopped?: boolean; error?: string }>;
+  onQuickLive: (userId: string) => void;
   onLookupUser: (userId: string) => Promise<{ user?: UserLookupResult; error?: string }>;
   onSendFriendRequest: (userId: string) => Promise<{ ok: boolean; status?: string; error?: string }>;
   onAcceptFriendRequest: (userId: string) => Promise<{ ok: boolean; error?: string }>;
@@ -42,6 +52,17 @@ interface ContactInboxPanelProps {
   onCreateChannel: (code: string) => Promise<{ ok: boolean; channelCode?: string; error?: string }>;
   onJoinChannel: (code: string) => Promise<{ ok: boolean; channelCode?: string; error?: string }>;
   onLeaveChannel: (code: string) => Promise<void>;
+}
+
+function getInitials(displayName: string, userId: string): string {
+  const source = (displayName || userId || '?').trim();
+  const words = source.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0] || ''}${words[1][0] || ''}`.toUpperCase();
+  }
+  const clean = source.replace(/[^a-zA-Z0-9]/g, '');
+  if (clean.length >= 2) return clean.slice(0, 2).toUpperCase();
+  return (clean[0] || userId[0] || '?').toUpperCase();
 }
 
 function formatShortTime(ts: number): string {
@@ -55,6 +76,29 @@ function formatShortTime(ts: number): string {
   }
 }
 
+function formatLastSeen(user: UserDirectoryEntry, nowMs: number): string {
+  if (user.isTalking || user.online) {
+    return 'Active now';
+  }
+  const ts = Number(user.lastSeenAt || 0);
+  if (!Number.isFinite(ts) || ts <= 0) {
+    return 'Last seen —';
+  }
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 60) return 'Last seen just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `Last seen ${diffMin}m ago`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `Last seen ${diffHours}h ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 7) return `Last seen ${diffDays}d ago`;
+  try {
+    return `Last seen ${new Date(ts).toLocaleDateString([], { month: 'short', day: 'numeric' })}`;
+  } catch {
+    return 'Last seen earlier';
+  }
+}
+
 export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
   currentUserId,
   channelCode,
@@ -65,9 +109,14 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
   messages,
   targetType,
   targetUserId,
+  activeRingUserId,
+  isUploading = false,
   prefillLookupId,
   prefillChannelCode,
   onSelectTarget,
+  onQuickVoice,
+  onQuickRing,
+  onQuickLive,
   onLookupUser,
   onSendFriendRequest,
   onAcceptFriendRequest,
@@ -79,7 +128,10 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
 }) => {
   const [searchId, setSearchId] = useState('');
   const [searching, setSearching] = useState(false);
-  const [requestBusy, setRequestBusy] = useState(false);
+  const [requestBusyId, setRequestBusyId] = useState<string | null>(null);
+  const [ringBusyId, setRingBusyId] = useState<string | null>(null);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [confirmLeaveCode, setConfirmLeaveCode] = useState<string | null>(null);
   const [lookupResult, setLookupResult] = useState<UserLookupResult | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [feedbackOk, setFeedbackOk] = useState<string | null>(null);
@@ -88,6 +140,15 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
   const [channelInput, setChannelInput] = useState('');
   const [channelBusy, setChannelBusy] = useState(false);
   const [channelError, setChannelError] = useState<string | null>(null);
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const normalizeInputId = (raw: string) =>
     raw
@@ -128,6 +189,18 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
     setShowChannelForm(true);
   }, [prefillChannelCode]);
 
+  const showTimedOk = (msg: string) => {
+    setFeedbackError(null);
+    setFeedbackOk(msg);
+  };
+
+  const handleClearSearch = () => {
+    setSearchId('');
+    setLookupResult(null);
+    setFeedbackError(null);
+    setFeedbackOk(null);
+  };
+
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = normalizeInputId(searchId);
@@ -165,7 +238,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
   };
 
   const handleSendRequest = async (uid: string) => {
-    setRequestBusy(true);
+    setRequestBusyId(uid);
     setFeedbackError(null);
     setFeedbackOk(null);
     try {
@@ -182,38 +255,71 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
         setLookupResult((prev) =>
           prev ? { ...prev, relationStatus: 'outgoing_pending' } : prev
         );
-        setFeedbackOk(`Friend request sent to @${uid}. Voice unlocks after they accept.`);
+        showTimedOk(`Friend request sent to @${uid}. Voice unlocks after they accept.`);
       }
     } finally {
-      setRequestBusy(false);
+      setRequestBusyId(null);
     }
   };
 
-  const handleAcceptLookup = async (uid: string) => {
-    setRequestBusy(true);
+  const handleAcceptRequest = async (uid: string) => {
+    setRequestBusyId(uid);
     setFeedbackError(null);
     try {
       const res = await onAcceptFriendRequest(uid);
       if (res.ok) {
-        setLookupResult(null);
-        setSearchId('');
+        if (lookupResult?.userId === uid) {
+          setLookupResult(null);
+          setSearchId('');
+        }
         onSelectTarget('direct', uid);
       } else {
         setFeedbackError(res.error || 'Could not accept friend request.');
       }
     } finally {
-      setRequestBusy(false);
+      setRequestBusyId(null);
     }
   };
 
-  const handleCancelOrDeclineLookup = async (uid: string) => {
-    setRequestBusy(true);
+  const handleDeclineOrCancel = async (uid: string, fromLookup = false) => {
+    setRequestBusyId(uid);
+    setFeedbackError(null);
     try {
       await onDeclineFriendRequest(uid);
-      setLookupResult((prev) => (prev ? { ...prev, relationStatus: 'none' } : prev));
+      if (fromLookup || lookupResult?.userId === uid) {
+        setLookupResult((prev) =>
+          prev && prev.userId === uid ? { ...prev, relationStatus: 'none' } : prev
+        );
+      }
       setFeedbackOk(null);
     } finally {
-      setRequestBusy(false);
+      setRequestBusyId(null);
+    }
+  };
+
+  const handleRingClick = async (uid: string) => {
+    if (ringBusyId) return;
+    setRingBusyId(uid);
+    setFeedbackError(null);
+    try {
+      const res = await onQuickRing(uid);
+      if (!res.ok) {
+        setFeedbackError(res.error || `Could not ring @${uid}.`);
+      } else if (res.status) {
+        showTimedOk(res.status);
+      }
+    } finally {
+      setRingBusyId(null);
+    }
+  };
+
+  const handleConfirmRemoveFriend = async (uid: string) => {
+    setRequestBusyId(uid);
+    try {
+      await onRemoveFriend(uid);
+      setConfirmRemoveId((curr) => (curr === uid ? null : curr));
+    } finally {
+      setRequestBusyId(null);
     }
   };
 
@@ -244,23 +350,34 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
     }
   };
 
+  const handleConfirmLeaveChannel = async (code: string) => {
+    setChannelBusy(true);
+    try {
+      await onLeaveChannel(code);
+      setConfirmLeaveCode((curr) => (curr === code ? null : curr));
+    } finally {
+      setChannelBusy(false);
+    }
+  };
+
   return (
     <div className="flex flex-col h-full min-h-0">
-      {/* Exact Real Username Search */}
-      <div className="shrink-0 p-4 border-b border-zinc-200 dark:border-zinc-800/80 space-y-2.5">
+      {/* 1. Search Bar First */}
+      <div className="shrink-0 p-3 sm:p-4 border-b border-zinc-200 dark:border-zinc-800/80 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="font-display text-sm font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
-            <Users className="w-4 h-4 text-orange-500" />
-            <span>Private Friends &amp; Rooms</span>
+          <h2 className="font-display text-sm font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2 min-w-0">
+            <Users className="w-4 h-4 text-orange-500 shrink-0" />
+            <span className="truncate">Voice Inbox</span>
           </h2>
-          <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-            {friends.length} {friends.length === 1 ? 'friend' : 'friends'}
-          </span>
+          <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 shrink-0 tabular-nums">
+            {friends.length} {friends.length === 1 ? 'friend' : 'friends'} · {channels.length}{' '}
+            {channels.length === 1 ? 'room' : 'rooms'}
+          </p>
         </div>
 
         <form onSubmit={handleSearch} className="flex items-center gap-2">
           <div className="flex-1 min-w-0 flex items-center rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 focus-within:border-orange-500">
-            <span className="pl-3 font-mono text-xs font-bold text-orange-600 dark:text-orange-400">
+            <span className="pl-2.5 sm:pl-3 font-mono text-xs font-bold text-orange-600 dark:text-orange-400 select-none">
               @
             </span>
             <input
@@ -271,16 +388,26 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                 setFeedbackError(null);
                 setFeedbackOk(null);
               }}
-              placeholder="Exact username (e.g. USER_01)"
+              placeholder="Find @username"
               maxLength={20}
               aria-label="Search exact real username"
               className="w-full min-h-[42px] bg-transparent px-1.5 py-2 font-mono text-xs font-semibold text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none"
             />
+            {(searchId.length > 0 || lookupResult) && (
+              <button
+                type="button"
+                onClick={handleClearSearch}
+                aria-label="Clear username search"
+                className="min-h-[36px] min-w-[36px] mr-0.5 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
           <button
             type="submit"
             disabled={searching}
-            className="min-h-[42px] px-3.5 rounded-xl bg-zinc-900 dark:bg-zinc-800 text-xs font-semibold text-white dark:text-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-700 flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
+            className="min-h-[42px] px-3 sm:px-3.5 rounded-xl bg-zinc-900 dark:bg-zinc-800 text-xs font-semibold text-white dark:text-zinc-100 hover:bg-zinc-800 dark:hover:bg-zinc-700 active:scale-[0.97] transition-all flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
           >
             <Search className="w-3.5 h-3.5" />
             <span>{searching ? 'Finding...' : 'Find'}</span>
@@ -288,35 +415,56 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
         </form>
 
         {feedbackError && (
-          <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-500/30 rounded-xl px-3 py-2">
-            {feedbackError}
-          </p>
+          <div className="flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-500/30 rounded-xl px-3 py-2">
+            <span className="min-w-0">{feedbackError}</span>
+            <button
+              type="button"
+              onClick={() => setFeedbackError(null)}
+              aria-label="Dismiss notice"
+              className="shrink-0 text-amber-600 dark:text-amber-300 hover:opacity-75 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         )}
 
         {feedbackOk && (
-          <p className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-500/30 rounded-xl px-3 py-2">
-            {feedbackOk}
-          </p>
+          <div className="flex items-center justify-between gap-2 text-xs text-orange-800 dark:text-orange-200 bg-orange-50 dark:bg-orange-500/15 border border-orange-300 dark:border-orange-500/35 rounded-xl px-3 py-2">
+            <span className="min-w-0 font-medium">{feedbackOk}</span>
+            <button
+              type="button"
+              onClick={() => setFeedbackOk(null)}
+              aria-label="Dismiss status"
+              className="shrink-0 text-orange-600 dark:text-orange-300 hover:opacity-75 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         )}
 
         {lookupResult && (
-          <div className="flex items-center justify-between gap-2.5 rounded-xl border border-orange-500/50 bg-orange-50 dark:bg-orange-500/10 px-3 py-2.5">
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-zinc-950 dark:text-zinc-100 truncate">
-                {lookupResult.displayName}
-              </p>
-              <p className="font-mono text-[11px] text-orange-600 dark:text-orange-400">
-                @{lookupResult.userId} ·{' '}
-                {lookupResult.relationStatus === 'accepted'
-                  ? lookupResult.online
-                    ? 'Friend · Online'
-                    : 'Friend'
-                  : lookupResult.relationStatus === 'outgoing_pending'
-                    ? 'Request Pending'
-                    : lookupResult.relationStatus === 'incoming_pending'
-                      ? 'Sent You Request'
-                      : 'Exact Match Found'}
-              </p>
+          <div className="flex items-center justify-between gap-2.5 rounded-2xl border border-orange-500/50 bg-orange-50 dark:bg-orange-500/10 p-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-orange-500/20 border border-orange-500/40 text-orange-700 dark:text-orange-300 font-display text-xs font-extrabold flex items-center justify-center shrink-0">
+                {getInitials(lookupResult.displayName, lookupResult.userId)}
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-zinc-950 dark:text-zinc-100 truncate">
+                  {lookupResult.displayName}
+                </p>
+                <p className="font-mono text-[11px] text-orange-600 dark:text-orange-400 truncate">
+                  @{lookupResult.userId} ·{' '}
+                  {lookupResult.relationStatus === 'accepted'
+                    ? lookupResult.online
+                      ? 'Friend · Online'
+                      : 'Friend'
+                    : lookupResult.relationStatus === 'outgoing_pending'
+                      ? 'Request Pending'
+                      : lookupResult.relationStatus === 'incoming_pending'
+                        ? 'Sent You Request'
+                        : 'Account Found'}
+                </p>
+              </div>
             </div>
 
             {lookupResult.relationStatus === 'accepted' ? (
@@ -324,39 +472,38 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                 type="button"
                 onClick={() => {
                   onSelectTarget('direct', lookupResult.userId);
-                  setLookupResult(null);
-                  setSearchId('');
+                  handleClearSearch();
                 }}
-                className="min-h-[36px] px-3 rounded-lg bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 flex items-center gap-1.5 shrink-0 cursor-pointer"
+                className="min-h-[38px] px-3 rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 flex items-center gap-1.5 shrink-0 cursor-pointer"
               >
                 <UserCheck className="w-3.5 h-3.5" />
-                <span>Open Voice</span>
+                <span>Open</span>
               </button>
             ) : lookupResult.relationStatus === 'outgoing_pending' ? (
               <button
                 type="button"
-                disabled={requestBusy}
-                onClick={() => void handleCancelOrDeclineLookup(lookupResult.userId)}
-                className="min-h-[36px] px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0 cursor-pointer disabled:opacity-60"
+                disabled={requestBusyId === lookupResult.userId}
+                onClick={() => void handleDeclineOrCancel(lookupResult.userId, true)}
+                className="min-h-[38px] px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0 cursor-pointer disabled:opacity-60"
               >
-                Cancel Request
+                Cancel
               </button>
             ) : lookupResult.relationStatus === 'incoming_pending' ? (
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  disabled={requestBusy}
-                  onClick={() => void handleAcceptLookup(lookupResult.userId)}
-                  className="min-h-[36px] px-3 rounded-lg bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 cursor-pointer disabled:opacity-60"
+                  disabled={requestBusyId === lookupResult.userId}
+                  onClick={() => void handleAcceptRequest(lookupResult.userId)}
+                  className="min-h-[38px] px-3 rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 cursor-pointer disabled:opacity-60"
                 >
                   Accept
                 </button>
                 <button
                   type="button"
-                  disabled={requestBusy}
-                  onClick={() => void handleCancelOrDeclineLookup(lookupResult.userId)}
-                  aria-label="Decline request"
-                  className="min-h-[36px] min-w-[36px] rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 flex items-center justify-center cursor-pointer"
+                  disabled={requestBusyId === lookupResult.userId}
+                  onClick={() => void handleDeclineOrCancel(lookupResult.userId, true)}
+                  aria-label="Decline friend request"
+                  className="min-h-[38px] min-w-[38px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 flex items-center justify-center cursor-pointer disabled:opacity-60"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -364,113 +511,142 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
             ) : (
               <button
                 type="button"
-                disabled={requestBusy}
+                disabled={requestBusyId === lookupResult.userId}
                 onClick={() => void handleSendRequest(lookupResult.userId)}
-                className="min-h-[36px] px-3 rounded-lg bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
+                className="min-h-[38px] px-3 rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
               >
                 <UserPlus className="w-3.5 h-3.5" />
-                <span>{requestBusy ? 'Sending...' : 'Add Friend'}</span>
+                <span>{requestBusyId === lookupResult.userId ? 'Sending...' : 'Add Friend'}</span>
               </button>
             )}
           </div>
         )}
       </div>
 
-      {/* Scrollable Requests, Friends & Private Channels */}
+      {/* 2. Scrollable Serial Inbox: Friend Requests -> Friends List -> Private Channels */}
       <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4">
-        {/* Incoming Friend Requests */}
-        {incomingRequests.length > 0 && (
-          <div className="space-y-1.5">
-            <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-orange-600 dark:text-orange-400">
-              Friend Requests ({incomingRequests.length})
-            </p>
-            {incomingRequests.map((req) => (
-              <div
-                key={req.userId}
-                className="flex items-center justify-between gap-2 rounded-2xl border border-orange-500/40 bg-orange-50/80 dark:bg-orange-500/10 px-3 py-2.5"
-              >
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-zinc-950 dark:text-zinc-100 truncate">
-                    {req.displayName}
-                  </p>
-                  <p className="font-mono text-[11px] text-orange-600 dark:text-orange-400">
-                    @{req.userId} wants to talk
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => void onAcceptFriendRequest(req.userId).then((r) => r.ok && onSelectTarget('direct', req.userId))}
-                    className="min-h-[34px] px-2.5 rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 flex items-center gap-1 cursor-pointer"
+        {/* Pending Friend Requests (Incoming + Outgoing) */}
+        {(incomingRequests.length > 0 || outgoingRequests.length > 0) && (
+          <div className="space-y-2">
+            {incomingRequests.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-orange-600 dark:text-orange-400">
+                  Friend Requests ({incomingRequests.length})
+                </p>
+                {incomingRequests.map((req) => (
+                  <div
+                    key={req.userId}
+                    className="flex items-center justify-between gap-2 rounded-2xl border border-orange-500/40 bg-orange-50/80 dark:bg-orange-500/10 p-2.5"
                   >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Accept</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void onDeclineFriendRequest(req.userId)}
-                    aria-label={`Decline @${req.userId}`}
-                    className="min-h-[34px] min-w-[34px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-orange-500/20 border border-orange-500/40 text-orange-700 dark:text-orange-300 font-display text-xs font-extrabold flex items-center justify-center shrink-0">
+                        {getInitials(req.displayName, req.userId)}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-zinc-950 dark:text-zinc-100 truncate">
+                          {req.displayName}
+                        </p>
+                        <p className="font-mono text-[11px] text-orange-600 dark:text-orange-400 truncate">
+                          @{req.userId} · Wants to talk
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={requestBusyId === req.userId}
+                        onClick={() => void handleAcceptRequest(req.userId)}
+                        className="min-h-[36px] px-2.5 rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.97] transition-all flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Accept</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={requestBusyId === req.userId}
+                        onClick={() => void handleDeclineOrCancel(req.userId)}
+                        aria-label={`Decline @${req.userId}`}
+                        className="min-h-[36px] min-w-[36px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center cursor-pointer disabled:opacity-60"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
+            )}
+
+            {outgoingRequests.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                  Sent Requests ({outgoingRequests.length})
+                </p>
+                {outgoingRequests.map((req) => (
+                  <div
+                    key={req.userId}
+                    className="flex items-center justify-between gap-2 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 p-2.5"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 font-display text-xs font-bold flex items-center justify-center shrink-0">
+                        {getInitials(req.displayName, req.userId)}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-200 truncate">
+                          {req.displayName}{' '}
+                          <span className="font-mono text-orange-600 dark:text-orange-400">
+                            @{req.userId}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                          Pending approval
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={requestBusyId === req.userId}
+                      onClick={() => void handleDeclineOrCancel(req.userId)}
+                      className="min-h-[34px] px-2.5 rounded-xl border border-zinc-300 dark:border-zinc-700 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0 cursor-pointer disabled:opacity-60"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
-        {/* Sent Pending Requests */}
-        {outgoingRequests.length > 0 && (
-          <div className="space-y-1.5">
-            <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
-              Pending Approval ({outgoingRequests.length})
+        {/* 3. Friends List — Consistent Layout Per Friend */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between px-1">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+              Friends ({friends.length})
             </p>
-            {outgoingRequests.map((req) => (
-              <div
-                key={req.userId}
-                className="flex items-center justify-between gap-2 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 px-3 py-2"
-              >
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-200 truncate">
-                    {req.displayName}{' '}
-                    <span className="font-mono text-orange-600 dark:text-orange-400">
-                      @{req.userId}
-                    </span>
-                  </p>
-                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                    Waiting for accept before voice unlocks
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void onDeclineFriendRequest(req.userId)}
-                  className="min-h-[30px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0 cursor-pointer"
-                >
-                  Cancel
-                </button>
-              </div>
-            ))}
+            {friends.length > 0 && (
+              <p className="text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums">
+                {friends.filter((f) => f.online || f.isTalking).length} online
+              </p>
+            )}
           </div>
-        )}
 
-        {/* Accepted Friends */}
-        <div className="space-y-1.5">
-          <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
-            Accepted Friends
-          </p>
           {friends.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 p-4 text-center space-y-1.5">
               <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
                 No accepted friends yet
               </p>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                Search someone&apos;s exact <span className="font-mono">@username</span> above and send a friend request. Voice unlocks once they accept.
+                Search someone&apos;s exact <span className="font-mono">@username</span> above to add
+                them. Quick Voice, Ring, and Live controls unlock here once accepted.
               </p>
             </div>
           ) : (
             friends.map((u) => {
               const active = targetType === 'direct' && targetUserId === u.userId;
+              const isRinging = activeRingUserId === u.userId;
+              const isRingBusy = ringBusyId === u.userId;
+              const isConfirmingRemove = confirmRemoveId === u.userId;
+
               const threadMsgs = messages.filter(
                 (m) =>
                   m.targetType === 'direct' &&
@@ -479,75 +655,171 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
               );
               const lastMsg = threadMsgs[threadMsgs.length - 1];
 
+              const statusLabel = u.isTalking
+                ? 'Speaking live'
+                : u.online
+                  ? 'Online'
+                  : 'Offline';
+              const lastSeenLabel = formatLastSeen(u, nowMs);
+
               return (
                 <div
                   key={u.userId}
-                  className={`group flex items-center gap-2 rounded-2xl border transition-colors ${
+                  className={`rounded-2xl border p-3 space-y-2.5 transition-colors ${
                     active
-                      ? 'border-orange-500 bg-orange-50 dark:bg-orange-500/15'
-                      : 'border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-950/70 hover:bg-zinc-50 dark:hover:bg-zinc-900'
+                      ? 'border-orange-500 bg-orange-50/75 dark:bg-orange-500/12'
+                      : 'border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-950/70'
                   }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => onSelectTarget('direct', u.userId)}
-                    className="flex-1 min-w-0 flex items-center justify-between gap-2.5 px-3.5 py-3 text-left cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-sm font-bold text-zinc-950 dark:text-zinc-100 truncate">
-                          {u.displayName}
-                        </span>
-                        <span className="font-mono text-xs text-orange-600 dark:text-orange-400 shrink-0">
-                          @{u.userId}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                        {lastMsg
-                          ? `${lastMsg.senderId === currentUserId ? 'You' : u.displayName}: ${Math.max(1, Math.round(lastMsg.durationMs / 1000))}s voice`
-                          : u.isTalking
-                            ? 'Speaking live now'
+                  {/* Row Identity: Avatar + Name + Online Status + Last Seen + Unfriend */}
+                  <div className="flex items-start gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onSelectTarget('direct', u.userId)}
+                      className="flex-1 min-w-0 flex items-start gap-2.5 text-left cursor-pointer rounded-xl p-0.5 -m-0.5 hover:bg-zinc-100/70 dark:hover:bg-zinc-900/60 active:scale-[0.99] transition-all"
+                    >
+                      <div
+                        className={`w-10 h-10 rounded-xl border font-display text-xs font-extrabold flex items-center justify-center shrink-0 ${
+                          u.isTalking
+                            ? 'bg-orange-500 text-zinc-950 border-orange-400'
                             : u.online
-                              ? 'Online now'
-                              : u.hasPush
-                                ? 'Push alerts ready'
-                                : 'Offline'}
-                      </p>
-                    </div>
-
-                    <div className="flex flex-col items-end shrink-0 gap-0.5">
-                      {lastMsg && (
-                        <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
-                          {formatShortTime(lastMsg.createdAt)}
-                        </span>
-                      )}
-                      <span
-                        className={`text-[11px] font-medium ${
-                          u.isTalking || u.online
-                            ? 'text-orange-600 dark:text-orange-400'
-                            : 'text-zinc-400 dark:text-zinc-500'
+                              ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/40'
+                              : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-800'
                         }`}
                       >
-                        {u.isTalking ? 'Live' : u.online ? 'Online' : `${threadMsgs.length} clips`}
-                      </span>
-                    </div>
-                  </button>
+                        {getInitials(u.displayName, u.userId)}
+                      </div>
 
-                  <button
-                    type="button"
-                    onClick={() => void onRemoveFriend(u.userId)}
-                    aria-label={`Unfriend @${u.userId}`}
-                    className="mr-2 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0">
+                          <span className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-100 truncate max-w-full">
+                            {u.displayName}
+                          </span>
+                          <span className="font-mono text-[11px] font-semibold text-orange-600 dark:text-orange-400 truncate max-w-full">
+                            @{u.userId}
+                          </span>
+                        </div>
+
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums">
+                          <span
+                            className={`font-semibold ${
+                              u.isTalking || u.online
+                                ? 'text-orange-600 dark:text-orange-400'
+                                : 'text-zinc-500 dark:text-zinc-400'
+                            }`}
+                          >
+                            {statusLabel}
+                          </span>
+                          <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">
+                            ·
+                          </span>
+                          <span className="text-zinc-500 dark:text-zinc-400">{lastSeenLabel}</span>
+                        </div>
+
+                        <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400 truncate tabular-nums">
+                          {lastMsg
+                            ? `${lastMsg.senderId === currentUserId ? 'You' : u.displayName}: ${Math.max(1, Math.round(lastMsg.durationMs / 1000))}s voice · ${formatShortTime(lastMsg.createdAt)}${threadMsgs.length > 1 ? ` · ${threadMsgs.length} clips` : ''}`
+                            : u.hasPush
+                              ? 'Wake-up push ready · Tap to open thread'
+                              : 'Tap to open voice thread'}
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmRemoveId((curr) => (curr === u.userId ? null : u.userId))
+                      }
+                      aria-label={`Remove @${u.userId}`}
+                      title={`Remove @${u.userId}`}
+                      className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 ${
+                        isConfirmingRemove
+                          ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+                          : 'text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {isConfirmingRemove && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-red-300 dark:border-red-500/40 bg-red-50 dark:bg-red-950/40 px-2.5 py-2">
+                      <span className="text-[11px] font-medium text-red-700 dark:text-red-300 truncate">
+                        Remove @{u.userId}?
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={requestBusyId === u.userId}
+                          onClick={() => void handleConfirmRemoveFriend(u.userId)}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-red-600 text-[11px] font-bold text-white hover:bg-red-500 cursor-pointer disabled:opacity-60"
+                        >
+                          {requestBusyId === u.userId ? 'Removing...' : 'Remove'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRemoveId(null)}
+                          className="min-h-[32px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Quick Actions in Consistent Order: Voice (Primary), Ring (Secondary), Live (Secondary) */}
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isUploading}
+                      onClick={() => onQuickVoice(u.userId)}
+                      className="min-h-[42px] px-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-zinc-950 text-xs font-bold active:scale-[0.97] transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer shadow-xs shadow-orange-500/15 disabled:opacity-60"
+                    >
+                      <Mic className="w-3.5 h-3.5 shrink-0" />
+                      <span>Voice</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={(isUploading && !isRinging) || isRingBusy}
+                      onClick={() => void handleRingClick(u.userId)}
+                      className={`min-h-[42px] px-2 rounded-xl border text-xs font-semibold active:scale-[0.97] transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60 ${
+                        isRinging
+                          ? 'border-amber-500 bg-amber-500/15 text-amber-700 dark:text-amber-300 font-bold'
+                          : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      {isRinging ? (
+                        <>
+                          <X className="w-3.5 h-3.5 shrink-0" />
+                          <span>Stop</span>
+                        </>
+                      ) : (
+                        <>
+                          <BellRing className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                          <span>{isRingBusy ? 'Ringing...' : 'Ring'}</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isUploading}
+                      onClick={() => onQuickLive(u.userId)}
+                      className="min-h-[42px] px-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-semibold active:scale-[0.97] transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                    >
+                      <Radio className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                      <span>Live</span>
+                    </button>
+                  </div>
                 </div>
               );
             })
           )}
         </div>
 
-        {/* Private Channels (Create or Exact Full Name Join Only) */}
+        {/* 4. Private Channels */}
         <div className="space-y-2 pt-1">
           <div className="flex items-center justify-between px-1">
             <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
@@ -559,9 +831,9 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                 setShowChannelForm((v) => !v);
                 setChannelError(null);
               }}
-              className="text-xs font-semibold text-orange-600 dark:text-orange-400 hover:underline flex items-center gap-1 cursor-pointer"
+              className="min-h-[32px] px-1.5 text-xs font-semibold text-orange-600 dark:text-orange-400 hover:underline flex items-center gap-1 cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
+              {showChannelForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
               <span>{showChannelForm ? 'Close' : 'Join / Create'}</span>
             </button>
           </div>
@@ -582,6 +854,19 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                   aria-label="Exact full channel name"
                   className="w-full min-h-[40px] bg-transparent px-2 py-1.5 font-mono text-xs font-semibold uppercase text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none"
                 />
+                {channelInput.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChannelInput('');
+                      setChannelError(null);
+                    }}
+                    aria-label="Clear channel name"
+                    className="min-h-[34px] min-w-[34px] mr-0.5 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
 
               {channelError && (
@@ -593,7 +878,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                   type="button"
                   disabled={channelBusy}
                   onClick={() => void handleChannelSubmit('join')}
-                  className="min-h-[38px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer disabled:opacity-60"
+                  className="min-h-[40px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer disabled:opacity-60"
                 >
                   Join Exact
                 </button>
@@ -601,13 +886,13 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                   type="button"
                   disabled={channelBusy}
                   onClick={() => void handleChannelSubmit('create')}
-                  className="min-h-[38px] rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 cursor-pointer disabled:opacity-60"
+                  className="min-h-[40px] rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 cursor-pointer disabled:opacity-60"
                 >
                   Create New
                 </button>
               </div>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Channels stay hidden—no one can browse or auto-enter without the exact name.
+                Channels stay hidden—no one can browse or enter without the exact name.
               </p>
             </div>
           )}
@@ -619,13 +904,15 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                   No joined channels
                 </p>
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                  Tap <strong>Join / Create</strong> above to create a room or join by exact full name.
+                  Tap <strong>Join / Create</strong> above to create a room or join by exact full
+                  name.
                 </p>
               </div>
             )
           ) : (
             channels.map((ch) => {
               const active = targetType === 'channel' && channelCode === ch.code;
+              const isConfirmingLeave = confirmLeaveCode === ch.code;
               const chMsgs = messages.filter(
                 (m) => m.targetType === 'channel' && m.channelCode === ch.code
               );
@@ -634,47 +921,80 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
               return (
                 <div
                   key={ch.code}
-                  className={`flex items-center gap-2 rounded-2xl border transition-colors ${
+                  className={`rounded-2xl border p-2.5 space-y-2 transition-colors ${
                     active
-                      ? 'border-orange-500 bg-orange-50 dark:bg-orange-500/15'
-                      : 'border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-950/70 hover:bg-zinc-50 dark:hover:bg-zinc-900'
+                      ? 'border-orange-500 bg-orange-50/75 dark:bg-orange-500/12'
+                      : 'border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-950/70'
                   }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => onSelectTarget('channel', ch.code)}
-                    className="flex-1 min-w-0 flex items-center justify-between gap-2.5 px-3.5 py-2.5 text-left cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center shrink-0">
-                        <Hash className="w-4 h-4 text-orange-500" />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onSelectTarget('channel', ch.code)}
+                      className="flex-1 min-w-0 flex items-center justify-between gap-2.5 text-left cursor-pointer rounded-xl p-0.5 -m-0.5 hover:bg-zinc-100/70 dark:hover:bg-zinc-900/60 active:scale-[0.99] transition-all"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-10 h-10 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 flex items-center justify-center shrink-0">
+                          <Hash className="w-4 h-4 text-orange-500" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-100 truncate">
+                            {ch.code}
+                          </p>
+                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate tabular-nums">
+                            {lastChMsg
+                              ? `${lastChMsg.senderName}: ${Math.max(1, Math.round(lastChMsg.durationMs / 1000))}s voice`
+                              : `${ch.memberCount} ${ch.memberCount === 1 ? 'member' : 'members'}`}
+                          </p>
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-zinc-950 dark:text-zinc-100 truncate">
-                          {ch.code}
-                        </p>
-                        <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                          {lastChMsg
-                            ? `${lastChMsg.senderName}: ${Math.max(1, Math.round(lastChMsg.durationMs / 1000))}s voice`
-                            : `${ch.memberCount} ${ch.memberCount === 1 ? 'member' : 'members'}`}
-                        </p>
+                      <div className="flex items-center gap-1 text-xs font-mono text-zinc-500 dark:text-zinc-400 shrink-0 tabular-nums">
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>{chMsgs.length}</span>
                       </div>
-                    </div>
-                    <div className="flex items-center gap-1 text-xs font-mono text-zinc-500 dark:text-zinc-400 shrink-0">
-                      <MessageSquare className="w-3.5 h-3.5" />
-                      <span>{chMsgs.length}</span>
-                    </div>
-                  </button>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => void onLeaveChannel(ch.code)}
-                    aria-label={`Leave channel #${ch.code}`}
-                    title="Leave channel"
-                    className="mr-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmLeaveCode((curr) => (curr === ch.code ? null : ch.code))
+                      }
+                      aria-label={`Leave channel #${ch.code}`}
+                      title="Leave channel"
+                      className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 ${
+                        isConfirmingLeave
+                          ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+                          : 'text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {isConfirmingLeave && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-red-300 dark:border-red-500/40 bg-red-50 dark:bg-red-950/40 px-2.5 py-2">
+                      <span className="text-[11px] font-medium text-red-700 dark:text-red-300 truncate">
+                        Leave #{ch.code}?
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={channelBusy}
+                          onClick={() => void handleConfirmLeaveChannel(ch.code)}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-red-600 text-[11px] font-bold text-white hover:bg-red-500 cursor-pointer disabled:opacity-60"
+                        >
+                          Leave
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmLeaveCode(null)}
+                          className="min-h-[32px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })
