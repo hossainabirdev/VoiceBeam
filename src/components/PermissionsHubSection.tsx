@@ -7,6 +7,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { getRuntimePlatform, isNativeCapacitor } from '../lib/nativeBridge';
+import { ToggleSwitch } from './ToggleSwitch';
 import {
   checkAllPermissions,
   getPlatformPermissions,
@@ -181,45 +182,45 @@ export const PermissionsHubSection: React.FC<PermissionsHubSectionProps> = ({
                 </p>
               </div>
 
-              {ok ? (
-                def.id === 'autostart' ? null : (
-                  <span className="min-h-[32px] px-2.5 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center shrink-0">
-                    Granted
-                  </span>
-                )
-              ) : (
-                <div className="flex flex-col items-stretch gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  disabled={busyId === def.id}
-                  onClick={() => void handleAction(def.id)}
-                  className="min-h-[34px] px-3 rounded-xl bg-orange-500 hover:bg-orange-400 active:scale-[0.97] text-zinc-950 text-xs font-semibold flex items-center gap-1 shrink-0 transition-all cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                >
-                  {(denied || isSystemScreen) && <ExternalLink className="w-3 h-3 shrink-0" />}
-                  <span>
-                    {busyId === def.id
-                      ? 'Opening...'
-                      : denied || isSystemScreen
-                        ? 'Open Settings'
-                        : 'Allow'}
-                  </span>
-                </button>
-                {isUnqueryablePermission(def.id) && (
+              <div className="flex items-center gap-1 shrink-0">
+                {!ok && isUnqueryablePermission(def.id) && (
                   <button
                     type="button"
-                    onClick={() => {
+                    disabled={busyId === def.id}
+                    onClick={() => void handleAction(def.id)}
+                    aria-label={`Open system settings for ${def.title}`}
+                    className="min-h-[40px] min-w-[36px] rounded-full text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all flex items-center justify-center cursor-pointer disabled:opacity-60"
+                  >
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                  </button>
+                )}
+                <ToggleSwitch
+                  checked={ok}
+                  tone="emerald"
+                  disabled={busyId === def.id || (ok && !isSystemScreen)}
+                  ariaLabel={
+                    ok
+                      ? isSystemScreen
+                        ? `${def.title} on — tap to open system settings`
+                        : `${def.title} on`
+                      : isUnqueryablePermission(def.id)
+                        ? `${def.title} off — tap after turning it on in system settings`
+                        : denied || isSystemScreen
+                          ? `${def.title} off — tap to open system settings`
+                          : `${def.title} off — tap to allow`
+                  }
+                  onClick={() => {
+                    if (!ok && isUnqueryablePermission(def.id)) {
                       // Android/OEM cannot report autostart state; remember
                       // the user's confirmation instead of re-asking.
                       markPermissionConfirmed(def.id);
                       void refresh();
-                    }}
-                    className="min-h-[30px] px-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap"
-                  >
-                    I Enabled It
-                  </button>
-                )}
-                </div>
-              )}
+                      return;
+                    }
+                    void handleAction(def.id);
+                  }}
+                />
+              </div>
             </div>
           );
         })}

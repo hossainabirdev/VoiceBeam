@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   Bell,
-  BellOff,
   Check,
   CheckCircle2,
   Copy,
@@ -26,6 +25,7 @@ import {
   type NativePushSyncState,
 } from '../lib/nativeBridge';
 import { PermissionsHubSection } from './PermissionsHubSection';
+import { ToggleSwitch } from './ToggleSwitch';
 
 export interface LastFcmSendStatus {
   fcmSent: number;
@@ -440,18 +440,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">{pushError}</p>
                     )}
                   </div>
-                  <button
-                    type="button"
+                  <ToggleSwitch
+                    checked={pushSubscribed}
                     onClick={onTogglePush}
-                    className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer active:scale-[0.97] transition-all shrink-0 ${
-                      pushSubscribed
-                        ? 'bg-orange-500 text-zinc-950'
-                        : 'border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200'
-                    }`}
-                  >
-                    {pushSubscribed ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
-                    <span>{pushSubscribed ? 'Enabled' : 'Enable'}</span>
-                  </button>
+                    ariaLabel={pushSubscribed ? 'Closed-app web push on — tap to turn off' : 'Closed-app web push off — tap to turn on'}
+                  />
                 </div>
               )}
 
@@ -493,17 +486,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </p>
                   )}
                 </div>
-                <button
-                  type="button"
+                <ToggleSwitch
+                  checked={wakeLockActive}
                   onClick={onToggleWakeLock}
-                  className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold cursor-pointer active:scale-[0.97] transition-all shrink-0 ${
-                    wakeLockActive
-                      ? 'bg-orange-500 text-zinc-950'
-                      : 'border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200'
-                  }`}
-                >
-                  {wakeLockActive ? 'On' : 'Off'}
-                </button>
+                  ariaLabel={wakeLockActive ? 'Keep screen awake on — tap to turn off' : 'Keep screen awake off — tap to turn on'}
+                />
               </div>
 
               {/* Lock-Screen Standby */}
@@ -516,17 +503,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       : 'Keeps audio session alive when locked (Web Push still wakes closed apps)'}
                   </p>
                 </div>
-                <button
-                  type="button"
+                <ToggleSwitch
+                  checked={lockStandby}
                   onClick={onToggleLockStandby}
-                  className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold cursor-pointer active:scale-[0.97] transition-all shrink-0 ${
-                    lockStandby
-                      ? 'bg-orange-500 text-zinc-950'
-                      : 'border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200'
-                  }`}
-                >
-                  {lockStandby ? 'Standby On' : 'Battery Saver'}
-                </button>
+                  ariaLabel={lockStandby ? 'Lock-screen standby on — tap to turn off' : 'Lock-screen standby off — tap to turn on'}
+                />
               </div>
             </div>
           </section>
@@ -591,17 +572,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     Auto-plays incoming live voice and alerts while the app is open
                   </p>
                 </div>
-                <button
-                  type="button"
+                <ToggleSwitch
+                  checked={audioArmed}
                   onClick={onToggleAudioArmed}
-                  className={`min-h-[36px] px-3.5 rounded-xl text-xs font-semibold cursor-pointer active:scale-[0.97] transition-all shrink-0 ${
-                    audioArmed
-                      ? 'bg-orange-500 text-zinc-950'
-                      : 'border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200'
-                  }`}
-                >
-                  {audioArmed ? 'Loud On' : 'Muted'}
-                </button>
+                  ariaLabel={audioArmed ? 'Live speaker auto-play on — tap to mute' : 'Live speaker auto-play muted — tap to turn on'}
+                />
               </div>
             </div>
           </section>
@@ -621,17 +596,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     Hide incoming clips locally right after they finish playing
                   </p>
                 </div>
-                <button
-                  type="button"
+                <ToggleSwitch
+                  checked={autoClearPlayed}
                   onClick={onToggleAutoClear}
-                  className={`min-h-[36px] px-3.5 rounded-xl text-xs font-semibold cursor-pointer active:scale-[0.97] transition-all shrink-0 ${
-                    autoClearPlayed
-                      ? 'bg-orange-500 text-zinc-950'
-                      : 'border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200'
-                  }`}
-                >
-                  {autoClearPlayed ? 'On' : 'Off'}
-                </button>
+                  ariaLabel={autoClearPlayed ? 'Auto-clear after playback on — tap to turn off' : 'Auto-clear after playback off — tap to turn on'}
+                />
               </div>
 
               <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80 flex items-start gap-2.5 text-xs text-zinc-600 dark:text-zinc-400">

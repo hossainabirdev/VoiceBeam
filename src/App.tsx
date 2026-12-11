@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { AcousticMeter, VoiceBeamMark } from './components/AcousticVisuals';
+import { ToggleSwitch } from './components/ToggleSwitch';
 import { AuthScreen } from './components/AuthScreen';
 import { ContactInboxPanel } from './components/ContactInboxPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -51,6 +52,7 @@ import {
 } from './lib/audioEngine';
 import type {
   AuthUser,
+  ChannelInvite,
   ChannelSummary,
   FriendRequestEntry,
   LiveSpeaker,
@@ -101,6 +103,7 @@ export default function App() {
   const [incomingRequests, setIncomingRequests] = useState<FriendRequestEntry[]>([]);
   const [outgoingRequests, setOutgoingRequests] = useState<FriendRequestEntry[]>([]);
   const [channels, setChannels] = useState<ChannelSummary[]>([]);
+  const [myChannelInvites, setMyChannelInvites] = useState<ChannelInvite[]>([]);
   const [messages, setMessages] = useState<VoiceMessage[]>([]);
   const [liveSpeaker, setLiveSpeaker] = useState<LiveSpeaker | null>(null);
   const [incomingRing, setIncomingRing] = useState<{
@@ -690,6 +693,9 @@ export default function App() {
             setIncomingRequests(nextIncoming);
             setOutgoingRequests(nextOutgoing);
             setChannels(nextChannels);
+            setMyChannelInvites(
+              Array.isArray(data.myInvites) ? (data.myInvites as ChannelInvite[]) : []
+            );
             setChannelCode(nextChannelCode);
 
             const incomingMsgs = (Array.isArray(data.messages) ? data.messages : []) as VoiceMessage[];
@@ -1780,12 +1786,14 @@ export default function App() {
       const data = (await res.json()) as {
         channelCode?: string;
         channels?: ChannelSummary[];
+        myInvites?: ChannelInvite[];
         error?: string;
       };
       if (!res.ok || !data.channelCode) {
         return { ok: false, error: data.error || 'Could not create channel.' };
       }
       if (Array.isArray(data.channels)) setChannels(data.channels);
+      if (Array.isArray(data.myInvites)) setMyChannelInvites(data.myInvites);
       setChannelCode(data.channelCode);
       if (wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({ type: 'join', channelCode: data.channelCode }));
@@ -1798,7 +1806,7 @@ export default function App() {
 
   const handleJoinChannel = async (
     code: string
-  ): Promise<{ ok: boolean; channelCode?: string; error?: string }> => {
+  ): Promise<{ ok: boolean; channelCode?: string; pending?: boolean; error?: string }> => {
     try {
       const res = await apiFetch('/api/channels/join', {
         method: 'POST',
@@ -1806,13 +1814,22 @@ export default function App() {
       });
       const data = (await res.json()) as {
         channelCode?: string;
+        pending?: boolean;
         channels?: ChannelSummary[];
+        myInvites?: ChannelInvite[];
         error?: string;
       };
-      if (!res.ok || !data.channelCode) {
+      if (!res.ok) {
         return { ok: false, error: data.error || 'No channel exists with that exact name.' };
       }
       if (Array.isArray(data.channels)) setChannels(data.channels);
+      if (Array.isArray(data.myInvites)) setMyChannelInvites(data.myInvites);
+      if (data.pending) {
+        return { ok: true, pending: true };
+      }
+      if (!data.channelCode) {
+        return { ok: false, error: data.error || 'No channel exists with that exact name.' };
+      }
       setChannelCode(data.channelCode);
       if (wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({ type: 'join', channelCode: data.channelCode }));
@@ -1833,7 +1850,9 @@ export default function App() {
         const data = (await res.json()) as {
           channelCode?: string;
           channels?: ChannelSummary[];
+          myInvites?: ChannelInvite[];
         };
+        if (Array.isArray(data.myInvites)) setMyChannelInvites(data.myInvites);
         const remaining = Array.isArray(data.channels) ? data.channels : [];
         const nextCode = typeof data.channelCode === 'string' ? data.channelCode : '';
         setChannels(remaining);
@@ -1852,6 +1871,71 @@ export default function App() {
       }
     } catch {
       // ignore
+    }
+  };
+
+  const applyChannelsState = (data: {
+    channels?: ChannelSummary[];
+    myInvites?: ChannelInvite[];
+  }) => {
+    if (Array.isArray(data.channels)) setChannels(data.channels);
+    if (Array.isArray(data.myInvites)) setMyChannelInvites(data.myInvites);
+  };
+
+  const handleRefreshChannels = async () => {
+    try {
+      const res = await apiFetch('/api/channels');
+      if (res.ok) {
+        applyChannelsState(
+          (await res.json()) as { channels?: ChannelSummary[]; myInvites?: ChannelInvite[] }
+        );
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleChannelAdminAction = async (
+    action: 'kick' | 'role' | 'invite' | 'respond' | 'mode' | 'delete',
+    payload: Record<string, string>
+  ): Promise<{ ok: boolean; channelCode?: string; error?: string }> => {
+    try {
+      const res = await apiFetch(`/api/channels/${action}`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as {
+        channelCode?: string;
+        channels?: ChannelSummary[];
+        myInvites?: ChannelInvite[];
+        error?: string;
+      };
+      if (!res.ok) {
+        return { ok: false, error: data.error || 'Channel action failed.' };
+      }
+      applyChannelsState(data);
+      // Accepting an invite / deleting the open channel changes the active room.
+      if (
+        (action === 'delete' || (action === 'respond' && payload.kind === 'invite')) &&
+        typeof data.channelCode === 'string'
+      ) {
+        const nextCode = data.channelCode;
+        setChannelCode(nextCode);
+        if (nextCode) {
+          setTargetType('channel');
+          setTargetUserId('');
+        } else if (targetType === 'channel') {
+          setTargetType('direct');
+          setTargetUserId('');
+          setMobilePane('inbox');
+        }
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'join', channelCode: nextCode }));
+        }
+      }
+      return { ok: true, channelCode: data.channelCode };
+    } catch {
+      return { ok: false, error: 'Network error during channel action.' };
     }
   };
 
@@ -2283,6 +2367,9 @@ export default function App() {
             onCreateChannel={handleCreateChannel}
             onJoinChannel={handleJoinChannel}
             onLeaveChannel={handleLeaveChannel}
+            myChannelInvites={myChannelInvites}
+            onRefreshChannels={handleRefreshChannels}
+            onChannelAdminAction={handleChannelAdminAction}
           />
         </aside>
 
@@ -2385,18 +2472,16 @@ export default function App() {
                   <Bell className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
                 </div>
                 <p className="text-xs text-zinc-700 dark:text-zinc-300 truncate">
-                  Enable Web Push so incoming rings &amp; voice alerts wake your phone when closed.
+                  Web Push alerts wake your phone for incoming rings &amp; voice when closed.
                 </p>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
+                <ToggleSwitch
+                  checked={false}
                   disabled={pushLoading}
                   onClick={() => void subscribePush()}
-                  className="min-h-[32px] rounded-lg bg-orange-500 px-2.5 sm:px-3 text-xs font-semibold text-zinc-950 hover:bg-orange-400 active:scale-[0.97] transition-all whitespace-nowrap cursor-pointer disabled:opacity-60"
-                >
-                  {pushLoading ? 'Enabling...' : 'Enable Alerts'}
-                </button>
+                  ariaLabel="Closed-app alerts off — tap to turn on"
+                />
                 <button
                   type="button"
                   onClick={() => setDismissedPushBanner(true)}

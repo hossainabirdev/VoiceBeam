@@ -14,6 +14,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { VoiceBeamMark } from './AcousticVisuals';
+import { ToggleSwitch } from './ToggleSwitch';
 import { getRuntimePlatform, isNativeCapacitor } from '../lib/nativeBridge';
 import {
   checkAllPermissions,
@@ -192,7 +193,7 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
         setSettingsGuide(res.instructions);
       } else {
         setSettingsGuide(
-          'Enable the setting on the system screen, then return to VoiceBeam.'
+          'Turn the setting on in the system screen, then return to VoiceBeam.'
         );
       }
     } finally {
@@ -332,20 +333,26 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
                 <span>{stepIndex < steps.length - 1 ? 'Continue to Next Step' : 'Open Inbox'}</span>
               </button>
             ) : (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleGrantStep()}
-                className="w-full min-h-[46px] rounded-xl bg-orange-500 hover:bg-orange-400 active:scale-[0.98] text-zinc-950 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer transition-all disabled:opacity-60 px-3 text-center"
-              >
-                <span className="truncate">
+              <div className="flex flex-col items-center gap-1 py-1">
+                <ToggleSwitch
+                  checked={false}
+                  size="lg"
+                  disabled={busy}
+                  onClick={() => void handleGrantStep()}
+                  ariaLabel={
+                    currentStep.requiresSystemSettingsScreen && isNativeCapacitor()
+                      ? `${currentStep.title} off — tap to open system settings`
+                      : `${currentStep.title} off — tap to allow`
+                  }
+                />
+                <span className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">
                   {busy
                     ? 'Opening...'
                     : currentStep.requiresSystemSettingsScreen && isNativeCapacitor()
-                      ? 'Open Settings Toggle'
-                      : `Allow ${currentStep.title}`}
+                      ? 'Tap to open system settings'
+                      : 'Tap to turn on'}
                 </span>
-              </button>
+              </div>
             )}
 
             {isDenied && !currentStep.requiresSystemSettingsScreen && !isGranted && (
@@ -384,7 +391,7 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
                 className="w-full min-h-[40px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                <span>I Enabled It — Re-check</span>
+                <span>Already on — Re-check</span>
               </button>
             )}
           </div>

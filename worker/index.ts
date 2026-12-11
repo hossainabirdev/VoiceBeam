@@ -65,12 +65,23 @@ type ChannelRow = {
   code: string;
   creator_id: string;
   created_at: number;
+  join_mode?: string;
 };
 
 type ChannelMemberRow = {
   channel_code: string;
   user_id: string;
   joined_at: number;
+  role?: string;
+};
+
+type ChannelRequestRow = {
+  channel_code: string;
+  user_id: string;
+  kind: 'request' | 'invite';
+  invited_by: string | null;
+  status: 'pending' | 'accepted' | 'declined';
+  created_at: number;
 };
 
 interface VoiceMessageRecord {
@@ -717,13 +728,24 @@ export class VoiceRelayDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS channels (
         code TEXT PRIMARY KEY,
         creator_id TEXT NOT NULL,
-        created_at INTEGER NOT NULL
+        created_at INTEGER NOT NULL,
+        join_mode TEXT NOT NULL DEFAULT 'open'
       );
       CREATE TABLE IF NOT EXISTS channel_members (
         channel_code TEXT NOT NULL,
         user_id TEXT NOT NULL,
         joined_at INTEGER NOT NULL,
+        role TEXT NOT NULL DEFAULT 'member',
         PRIMARY KEY (channel_code, user_id)
+      );
+      CREATE TABLE IF NOT EXISTS channel_requests (
+        channel_code TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        invited_by TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (channel_code, user_id, kind)
       );
       CREATE TABLE IF NOT EXISTS audio_clips (
         id TEXT PRIMARY KEY,
@@ -738,6 +760,18 @@ export class VoiceRelayDO extends DurableObject<Env> {
       );
       CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id);
     `);
+    // Channel-admin migrations for existing databases. ADD COLUMN throws
+    // when the column already exists — that is expected and ignored.
+    try {
+      this.sql.exec("ALTER TABLE channels ADD COLUMN join_mode TEXT NOT NULL DEFAULT 'open'");
+    } catch {
+      // column already present
+    }
+    try {
+      this.sql.exec("ALTER TABLE channel_members ADD COLUMN role TEXT NOT NULL DEFAULT 'member'");
+    } catch {
+      // column already present
+    }
   }
 
   private getTargetPushTokens(
@@ -901,10 +935,41 @@ export class VoiceRelayDO extends DurableObject<Env> {
     return Boolean(row);
   }
 
+  private getChannelRow(code: string): ChannelRow | null {
+    if (!code) return null;
+    return (
+      this.sql.exec<ChannelRow>('SELECT * FROM channels WHERE code = ?', code).toArray()[0] ||
+      null
+    );
+  }
+
+  /** 'owner' for the creator, else the stored role, else null if not a member. */
+  private getChannelRole(
+    userId: string,
+    channel: ChannelRow
+  ): 'owner' | 'admin' | 'member' | null {
+    if (!userId || !channel) return null;
+    if (channel.creator_id === userId) return 'owner';
+    const row = this.sql
+      .exec<ChannelMemberRow>(
+        'SELECT * FROM channel_members WHERE channel_code = ? AND user_id = ?',
+        channel.code,
+        userId
+      )
+      .toArray()[0];
+    if (!row) return null;
+    return row.role === 'admin' ? 'admin' : 'member';
+  }
+
+  private isChannelAdmin(userId: string, channel: ChannelRow): boolean {
+    const role = this.getChannelRole(userId, channel);
+    return role === 'owner' || role === 'admin';
+  }
+
   private getChannelsForUser(userId: string) {
     const joinedRows = this.sql
-      .exec<{ code: string; creator_id: string }>(
-        `SELECT c.code, c.creator_id
+      .exec<ChannelRow>(
+        `SELECT c.*
          FROM channels c
          INNER JOIN channel_members m ON c.code = m.channel_code
          WHERE m.user_id = ?
@@ -914,18 +979,85 @@ export class VoiceRelayDO extends DurableObject<Env> {
       .toArray();
 
     return joinedRows.map((ch) => {
-      const cntRow = this.sql
-        .exec<{ cnt: number }>(
-          'SELECT COUNT(*) as cnt FROM channel_members WHERE channel_code = ?',
+      const memberRows = this.sql
+        .exec<{ user_id: string; role: string | null; display_name: string | null }>(
+          `SELECT m.user_id, m.role, a.display_name
+           FROM channel_members m
+           LEFT JOIN accounts a ON a.user_id = m.user_id
+           WHERE m.channel_code = ?
+           ORDER BY m.joined_at ASC
+           LIMIT 100`,
           ch.code
         )
-        .toArray()[0];
+        .toArray();
+      const myRole = this.getChannelRole(userId, ch) || 'member';
+      const pendingRequests =
+        myRole === 'owner' || myRole === 'admin'
+          ? this.sql
+              .exec<{ user_id: string; display_name: string | null; created_at: number }>(
+                `SELECT r.user_id, a.display_name, r.created_at
+                 FROM channel_requests r
+                 LEFT JOIN accounts a ON a.user_id = r.user_id
+                 WHERE r.channel_code = ? AND r.kind = 'request' AND r.status = 'pending'
+                 ORDER BY r.created_at ASC
+                 LIMIT 100`,
+                ch.code
+              )
+              .toArray()
+              .map((r) => ({
+                userId: r.user_id,
+                displayName: r.display_name || r.user_id,
+                createdAt: r.created_at,
+              }))
+          : [];
       return {
         code: ch.code,
-        memberCount: cntRow?.cnt || 1,
+        memberCount: memberRows.length || 1,
         isCreator: ch.creator_id === userId,
+        myRole,
+        joinMode: ch.join_mode === 'approval' ? 'approval' : 'open',
+        members: memberRows.map((m) => ({
+          userId: m.user_id,
+          displayName: m.display_name || m.user_id,
+          role:
+            m.user_id === ch.creator_id ? 'owner' : m.role === 'admin' ? 'admin' : 'member',
+        })),
+        pendingRequests,
       };
     });
+  }
+
+  private getMyChannelInvites(userId: string) {
+    return this.sql
+      .exec<{
+        channel_code: string;
+        invited_by: string | null;
+        inviter_name: string | null;
+        created_at: number;
+      }>(
+        `SELECT r.channel_code, r.invited_by, a.display_name AS inviter_name, r.created_at
+         FROM channel_requests r
+         INNER JOIN channels c ON c.code = r.channel_code
+         LEFT JOIN accounts a ON a.user_id = r.invited_by
+         WHERE r.user_id = ? AND r.kind = 'invite' AND r.status = 'pending'
+         ORDER BY r.created_at ASC
+         LIMIT 100`,
+        userId
+      )
+      .toArray()
+      .map((r) => ({
+        code: r.channel_code,
+        invitedBy: r.invited_by || '',
+        invitedByName: r.inviter_name || r.invited_by || '',
+        createdAt: r.created_at,
+      }));
+  }
+
+  private channelsStateForUser(userId: string) {
+    return {
+      channels: this.getChannelsForUser(userId),
+      myInvites: this.getMyChannelInvites(userId),
+    };
   }
 
   private getSessionSecret(): string {
@@ -1275,6 +1407,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           incomingRequests: friendsState.incoming,
           outgoingRequests: friendsState.outgoing,
           channels: this.getChannelsForUser(account.user_id),
+          myInvites: this.getMyChannelInvites(account.user_id),
           messages: this.getMessagesForUser(account.user_id),
           recentRings: this.getRecentRingsForUser(account.user_id),
         })
@@ -1716,7 +1849,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
     }
 
     if (pathname === '/api/channels' && request.method === 'GET') {
-      return Response.json({ channels: this.getChannelsForUser(account.user_id) });
+      return Response.json(this.channelsStateForUser(account.user_id));
     }
 
     if (pathname === '/api/channels/create' && request.method === 'POST') {
@@ -1746,10 +1879,11 @@ export class VoiceRelayDO extends DurableObject<Env> {
         now
       );
       this.sql.exec(
-        'INSERT INTO channel_members (channel_code, user_id, joined_at) VALUES (?, ?, ?)',
+        'INSERT INTO channel_members (channel_code, user_id, joined_at, role) VALUES (?, ?, ?, ?)',
         cleanCode,
         account.user_id,
-        now
+        now,
+        'admin'
       );
       this.sql.exec(
         'UPDATE accounts SET channel_code = ? WHERE user_id = ?',
@@ -1767,7 +1901,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         {
           ok: true,
           channelCode: cleanCode,
-          channels: this.getChannelsForUser(account.user_id),
+          ...this.channelsStateForUser(account.user_id),
         },
         { status: 201 }
       );
@@ -1788,11 +1922,36 @@ export class VoiceRelayDO extends DurableObject<Env> {
           { status: 404 }
         );
       }
+      if (
+        existing.join_mode === 'approval' &&
+        !this.isChannelMember(account.user_id, cleanCode)
+      ) {
+        this.sql.exec(
+          `INSERT INTO channel_requests (channel_code, user_id, kind, invited_by, status, created_at)
+           VALUES (?, ?, 'request', NULL, 'pending', ?)
+           ON CONFLICT(channel_code, user_id, kind)
+           DO UPDATE SET status = 'pending', created_at = excluded.created_at`,
+          cleanCode,
+          account.user_id,
+          Date.now()
+        );
+        return Response.json({
+          ok: true,
+          pending: true,
+          channelCode: '',
+          ...this.channelsStateForUser(account.user_id),
+        });
+      }
       this.sql.exec(
         'INSERT OR IGNORE INTO channel_members (channel_code, user_id, joined_at) VALUES (?, ?, ?)',
         cleanCode,
         account.user_id,
         Date.now()
+      );
+      this.sql.exec(
+        'DELETE FROM channel_requests WHERE channel_code = ? AND user_id = ?',
+        cleanCode,
+        account.user_id
       );
       this.sql.exec(
         'UPDATE accounts SET channel_code = ? WHERE user_id = ?',
@@ -1809,7 +1968,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       return Response.json({
         ok: true,
         channelCode: cleanCode,
-        channels: this.getChannelsForUser(account.user_id),
+        ...this.channelsStateForUser(account.user_id),
       });
     }
 
@@ -1824,6 +1983,11 @@ export class VoiceRelayDO extends DurableObject<Env> {
         cleanCode,
         account.user_id
       );
+      this.sql.exec(
+        'DELETE FROM channel_requests WHERE channel_code = ? AND user_id = ?',
+        cleanCode,
+        account.user_id
+      );
       const cntRow = this.sql
         .exec<{ cnt: number }>(
           'SELECT COUNT(*) as cnt FROM channel_members WHERE channel_code = ?',
@@ -1831,6 +1995,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         )
         .toArray()[0];
       if (!cntRow || cntRow.cnt === 0) {
+        this.sql.exec('DELETE FROM channel_requests WHERE channel_code = ?', cleanCode);
         this.sql.exec('DELETE FROM channels WHERE code = ?', cleanCode);
       }
 
@@ -1854,7 +2019,279 @@ export class VoiceRelayDO extends DurableObject<Env> {
         ok: true,
         channelCode: nextCode,
         channels: remaining,
+        myInvites: this.getMyChannelInvites(account.user_id),
       });
+    }
+
+    if (
+      pathname.startsWith('/api/channels/') &&
+      request.method === 'POST' &&
+      ['kick', 'role', 'invite', 'respond', 'mode', 'delete'].includes(
+        pathname.slice('/api/channels/'.length)
+      )
+    ) {
+      const action = pathname.slice('/api/channels/'.length);
+      const body = (await request.json().catch(() => ({}))) as {
+        code?: string;
+        userId?: string;
+        role?: string;
+        kind?: string;
+        respondAction?: string;
+        joinMode?: string;
+      };
+      const cleanCode = normalizeChannelCode(String(body.code || ''));
+      if (!cleanCode) {
+        return Response.json({ error: 'Invalid channel name.' }, { status: 400 });
+      }
+      const channel = this.getChannelRow(cleanCode);
+      if (!channel) {
+        return Response.json({ error: `No channel found with exact name #${cleanCode}.` }, { status: 404 });
+      }
+      const myRole = this.getChannelRole(account.user_id, channel);
+      const state = () => this.channelsStateForUser(account.user_id);
+
+      if (action === 'delete') {
+        if (channel.creator_id !== account.user_id) {
+          return Response.json({ error: 'Only the channel creator can delete it.' }, { status: 403 });
+        }
+        const memberIds = this.sql
+          .exec<{ user_id: string }>(
+            'SELECT user_id FROM channel_members WHERE channel_code = ?',
+            cleanCode
+          )
+          .toArray()
+          .map((r) => r.user_id);
+        this.sql.exec('DELETE FROM channel_requests WHERE channel_code = ?', cleanCode);
+        this.sql.exec('DELETE FROM channel_members WHERE channel_code = ?', cleanCode);
+        this.sql.exec('DELETE FROM channels WHERE code = ?', cleanCode);
+        for (const uid of memberIds) {
+          const acc = this.sql
+            .exec<AccountRow>('SELECT * FROM accounts WHERE user_id = ?', uid)
+            .toArray()[0];
+          if (acc && acc.channel_code === cleanCode) {
+            const next = this.getChannelsForUser(uid)[0]?.code || '';
+            this.sql.exec('UPDATE accounts SET channel_code = ? WHERE user_id = ?', next, uid);
+            for (const ws of this.ctx.getWebSockets(uid)) {
+              const att = ws.deserializeAttachment() as WsAttachment | null;
+              if (att && att.channelCode === cleanCode) {
+                att.channelCode = next;
+                ws.serializeAttachment(att);
+              }
+            }
+          }
+        }
+        const remaining = this.getChannelsForUser(account.user_id);
+        return Response.json({
+          ok: true,
+          channelCode: remaining[0]?.code || '',
+          channels: remaining,
+          myInvites: this.getMyChannelInvites(account.user_id),
+        });
+      }
+
+      if (action === 'respond' && body.kind === 'invite') {
+        // Invitee responds to their own invite.
+        const invite = this.sql
+          .exec<ChannelRequestRow>(
+            `SELECT * FROM channel_requests
+             WHERE channel_code = ? AND user_id = ? AND kind = 'invite' AND status = 'pending'`,
+            cleanCode,
+            account.user_id
+          )
+          .toArray()[0];
+        if (!invite) {
+          return Response.json({ error: 'No pending invite for this channel.' }, { status: 404 });
+        }
+        if (body.respondAction === 'accept') {
+          this.sql.exec(
+            'INSERT OR IGNORE INTO channel_members (channel_code, user_id, joined_at) VALUES (?, ?, ?)',
+            cleanCode,
+            account.user_id,
+            Date.now()
+          );
+          this.sql.exec(
+            `UPDATE channel_requests SET status = 'accepted'
+             WHERE channel_code = ? AND user_id = ? AND kind = 'invite'`,
+            cleanCode,
+            account.user_id
+          );
+          this.sql.exec(
+            'UPDATE accounts SET channel_code = ? WHERE user_id = ?',
+            cleanCode,
+            account.user_id
+          );
+          for (const ws of this.ctx.getWebSockets(account.user_id)) {
+            const att = ws.deserializeAttachment() as WsAttachment | null;
+            if (att) {
+              att.channelCode = cleanCode;
+              ws.serializeAttachment(att);
+            }
+          }
+          return Response.json({ ok: true, channelCode: cleanCode, ...state() });
+        }
+        this.sql.exec(
+          `UPDATE channel_requests SET status = 'declined'
+           WHERE channel_code = ? AND user_id = ? AND kind = 'invite'`,
+          cleanCode,
+          account.user_id
+        );
+        return Response.json({ ok: true, channelCode: '', ...state() });
+      }
+
+      // Every remaining action needs channel admin.
+      if (myRole !== 'owner' && myRole !== 'admin') {
+        return Response.json({ error: 'Only channel admins can do this.' }, { status: 403 });
+      }
+
+      if (action === 'mode') {
+        const joinMode = body.joinMode === 'approval' ? 'approval' : 'open';
+        this.sql.exec('UPDATE channels SET join_mode = ? WHERE code = ?', joinMode, cleanCode);
+        return Response.json({ ok: true, channelCode: cleanCode, ...state() });
+      }
+
+      const targetId = normalizeUserId(String(body.userId || ''));
+      if (!targetId) {
+        return Response.json({ error: 'Enter a valid @ID.' }, { status: 400 });
+      }
+
+      if (action === 'invite') {
+        if (targetId === account.user_id) {
+          return Response.json({ error: 'You are already in this channel.' }, { status: 400 });
+        }
+        const target = this.sql
+          .exec<AccountRow>('SELECT * FROM accounts WHERE user_id = ?', targetId)
+          .toArray()[0];
+        if (!target) {
+          return Response.json({ error: `No account found for @${targetId}.` }, { status: 404 });
+        }
+        if (this.isChannelMember(targetId, cleanCode)) {
+          return Response.json({ error: `@${targetId} is already a member.` }, { status: 409 });
+        }
+        // If they already asked to join, inviting = approving.
+        const pendingReq = this.sql
+          .exec<ChannelRequestRow>(
+            `SELECT * FROM channel_requests
+             WHERE channel_code = ? AND user_id = ? AND kind = 'request' AND status = 'pending'`,
+            cleanCode,
+            targetId
+          )
+          .toArray()[0];
+        if (pendingReq) {
+          this.sql.exec(
+            'INSERT OR IGNORE INTO channel_members (channel_code, user_id, joined_at) VALUES (?, ?, ?)',
+            cleanCode,
+            targetId,
+            Date.now()
+          );
+          this.sql.exec(
+            `UPDATE channel_requests SET status = 'accepted'
+             WHERE channel_code = ? AND user_id = ? AND kind = 'request'`,
+            cleanCode,
+            targetId
+          );
+          return Response.json({ ok: true, channelCode: cleanCode, ...state() });
+        }
+        this.sql.exec(
+          `INSERT INTO channel_requests (channel_code, user_id, kind, invited_by, status, created_at)
+           VALUES (?, ?, 'invite', ?, 'pending', ?)
+           ON CONFLICT(channel_code, user_id, kind)
+           DO UPDATE SET status = 'pending', invited_by = excluded.invited_by,
+                         created_at = excluded.created_at`,
+          cleanCode,
+          targetId,
+          account.user_id,
+          Date.now()
+        );
+        return Response.json({ ok: true, channelCode: cleanCode, ...state() });
+      }
+
+      if (action === 'respond' && body.kind === 'request') {
+        const req = this.sql
+          .exec<ChannelRequestRow>(
+            `SELECT * FROM channel_requests
+             WHERE channel_code = ? AND user_id = ? AND kind = 'request' AND status = 'pending'`,
+            cleanCode,
+            targetId
+          )
+          .toArray()[0];
+        if (!req) {
+          return Response.json({ error: 'No pending join request from that user.' }, { status: 404 });
+        }
+        if (body.respondAction === 'accept') {
+          this.sql.exec(
+            'INSERT OR IGNORE INTO channel_members (channel_code, user_id, joined_at) VALUES (?, ?, ?)',
+            cleanCode,
+            targetId,
+            Date.now()
+          );
+          this.sql.exec(
+            `UPDATE channel_requests SET status = 'accepted'
+             WHERE channel_code = ? AND user_id = ? AND kind = 'request'`,
+            cleanCode,
+            targetId
+          );
+        } else {
+          this.sql.exec(
+            `UPDATE channel_requests SET status = 'declined'
+             WHERE channel_code = ? AND user_id = ? AND kind = 'request'`,
+            cleanCode,
+            targetId
+          );
+        }
+        return Response.json({ ok: true, channelCode: cleanCode, ...state() });
+      }
+
+      // kick / role act on an existing member; creator is untouchable.
+      if (targetId === channel.creator_id) {
+        return Response.json({ error: 'The channel creator cannot be removed or demoted.' }, { status: 403 });
+      }
+      if (!this.isChannelMember(targetId, cleanCode)) {
+        return Response.json({ error: `@${targetId} is not a member of this channel.` }, { status: 404 });
+      }
+
+      if (action === 'kick') {
+        if (targetId === account.user_id) {
+          return Response.json({ error: 'Use Leave to remove yourself.' }, { status: 400 });
+        }
+        this.sql.exec(
+          'DELETE FROM channel_members WHERE channel_code = ? AND user_id = ?',
+          cleanCode,
+          targetId
+        );
+        this.sql.exec(
+          'DELETE FROM channel_requests WHERE channel_code = ? AND user_id = ?',
+          cleanCode,
+          targetId
+        );
+        const target = this.sql
+          .exec<AccountRow>('SELECT * FROM accounts WHERE user_id = ?', targetId)
+          .toArray()[0];
+        if (target && target.channel_code === cleanCode) {
+          const next = this.getChannelsForUser(targetId)[0]?.code || '';
+          this.sql.exec('UPDATE accounts SET channel_code = ? WHERE user_id = ?', next, targetId);
+          for (const ws of this.ctx.getWebSockets(targetId)) {
+            const att = ws.deserializeAttachment() as WsAttachment | null;
+            if (att && att.channelCode === cleanCode) {
+              att.channelCode = next;
+              ws.serializeAttachment(att);
+            }
+          }
+        }
+        return Response.json({ ok: true, channelCode: cleanCode, ...state() });
+      }
+
+      if (action === 'role') {
+        const role = body.role === 'admin' ? 'admin' : 'member';
+        this.sql.exec(
+          'UPDATE channel_members SET role = ? WHERE channel_code = ? AND user_id = ?',
+          role,
+          cleanCode,
+          targetId
+        );
+        return Response.json({ ok: true, channelCode: cleanCode, ...state() });
+      }
+
+      return Response.json({ error: 'Unknown channel action.' }, { status: 400 });
     }
 
     if (pathname === '/api/push/subscribe' && request.method === 'POST') {

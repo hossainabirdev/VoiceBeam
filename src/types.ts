@@ -61,10 +61,35 @@ export interface FriendRequestEntry {
   createdAt: number;
 }
 
+export type ChannelRole = 'owner' | 'admin' | 'member';
+
+export interface ChannelMemberEntry {
+  userId: string;
+  displayName: string;
+  role: ChannelRole;
+}
+
+export interface ChannelPendingRequest {
+  userId: string;
+  displayName: string;
+  createdAt: number;
+}
+
+export interface ChannelInvite {
+  code: string;
+  invitedBy: string;
+  invitedByName: string;
+  createdAt: number;
+}
+
 export interface ChannelSummary {
   code: string;
   memberCount: number;
   isCreator: boolean;
+  myRole?: ChannelRole;
+  joinMode?: 'open' | 'approval';
+  members?: ChannelMemberEntry[];
+  pendingRequests?: ChannelPendingRequest[];
 }
 
 export interface VoiceMessage {

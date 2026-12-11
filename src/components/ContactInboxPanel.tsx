@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   BellRing,
   Check,
+  ChevronDown,
   Hash,
   LogOut,
   MessageSquare,
@@ -9,13 +10,16 @@ import {
   Plus,
   Radio,
   Search,
+  Shield,
   Trash2,
   UserCheck,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
+import { ToggleSwitch } from './ToggleSwitch';
 import type {
+  ChannelInvite,
   ChannelSummary,
   FriendRequestEntry,
   UserDirectoryEntry,
@@ -50,8 +54,16 @@ interface ContactInboxPanelProps {
   onDeclineFriendRequest: (userId: string) => Promise<void>;
   onRemoveFriend: (userId: string) => Promise<void>;
   onCreateChannel: (code: string) => Promise<{ ok: boolean; channelCode?: string; error?: string }>;
-  onJoinChannel: (code: string) => Promise<{ ok: boolean; channelCode?: string; error?: string }>;
+  onJoinChannel: (
+    code: string
+  ) => Promise<{ ok: boolean; channelCode?: string; pending?: boolean; error?: string }>;
   onLeaveChannel: (code: string) => Promise<void>;
+  myChannelInvites?: ChannelInvite[];
+  onRefreshChannels?: () => Promise<void>;
+  onChannelAdminAction?: (
+    action: 'kick' | 'role' | 'invite' | 'respond' | 'mode' | 'delete',
+    payload: Record<string, string>
+  ) => Promise<{ ok: boolean; channelCode?: string; error?: string }>;
 }
 
 function getInitials(displayName: string, userId: string): string {
@@ -125,6 +137,9 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
   onCreateChannel,
   onJoinChannel,
   onLeaveChannel,
+  myChannelInvites = [],
+  onRefreshChannels,
+  onChannelAdminAction,
 }) => {
   const [searchId, setSearchId] = useState('');
   const [searching, setSearching] = useState(false);
@@ -135,6 +150,14 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
   const [lookupResult, setLookupResult] = useState<UserLookupResult | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [feedbackOk, setFeedbackOk] = useState<string | null>(null);
+
+  const [manageCode, setManageCode] = useState<string | null>(null);
+  const [inviteInputs, setInviteInputs] = useState<Record<string, string>>({});
+  const [adminBusy, setAdminBusy] = useState(false);
+  const [adminError, setAdminError] = useState<string | null>(null);
+  const [adminOk, setAdminOk] = useState<string | null>(null);
+  const [confirmKickKey, setConfirmKickKey] = useState<string | null>(null);
+  const [confirmDeleteCode, setConfirmDeleteCode] = useState<string | null>(null);
 
   const [showChannelForm, setShowChannelForm] = useState(false);
   const [channelInput, setChannelInput] = useState('');
@@ -344,6 +367,10 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
       }
       setChannelInput('');
       setShowChannelForm(false);
+      if ('pending' in res && res.pending) {
+        showTimedOk(`Join request sent to #${clean}. An admin must approve it.`);
+        return;
+      }
       onSelectTarget('channel', res.channelCode || clean);
     } finally {
       setChannelBusy(false);
@@ -357,6 +384,29 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
       setConfirmLeaveCode((curr) => (curr === code ? null : curr));
     } finally {
       setChannelBusy(false);
+    }
+  };
+
+  const runChannelAdminAction = async (
+    action: 'kick' | 'role' | 'invite' | 'respond' | 'mode' | 'delete',
+    payload: Record<string, string>,
+    okMsg?: string
+  ) => {
+    if (!onChannelAdminAction) return;
+    setAdminBusy(true);
+    setAdminError(null);
+    setAdminOk(null);
+    try {
+      const res = await onChannelAdminAction(action, payload);
+      if (!res.ok) {
+        setAdminError(res.error || 'Channel action failed.');
+        return;
+      }
+      if (okMsg) setAdminOk(okMsg);
+      setConfirmKickKey(null);
+      setConfirmDeleteCode(null);
+    } finally {
+      setAdminBusy(false);
     }
   };
 
@@ -819,6 +869,58 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
           )}
         </div>
 
+        {/* 3b. Channel Invites */}
+        {myChannelInvites.length > 0 && (
+          <div className="space-y-2 pt-1">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 px-1">
+              Channel Invites ({myChannelInvites.length})
+            </p>
+            {myChannelInvites.map((inv) => (
+              <div
+                key={inv.code}
+                className="rounded-2xl border border-orange-300 dark:border-orange-500/40 bg-orange-50/70 dark:bg-orange-500/10 p-2.5 space-y-2"
+              >
+                <p className="text-xs text-zinc-800 dark:text-zinc-200 min-w-0">
+                  <span className="font-bold">#{inv.code}</span>{' '}
+                  <span className="text-zinc-500 dark:text-zinc-400">
+                    invited by @{inv.invitedBy}
+                  </span>
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={adminBusy}
+                    onClick={() =>
+                      void runChannelAdminAction(
+                        'respond',
+                        { code: inv.code, kind: 'invite', respondAction: 'accept' },
+                        `Joined #${inv.code}.`
+                      )
+                    }
+                    className="min-h-[36px] rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 cursor-pointer disabled:opacity-60"
+                  >
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    disabled={adminBusy}
+                    onClick={() =>
+                      void runChannelAdminAction('respond', {
+                        code: inv.code,
+                        kind: 'invite',
+                        respondAction: 'decline',
+                      })
+                    }
+                    className="min-h-[36px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer disabled:opacity-60"
+                  >
+                    Decline
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* 4. Private Channels */}
         <div className="space-y-2 pt-1">
           <div className="flex items-center justify-between px-1">
@@ -897,6 +999,13 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
             </div>
           )}
 
+          {adminError && (
+            <p className="text-xs text-amber-700 dark:text-amber-300 px-1">{adminError}</p>
+          )}
+          {adminOk && (
+            <p className="text-xs text-emerald-700 dark:text-emerald-300 px-1">{adminOk}</p>
+          )}
+
           {channels.length === 0 ? (
             !showChannelForm && (
               <div className="rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 p-3.5 text-center space-y-1">
@@ -956,6 +1065,27 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
 
                     <button
                       type="button"
+                      onClick={() => {
+                        setManageCode((curr) => (curr === ch.code ? null : ch.code));
+                        setAdminError(null);
+                        setAdminOk(null);
+                        if (manageCode !== ch.code) void onRefreshChannels?.();
+                      }}
+                      aria-label={`Manage channel #${ch.code}`}
+                      title="Members & channel control"
+                      className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 ${
+                        manageCode === ch.code
+                          ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400'
+                          : 'text-zinc-400 hover:text-orange-600 dark:hover:text-orange-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <ChevronDown
+                        className={`w-4 h-4 transition-transform ${manageCode === ch.code ? 'rotate-180' : ''}`}
+                      />
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() =>
                         setConfirmLeaveCode((curr) => (curr === ch.code ? null : ch.code))
                       }
@@ -993,6 +1123,286 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                           Cancel
                         </button>
                       </div>
+                    </div>
+                  )}
+
+                  {manageCode === ch.code && (
+                    <div className="space-y-2.5 border-t border-zinc-200 dark:border-zinc-800 pt-2.5">
+                      {/* Join mode */}
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                            Approval needed to join
+                          </p>
+                          <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                            {ch.joinMode === 'approval'
+                              ? 'Join requests wait for admin approval'
+                              : 'Anyone with the exact name can join'}
+                          </p>
+                        </div>
+                        <ToggleSwitch
+                          checked={ch.joinMode === 'approval'}
+                          disabled={
+                            adminBusy || (ch.myRole !== 'owner' && ch.myRole !== 'admin')
+                          }
+                          ariaLabel={`Approval needed to join #${ch.code}`}
+                          onClick={() =>
+                            void runChannelAdminAction('mode', {
+                              code: ch.code,
+                              joinMode: ch.joinMode === 'approval' ? 'open' : 'approval',
+                            })
+                          }
+                        />
+                      </div>
+
+                      {/* Members */}
+                      <div className="space-y-1">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                          Members ({ch.memberCount})
+                        </p>
+                        {(ch.members || []).map((m) => {
+                          const iAmAdmin = ch.myRole === 'owner' || ch.myRole === 'admin';
+                          const kickKey = `${ch.code}:${m.userId}`;
+                          return (
+                            <div key={m.userId} className="space-y-1">
+                              <div className="flex items-center gap-2 min-w-0 py-0.5">
+                                <div className="flex-1 min-w-0">
+                                  <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                                    {m.displayName}
+                                    {m.userId === currentUserId ? ' (you)' : ''}
+                                  </p>
+                                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                                    @{m.userId}
+                                  </p>
+                                </div>
+                                <span
+                                  className={`shrink-0 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                    m.role === 'owner'
+                                      ? 'bg-orange-500/15 text-orange-700 dark:text-orange-300'
+                                      : m.role === 'admin'
+                                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                        : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400'
+                                  }`}
+                                >
+                                  {(m.role === 'owner' || m.role === 'admin') && (
+                                    <Shield className="w-3 h-3" />
+                                  )}
+                                  {m.role === 'owner'
+                                    ? 'Owner'
+                                    : m.role === 'admin'
+                                      ? 'Admin'
+                                      : 'Member'}
+                                </span>
+                                {iAmAdmin && m.role !== 'owner' && m.userId !== currentUserId && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={adminBusy}
+                                      onClick={() =>
+                                        void runChannelAdminAction('role', {
+                                          code: ch.code,
+                                          userId: m.userId,
+                                          role: m.role === 'admin' ? 'member' : 'admin',
+                                        })
+                                      }
+                                      className="shrink-0 min-h-[32px] px-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer disabled:opacity-60"
+                                    >
+                                      {m.role === 'admin' ? 'Remove admin' : 'Make admin'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={adminBusy}
+                                      onClick={() =>
+                                        setConfirmKickKey((curr) =>
+                                          curr === kickKey ? null : kickKey
+                                        )
+                                      }
+                                      className="shrink-0 min-h-[32px] px-2 rounded-lg border border-red-300 dark:border-red-500/40 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-red-600 dark:text-red-400 cursor-pointer disabled:opacity-60"
+                                    >
+                                      Kick
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                              {confirmKickKey === kickKey && (
+                                <div className="flex items-center justify-between gap-2 rounded-xl border border-red-300 dark:border-red-500/40 bg-red-50 dark:bg-red-950/40 px-2.5 py-2">
+                                  <span className="text-[11px] font-medium text-red-700 dark:text-red-300 truncate">
+                                    Kick @{m.userId} from #{ch.code}?
+                                  </span>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={adminBusy}
+                                      onClick={() =>
+                                        void runChannelAdminAction(
+                                          'kick',
+                                          { code: ch.code, userId: m.userId },
+                                          `Kicked @${m.userId}.`
+                                        )
+                                      }
+                                      className="min-h-[32px] px-2.5 rounded-lg bg-red-600 text-[11px] font-bold text-white hover:bg-red-500 cursor-pointer disabled:opacity-60"
+                                    >
+                                      Kick
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmKickKey(null)}
+                                      className="min-h-[32px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Pending join requests (admins) */}
+                      {(ch.myRole === 'owner' || ch.myRole === 'admin') &&
+                        (ch.pendingRequests || []).length > 0 && (
+                          <div className="space-y-1">
+                            <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                              Join Requests ({(ch.pendingRequests || []).length})
+                            </p>
+                            {(ch.pendingRequests || []).map((r) => (
+                              <div
+                                key={r.userId}
+                                className="flex items-center gap-2 min-w-0 py-0.5"
+                              >
+                                <div className="flex-1 min-w-0">
+                                  <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                                    {r.displayName}
+                                  </p>
+                                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                                    @{r.userId}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={adminBusy}
+                                  onClick={() =>
+                                    void runChannelAdminAction(
+                                      'respond',
+                                      {
+                                        code: ch.code,
+                                        kind: 'request',
+                                        userId: r.userId,
+                                        respondAction: 'accept',
+                                      },
+                                      `Approved @${r.userId}.`
+                                    )
+                                  }
+                                  className="shrink-0 min-h-[32px] px-2.5 rounded-lg bg-emerald-600 text-[11px] font-bold text-white hover:bg-emerald-500 cursor-pointer disabled:opacity-60"
+                                >
+                                  Approve
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={adminBusy}
+                                  onClick={() =>
+                                    void runChannelAdminAction('respond', {
+                                      code: ch.code,
+                                      kind: 'request',
+                                      userId: r.userId,
+                                      respondAction: 'decline',
+                                    })
+                                  }
+                                  className="shrink-0 min-h-[32px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer disabled:opacity-60"
+                                >
+                                  Decline
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                      {/* Invite by @ID (admins) */}
+                      {(ch.myRole === 'owner' || ch.myRole === 'admin') && (
+                        <div className="flex items-center gap-2">
+                          <div className="flex-1 min-w-0 flex items-center rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 focus-within:border-orange-500">
+                            <span className="pl-2.5 text-xs font-bold text-orange-500 shrink-0">
+                              @
+                            </span>
+                            <input
+                              type="text"
+                              value={inviteInputs[ch.code] || ''}
+                              onChange={(e) =>
+                                setInviteInputs((prev) => ({
+                                  ...prev,
+                                  [ch.code]: normalizeInputId(e.target.value),
+                                }))
+                              }
+                              maxLength={20}
+                              placeholder="Invite by @ID"
+                              aria-label={`Invite user to #${ch.code} by ID`}
+                              className="w-full min-w-0 min-h-[38px] bg-transparent px-1.5 py-1.5 text-xs font-semibold text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            disabled={adminBusy || !(inviteInputs[ch.code] || '')}
+                            onClick={() => {
+                              const target = inviteInputs[ch.code] || '';
+                              void runChannelAdminAction(
+                                'invite',
+                                { code: ch.code, userId: target },
+                                `Invite sent to @${target}.`
+                              ).then(() =>
+                                setInviteInputs((prev) => ({ ...prev, [ch.code]: '' }))
+                              );
+                            }}
+                            className="shrink-0 min-h-[38px] px-3 rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 cursor-pointer disabled:opacity-60 flex items-center gap-1"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            Invite
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Delete channel (creator only) */}
+                      {ch.isCreator &&
+                        (confirmDeleteCode === ch.code ? (
+                          <div className="flex items-center justify-between gap-2 rounded-xl border border-red-300 dark:border-red-500/40 bg-red-50 dark:bg-red-950/40 px-2.5 py-2">
+                            <span className="text-[11px] font-medium text-red-700 dark:text-red-300 truncate">
+                              Delete #{ch.code} for everyone?
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={adminBusy}
+                                onClick={() =>
+                                  void runChannelAdminAction(
+                                    'delete',
+                                    { code: ch.code },
+                                    `Deleted #${ch.code}.`
+                                  )
+                                }
+                                className="min-h-[32px] px-2.5 rounded-lg bg-red-600 text-[11px] font-bold text-white hover:bg-red-500 cursor-pointer disabled:opacity-60"
+                              >
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteCode(null)}
+                                className="min-h-[32px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={adminBusy}
+                            onClick={() => setConfirmDeleteCode(ch.code)}
+                            className="w-full min-h-[36px] rounded-xl border border-red-300 dark:border-red-500/40 bg-white dark:bg-zinc-900 text-xs font-semibold text-red-600 dark:text-red-400 cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Delete Channel
+                          </button>
+                        ))}
                     </div>
                   )}
                 </div>
