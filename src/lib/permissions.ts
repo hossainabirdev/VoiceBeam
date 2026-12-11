@@ -76,7 +76,7 @@ const ANDROID_PERMISSIONS: PermissionDefinition[] = [
     id: 'autostart',
     title: 'Autostart Permission',
     systemTag: 'OEM_AUTOSTART',
-    reason: 'Allows VoiceBeam to receive loud voice alerts after phone reboot or force-stop.',
+    reason: 'Allows VoiceBeam to wake up and play loud voice alerts while the app is closed.',
     requiredForInbox: false,
     requiresSystemSettingsScreen: true,
     webInstructions: 'Open device Settings → Apps / Battery → Autostart (or App Launch) → Enable VoiceBeam.',
@@ -141,6 +141,34 @@ export function getPlatformPermissions(
 const WIZARD_DONE_KEY_PREFIX = 'voicebeam_perm_wizard_v1_';
 const SKIPPED_MAP_KEY_PREFIX = 'voicebeam_perm_skipped_v1_';
 const MIC_GRANTED_HINT_KEY = 'voicebeam_mic_granted_hint';
+const CONFIRMED_KEY_PREFIX = 'voicebeam_perm_confirmed_v1_';
+
+// Permissions whose state Android/OEM gives no API to query (OEM autostart,
+// iOS background refresh). Once the user confirms they enabled it in system
+// settings, remember that instead of showing "Not set" forever.
+const UNQUERYABLE_PERMISSION_IDS: PermissionId[] = ['autostart', 'background_app_refresh'];
+
+export function isUnqueryablePermission(id: PermissionId): boolean {
+  return UNQUERYABLE_PERMISSION_IDS.includes(id);
+}
+
+export function markPermissionConfirmed(id: PermissionId): void {
+  if (!isUnqueryablePermission(id)) return;
+  try {
+    localStorage.setItem(`${CONFIRMED_KEY_PREFIX}${id}`, '1');
+  } catch {
+    // ignore
+  }
+}
+
+export function isPermissionConfirmed(id: PermissionId): boolean {
+  if (!isUnqueryablePermission(id)) return false;
+  try {
+    return localStorage.getItem(`${CONFIRMED_KEY_PREFIX}${id}`) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function normalizeNativeState(raw: unknown): PermissionState {
   if (raw === 'granted') return 'granted';
@@ -191,6 +219,11 @@ export async function checkAllPermissions(
         // ignore
       }
     }
+    for (const id of UNQUERYABLE_PERMISSION_IDS) {
+      if (result[id] !== 'granted' && isPermissionConfirmed(id)) {
+        result[id] = 'granted';
+      }
+    }
     return result;
   }
 
@@ -228,6 +261,11 @@ export async function checkAllPermissions(
     }
   }
 
+  for (const id of UNQUERYABLE_PERMISSION_IDS) {
+    if (result[id] !== 'granted' && isPermissionConfirmed(id)) {
+      result[id] = 'granted';
+    }
+  }
   return result;
 }
 

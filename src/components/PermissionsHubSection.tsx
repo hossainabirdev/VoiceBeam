@@ -10,6 +10,9 @@ import { getRuntimePlatform, isNativeCapacitor } from '../lib/nativeBridge';
 import {
   checkAllPermissions,
   getPlatformPermissions,
+  isPermissionConfirmed,
+  isUnqueryablePermission,
+  markPermissionConfirmed,
   openSystemSettingsForPermission,
   requestPermissionStep,
   type PermissionId,
@@ -139,7 +142,13 @@ export const PermissionsHubSection: React.FC<PermissionsHubSectionProps> = ({
           const ok = st === 'granted';
           const denied = st === 'denied';
           const isSystemScreen = Boolean(def.requiresSystemSettingsScreen && isNativeCapacitor());
-          const statusLabel = ok ? 'Granted' : denied ? 'Denied' : 'Not set';
+          const statusLabel = ok
+            ? isPermissionConfirmed(def.id)
+              ? 'Enabled'
+              : 'Granted'
+            : denied
+              ? 'Denied'
+              : 'Not set';
 
           return (
             <div key={def.id} className="p-3 sm:p-3.5 flex items-center justify-between gap-2.5">
@@ -179,6 +188,7 @@ export const PermissionsHubSection: React.FC<PermissionsHubSectionProps> = ({
                   </span>
                 )
               ) : (
+                <div className="flex flex-col items-stretch gap-1.5 shrink-0">
                 <button
                   type="button"
                   disabled={busyId === def.id}
@@ -194,6 +204,21 @@ export const PermissionsHubSection: React.FC<PermissionsHubSectionProps> = ({
                         : 'Allow'}
                   </span>
                 </button>
+                {isUnqueryablePermission(def.id) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      // Android/OEM cannot report autostart state; remember
+                      // the user's confirmation instead of re-asking.
+                      markPermissionConfirmed(def.id);
+                      void refresh();
+                    }}
+                    className="min-h-[30px] px-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap"
+                  >
+                    I Enabled It
+                  </button>
+                )}
+                </div>
               )}
             </div>
           );

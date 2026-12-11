@@ -19,7 +19,10 @@ import {
   checkAllPermissions,
   getPlatformPermissions,
   getSkippedPermissions,
+  isPermissionConfirmed,
+  isUnqueryablePermission,
   markInitialPermissionsCompleted,
+  markPermissionConfirmed,
   markPermissionSkipped,
   openSystemSettingsForPermission,
   requestPermissionStep,
@@ -273,7 +276,13 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
                       : 'bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300'
                 }`}
               >
-                {isGranted ? 'Granted' : isDenied ? 'Denied' : 'Not set'}
+                {isGranted
+                  ? isPermissionConfirmed(currentStep.id)
+                    ? 'Enabled'
+                    : 'Granted'
+                  : isDenied
+                    ? 'Denied'
+                    : 'Not set'}
               </span>
               <p className="mt-1 font-mono text-[10px] text-zinc-400 dark:text-zinc-500 truncate">
                 {currentStep.systemTag}
@@ -364,7 +373,14 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
             {currentStep.requiresSystemSettingsScreen && !isGranted && (
               <button
                 type="button"
-                onClick={() => void refreshStatuses()}
+                onClick={() => {
+                  // Autostart state cannot be queried from Android/OEM, so
+                  // remember the user's confirmation instead of re-asking.
+                  if (isUnqueryablePermission(currentStep.id)) {
+                    markPermissionConfirmed(currentStep.id);
+                  }
+                  void refreshStatuses();
+                }}
                 className="w-full min-h-[40px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5 shrink-0" />
