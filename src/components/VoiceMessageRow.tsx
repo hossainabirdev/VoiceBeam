@@ -52,7 +52,7 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
 
   return (
     <div
-      className={`group flex items-center gap-3.5 rounded-2xl border px-3.5 py-3 transition-colors ${
+      className={`group flex items-center gap-2.5 rounded-xl border px-2.5 py-1.5 transition-colors ${
         isPlaying
           ? 'border-orange-500/60 bg-orange-50/70 dark:bg-zinc-900'
           : isOwn
@@ -64,7 +64,7 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
         type="button"
         onClick={() => onTogglePlay(message)}
         aria-label={isPlaying ? `Stop voice from ${message.senderName}` : `Play voice from ${message.senderName}`}
-        className={`min-h-[44px] min-w-[44px] h-11 w-11 shrink-0 rounded-xl flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
+        className={`min-h-[40px] min-w-[40px] h-10 w-10 shrink-0 rounded-lg flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
           isPlaying
             ? 'bg-orange-500 text-zinc-950 shadow-sm shadow-orange-500/20'
             : isOwn
@@ -81,7 +81,7 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
 
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0 text-sm">
+          <div className="flex items-center gap-1.5 min-w-0 text-[13px] leading-tight">
             <span className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
               {isOwn ? `${message.senderName} (You)` : message.senderName}
             </span>
@@ -101,7 +101,7 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400 font-mono shrink-0">
+          <div className="flex items-center gap-1 text-[11px] leading-tight text-zinc-500 dark:text-zinc-400 font-mono shrink-0">
             <span>{formatDuration(message.durationMs)}</span>
             <span aria-hidden="true">·</span>
             <span>{formatClock(message.createdAt)}</span>
@@ -111,7 +111,7 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
         <button
           type="button"
           onClick={() => onTogglePlay(message)}
-          className="mt-2 w-full h-7 flex items-center gap-[3px] cursor-pointer focus:outline-none"
+          className="mt-1 w-full h-4 flex items-center gap-[2px] cursor-pointer focus:outline-none"
           aria-label="Waveform playback control"
         >
           {bars.map((amp, idx) => {

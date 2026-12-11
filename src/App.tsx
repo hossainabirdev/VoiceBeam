@@ -2592,7 +2592,7 @@ export default function App() {
           )}
 
           {/* Scoped Voice Inbox Messages */}
-          <div className="flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-5 py-4 space-y-2.5 bg-zinc-50/70 dark:bg-transparent">
+          <div className="flex-1 min-h-0 overflow-y-auto px-2.5 sm:px-5 py-2.5 sm:py-4 space-y-1.5 sm:space-y-2.5 bg-zinc-50/70 dark:bg-transparent">
             {scopedMessages.length > 0 && (
               <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 pb-1">
                 <span>Recent Voice Clips</span>
