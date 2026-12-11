@@ -644,10 +644,10 @@ async function sendFcmV1DataMessage(
     fcmCode === 'NotRegistered' ||
     fcmCode === 'InvalidRegistration' ||
     (res.status === 400 &&
-      (fcmCode === 'INVALID_ARGUMENT' ||
-        errMsg.includes('registration token is not a valid') ||
+      (errMsg.includes('registration token is not a valid') ||
         errMsg.includes('not a valid fcm registration token')));
 
+  console.log('[FCM] send error status=', res.status, 'code=', fcmCode, 'msg=', errBody.error?.message || '');
   return { ok: false, removeToken: isDeadToken };
 }
 
@@ -2152,7 +2152,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       );
       const fcmSent = await this.dispatchFcmDataPush(fcmTokens, {
         type: 'voice',
-        from: `@${account.user_id}`,
+        fromId: `@${account.user_id}`,
         senderId: account.user_id,
         senderName: `${account.display_name} (@${account.user_id})`,
         msgId,
@@ -2251,7 +2251,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         );
         const fcmSent = await this.dispatchFcmDataPush(fcmTokens, {
           type: 'cancel',
-          from: `@${account.user_id}`,
+          fromId: `@${account.user_id}`,
           senderId: account.user_id,
           msgId: ringId,
           clipUrl: '',
@@ -2352,7 +2352,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       );
       const fcmSent = await this.dispatchFcmDataPush(fcmTokens, {
         type: 'ring',
-        from: `@${account.user_id}`,
+        fromId: `@${account.user_id}`,
         senderId: account.user_id,
         senderName: `${account.display_name} (@${account.user_id})`,
         msgId: ringId,
@@ -2424,7 +2424,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       );
       const fcmSent = await this.dispatchFcmDataPush(fcmTokens, {
         type: 'cancel',
-        from: `@${account.user_id}`,
+        fromId: `@${account.user_id}`,
         senderId: account.user_id,
         msgId: cancelId,
         clipUrl: '',
