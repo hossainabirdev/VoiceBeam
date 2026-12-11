@@ -6,8 +6,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.media.AudioAttributes
-import android.media.RingtoneManager
 import android.os.Build
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -31,23 +29,20 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
             val existing = nm.getNotificationChannel(CHANNEL_ID)
             if (existing != null) return
 
-            val ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            val audioAttrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 CHANNEL_NAME,
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Full-screen incoming voice clips and rings that bypass silent/DND."
+                // Auto-pass: the foreground service plays the selected tone /
+                // voice clip itself. The channel must stay silent so no
+                // default call ringtone ever sounds.
+                description = "Incoming voice clips and rings that auto-play loudly through the speaker."
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 400, 180, 400, 180, 500)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 setBypassDnd(true)
-                setSound(ringUri, audioAttrs)
+                setSound(null, null)
             }
             nm.createNotificationChannel(channel)
         }
@@ -85,8 +80,12 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
         acquireShortWakeLock()
 
         val isVoiceClip = (type == "voice" || type == "voice:push") && audioUrl.isNotBlank()
+        val isLiveCall = type == "live:push" || type == "live"
 
-        // 1) Start foreground service immediately so audio/ringtone plays loudly even with screen off
+        // 1) Start foreground service immediately so the selected tone / voice
+        //    clip auto-plays loudly through the speaker, even with screen off.
+        //    Auto-pass design: ring and voice are sounds, not calls — no
+        //    call screen, no answer/dismiss UI, app stays in its place.
         val svcIntent = Intent(this, VoicePlaybackForegroundService::class.java).apply {
             action = if (isVoiceClip) {
                 VoicePlaybackForegroundService.ACTION_PLAY_VOICE_CLIP
@@ -100,20 +99,24 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
             putExtra(VoicePlaybackForegroundService.EXTRA_CHANNEL_CODE, channelCode)
             putExtra(VoicePlaybackForegroundService.EXTRA_AUDIO_URL, audioUrl)
             putExtra(VoicePlaybackForegroundService.EXTRA_TONE_ID, toneId)
+            putExtra(VoicePlaybackForegroundService.EXTRA_IS_LIVE_CALL, isLiveCall)
         }
         ContextCompat.startForegroundService(this, svcIntent)
 
-        // 2) Show CallStyle full-screen incoming notification
-        showCallStyleNotification(
-            msgId = msgId,
-            senderId = senderId,
-            senderName = senderName,
-            targetType = targetType,
-            channelCode = channelCode,
-            audioUrl = audioUrl,
-            toneId = toneId,
-            isVoiceClip = isVoiceClip
-        )
+        // 2) CallStyle full-screen incoming UI is ONLY for live calls.
+        //    Ring and voice clips auto-pass as sound with no call UI.
+        if (isLiveCall) {
+            showCallStyleNotification(
+                msgId = msgId,
+                senderId = senderId,
+                senderName = senderName,
+                targetType = targetType,
+                channelCode = channelCode,
+                audioUrl = audioUrl,
+                toneId = toneId,
+                isVoiceClip = isVoiceClip
+            )
+        }
     }
 
     private fun showCallStyleNotification(

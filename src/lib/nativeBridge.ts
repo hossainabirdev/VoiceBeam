@@ -137,22 +137,26 @@ async function uploadNativePushToken(token: string): Promise<boolean> {
 export async function retryUploadNativePushToken(): Promise<boolean> {
   if (!isNativeCapacitor()) return false;
   setNativePushSyncState('pending');
-  let token = getStoredNativeTokens().fcmToken;
-  if (!token) {
-    try {
-      const res = await VoiceBeamNative.getFcmToken();
-      if (res?.token) {
-        token = res.token;
-        try {
-          localStorage.setItem(FCM_TOKEN_STORAGE_KEY, token);
-        } catch {
-          // ignore
-        }
-        window.dispatchEvent(new CustomEvent('voicebeam:fcm-token', { detail: { token } }));
+  // Always fetch a FRESH native token first. The stored token can be stale
+  // (reinstall/token rotation), and re-uploading it forever keeps a dead
+  // token on the server. Stored token is only a fallback.
+  let token: string | null = null;
+  try {
+    const res = await VoiceBeamNative.getFcmToken();
+    if (res?.token) {
+      token = res.token;
+      try {
+        localStorage.setItem(FCM_TOKEN_STORAGE_KEY, token);
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
+      window.dispatchEvent(new CustomEvent('voicebeam:fcm-token', { detail: { token } }));
     }
+  } catch {
+    // ignore — fall back to stored token below
+  }
+  if (!token) {
+    token = getStoredNativeTokens().fcmToken;
   }
   if (!token) {
     setNativePushSyncState('failed');

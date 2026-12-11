@@ -12,7 +12,6 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
-import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -46,6 +45,7 @@ class VoicePlaybackForegroundService : Service() {
         const val EXTRA_AUDIO_URL = "extra_audio_url"
         const val EXTRA_TONE_ID = "extra_tone_id"
         const val EXTRA_IS_VOICE_CLIP = "extra_is_voice_clip"
+        const val EXTRA_IS_LIVE_CALL = "extra_is_live_call"
 
         private const val FG_NOTIFICATION_ID = 41002
         private const val WORKER_ORIGIN = "https://voicebeam.hossainabirdev.workers.dev"
@@ -78,10 +78,13 @@ class VoicePlaybackForegroundService : Service() {
         acquirePartialWakeLock()
 
         if (action == ACTION_START_RING) {
-            startLoudLoopingRing()
+            val toneId = intent?.getStringExtra(EXTRA_TONE_ID) ?: "chime"
+            val isLiveCall = intent?.getBooleanExtra(EXTRA_IS_LIVE_CALL, false) == true
+            playSelectedToneOnce(toneId, loopForLiveCall = isLiveCall)
         } else if (action == ACTION_PLAY_VOICE_CLIP) {
             val audioUrl = intent?.getStringExtra(EXTRA_AUDIO_URL) ?: ""
-            playIncomingVoiceClipLoudly(audioUrl)
+            val toneId = intent?.getStringExtra(EXTRA_TONE_ID) ?: "chime"
+            playIncomingVoiceClipLoudly(audioUrl, toneId)
         }
 
         return START_NOT_STICKY
@@ -124,10 +127,10 @@ class VoicePlaybackForegroundService : Service() {
 
         val notification = NotificationCompat.Builder(this, VoiceBeamMessagingService.CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle(if (isVoiceClip) "Playing voice from $senderName" else "Ringing from $senderName")
+            .setContentTitle(if (isVoiceClip) "Voice from $senderName" else "Ring from $senderName")
             .setContentText("VoiceBeam loud audio path active")
             .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setSilent(true)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", stopPi)
             .build()
@@ -209,35 +212,65 @@ class VoicePlaybackForegroundService : Service() {
         return useAlarm
     }
 
-    private fun startLoudLoopingRing() {
+    private fun toneResId(toneId: String): Int = when (toneId.lowercase()) {
+        "ripple" -> R.raw.tone_ripple
+        "breeze" -> R.raw.tone_breeze
+        "pulse" -> R.raw.tone_pulse
+        "spark" -> R.raw.tone_spark
+        "trill" -> R.raw.tone_trill
+        else -> R.raw.tone_chime
+    }
+
+    /**
+     * Auto-pass ring: play the SELECTED tone once, loudly, through the
+     * speaker, then stop by itself. No default call ringtone, no looping,
+     * no call UI. Live calls are the only exception: the tone loops until
+     * the call is answered/dismissed (ACTION_STOP_ALL).
+     */
+    private fun playSelectedToneOnce(toneId: String, loopForLiveCall: Boolean = false) {
         val myGen = playbackGen.incrementAndGet()
         stopPlaybackOnly()
         val useAlarm = boostSpeakerAndAcquireFocus(useRingStream = true)
-        startStrongVibration()
+        startShortAlertVibration()
 
         try {
-            val ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             val attrs = buildPlaybackAttributes(useRingStream = true, useAlarmStream = useAlarm)
+            val afd = resources.openRawResourceFd(toneResId(toneId))
             mediaPlayer = MediaPlayer().apply {
                 setAudioAttributes(attrs)
                 setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
-                setDataSource(this@VoicePlaybackForegroundService, ringUri)
-                isLooping = true
+                setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                isLooping = loopForLiveCall
                 setVolume(1.0f, 1.0f)
+                setOnCompletionListener {
+                    try { afd.close() } catch (_: Throwable) { }
+                    if (!loopForLiveCall && playbackGen.get() == myGen) {
+                        stopAllAndFinish()
+                    }
+                }
+                setOnErrorListener { _, _, _ ->
+                    try { afd.close() } catch (_: Throwable) { }
+                    if (playbackGen.get() == myGen) {
+                        stopAllAndFinish()
+                    }
+                    true
+                }
                 prepare()
                 if (playbackGen.get() == myGen) {
                     start()
                 } else {
+                    try { afd.close() } catch (_: Throwable) { }
                     release()
                 }
             }
         } catch (_: Throwable) {
-            // ignore if ringtone URI is unavailable on device
+            if (playbackGen.get() == myGen) {
+                stopAllAndFinish()
+            }
         }
     }
 
-    private fun playIncomingVoiceClipLoudly(rawUrl: String) {
+    private fun playIncomingVoiceClipLoudly(rawUrl: String, toneId: String = "chime") {
         val myGen = playbackGen.incrementAndGet()
         stopPlaybackOnly()
         val useAlarm = boostSpeakerAndAcquireFocus(useRingStream = false)
@@ -309,13 +342,13 @@ class VoicePlaybackForegroundService : Service() {
                     }
                 }
             } catch (_: Throwable) {
-                // FCM FIX: the clip download/playback failed (bad URL, HTTP error,
-                // no network, corrupt file). Do NOT go silent — fall back to the
-                // loud looping ringtone so the user still hears the incoming voice
-                // loudly even when the app is closed.
+                // Clip download/playback failed (bad URL, HTTP error, no
+                // network, corrupt file). Do NOT go silent — fall back to the
+                // selected tone, played once loudly, so the user still hears
+                // that a voice arrived even when the app is closed.
                 tmpFile.delete()
                 if (playbackGen.get() == myGen) {
-                    startLoudLoopingRing()
+                    playSelectedToneOnce(toneId)
                 }
             } finally {
                 try {
@@ -324,18 +357,6 @@ class VoicePlaybackForegroundService : Service() {
                     // ignore
                 }
             }
-        }
-    }
-
-    private fun startStrongVibration() {
-        val v = getVibratorCompat() ?: return
-        vibrator = v
-        val pattern = longArrayOf(0, 500, 200, 500, 200, 600)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            v.vibrate(VibrationEffect.createWaveform(pattern, 0))
-        } else {
-            @Suppress("DEPRECATION")
-            v.vibrate(pattern, 0)
         }
     }
 

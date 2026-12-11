@@ -195,17 +195,21 @@ class VoiceBeamNativePlugin : Plugin() {
     fun getFcmToken(call: PluginCall) {
         val prefs = context.getSharedPreferences(VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE)
         val cached = prefs.getString(VoiceBeamMessagingService.KEY_FCM_TOKEN, null)
-        if (!cached.isNullOrBlank()) {
-            call.resolve(JSObject().put("token", cached))
-            return
-        }
+        // Always ask Firebase for the CURRENT token. The prefs cache can be
+        // stale (allowBackup restores it across reinstalls, tokens rotate),
+        // and returning it forever uploads a dead token. Cache is only a
+        // fallback if the Firebase call itself fails.
         FirebaseMessaging.getInstance().token
             .addOnSuccessListener { token ->
-                prefs.edit().putString(VoiceBeamMessagingService.KEY_FCM_TOKEN, token).apply()
-                call.resolve(JSObject().put("token", token))
+                if (!token.isNullOrBlank()) {
+                    prefs.edit().putString(VoiceBeamMessagingService.KEY_FCM_TOKEN, token).apply()
+                    call.resolve(JSObject().put("token", token))
+                } else {
+                    call.resolve(JSObject().put("token", cached))
+                }
             }
             .addOnFailureListener {
-                call.resolve(JSObject().put("token", null))
+                call.resolve(JSObject().put("token", cached))
             }
     }
 
