@@ -2048,8 +2048,8 @@ export default function App() {
     <div className="h-dvh w-full flex flex-col bg-zinc-50 dark:bg-zinc-950 text-zinc-950 dark:text-zinc-100 overflow-hidden">
       <OfflineIndicator />
 
-      <header className="shrink-0 h-14 border-b border-zinc-200 dark:border-zinc-800/80 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md z-30">
-        <div className="max-w-6xl mx-auto h-full px-3.5 sm:px-6 flex items-center justify-between gap-2">
+      <header className="shrink-0 h-[calc(3.5rem_+_env(safe-area-inset-top))] pt-safe border-b border-zinc-200 dark:border-zinc-800/80 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md z-30">
+        <div className="max-w-6xl mx-auto h-14 px-2.5 sm:px-6 flex items-center justify-between gap-2">
           <a
             href={channelCode ? `/?channel=${encodeURIComponent(channelCode)}` : '/'}
             className="font-display text-lg font-extrabold tracking-tight text-zinc-950 dark:text-zinc-100 whitespace-nowrap shrink-0 flex items-center gap-2"
@@ -2091,7 +2091,7 @@ export default function App() {
               className="min-h-[40px] sm:min-h-[44px] flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 px-2.5 sm:px-3 py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <User className="w-3.5 h-3.5 text-orange-500 shrink-0 hidden sm:inline" />
-              <span className="font-mono font-semibold text-orange-600 dark:text-orange-400">
+              <span className="font-mono font-semibold text-orange-600 dark:text-orange-400 hidden min-[420px]:inline">
                 @{currentUserId}
               </span>
               <Settings className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />

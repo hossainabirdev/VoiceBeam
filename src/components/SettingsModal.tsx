@@ -3,10 +3,12 @@ import {
   Bell,
   BellOff,
   Check,
+  CheckCircle2,
   Copy,
   Hash,
   LogOut,
   Moon,
+  ShieldAlert,
   ShieldCheck,
   Sun,
   User,
@@ -14,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ThemeMode } from '../hooks/useTheme';
+import { getStoredNativeTokens, isNativeCapacitor } from '../lib/nativeBridge';
 import { PermissionsHubSection } from './PermissionsHubSection';
 
 interface SettingsModalProps {
@@ -77,11 +80,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [copiedIdLink, setCopiedIdLink] = useState(false);
   const [copiedRoomLink, setCopiedRoomLink] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [fcmToken, setFcmToken] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
       setNameInput(displayName);
       setSavedNotice(false);
+      // Token is stored at login; read it fresh every time Settings opens.
+      setFcmToken(getStoredNativeTokens().fcmToken);
     }
   }, [open, displayName]);
 
@@ -351,7 +357,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div>
                     <p className="text-sm font-semibold">Lock-Screen Standby</p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      Keeps audio session alive when locked (off by default to save battery; Web Push still wakes closed apps)
+                      {isNativeCapacitor()
+                        ? 'Keeps audio session alive when locked (off by default to save battery; FCM push still wakes closed apps)'
+                        : 'Keeps audio session alive when locked (off by default to save battery; Web Push still wakes closed apps)'}
                     </p>
                   </div>
                   <button
@@ -398,29 +406,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </h3>
 
             <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-4 space-y-3.5">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold">Closed-App Push Wake Alerts</p>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Permission: <span className="font-mono">{pushPermission}</span>
-                  </p>
-                  {pushError && (
-                    <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">{pushError}</p>
-                  )}
+              {isNativeCapacitor() ? (
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      {fcmToken ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      ) : (
+                        <ShieldAlert className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                      )}
+                      <p className="text-sm font-semibold">Closed-App Push Wake Alerts (FCM)</p>
+                    </div>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-snug">
+                      {fcmToken
+                        ? `Native push token registered — ${fcmToken.slice(0, 12)}… (voice/ring reaches this phone even when closed)`
+                        : 'No push token yet — closed-app voice/ring cannot reach this phone. Sign out and sign in again.'}
+                    </p>
+                  </div>
+                  <span
+                    className={`min-h-[36px] px-3.5 rounded-xl text-xs font-semibold flex items-center shrink-0 ${
+                      fcmToken
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-red-500/15 text-red-700 dark:text-red-300'
+                    }`}
+                  >
+                    {fcmToken ? 'Registered' : 'Missing'}
+                  </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={onTogglePush}
-                  className={`min-h-[36px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0 ${
-                    pushSubscribed
-                      ? 'bg-orange-500 text-zinc-950'
-                      : 'border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200'
-                  }`}
-                >
-                  {pushSubscribed ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
-                  <span>{pushSubscribed ? 'Enabled' : 'Enable'}</span>
-                </button>
-              </div>
+              ) : (
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold">Closed-App Push Wake Alerts</p>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      Permission: <span className="font-mono">{pushPermission}</span>
+                    </p>
+                    {pushError && (
+                      <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">{pushError}</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onTogglePush}
+                    className={`min-h-[36px] px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0 ${
+                      pushSubscribed
+                        ? 'bg-orange-500 text-zinc-950'
+                        : 'border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200'
+                    }`}
+                  >
+                    {pushSubscribed ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
+                    <span>{pushSubscribed ? 'Enabled' : 'Enable'}</span>
+                  </button>
+                </div>
+              )}
 
               <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between gap-3">
                 <div>

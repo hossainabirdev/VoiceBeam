@@ -90,6 +90,10 @@ class VoiceBeamNativePlugin : Plugin() {
         val ctx = context
 
         // 1. Notifications (POST_NOTIFICATIONS + NotificationManager)
+        // "denied" only when the user explicitly refused the runtime prompt
+        // (shouldShowRequestPermissionRationale is true after a refusal).
+        // Never asked yet, or only switched off in system settings = "prompt",
+        // so the wizard offers to ask instead of showing a red "Denied".
         val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED &&
@@ -97,32 +101,42 @@ class VoiceBeamNativePlugin : Plugin() {
         } else {
             NotificationManagerCompat.from(ctx).areNotificationsEnabled()
         }
-        perms.put("notifications", if (notifGranted) "granted" else "denied")
+        val notifRefused = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
+        perms.put("notifications", if (notifGranted) "granted" else if (notifRefused) "denied" else "prompt")
 
-        // 2. Microphone
+        // 2. Microphone — same rule: "denied" only after an explicit refusal.
         val micGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        perms.put("microphone", if (micGranted) "granted" else "prompt")
+        val micRefused =
+            activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true
+        perms.put("microphone", if (micGranted) "granted" else if (micRefused) "denied" else "prompt")
 
         // 3. Full-screen intent (Android 14+ / API 34+)
+        // This is a system toggle, off by default — never "denied", only "prompt"
+        // until the user turns it on. Same for DND access and battery below.
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val fullScreenGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             nm.canUseFullScreenIntent()
         } else {
             true
         }
-        perms.put("full_screen_intent", if (fullScreenGranted) "granted" else "denied")
+        perms.put("full_screen_intent", if (fullScreenGranted) "granted" else "prompt")
 
         // 4. Do Not Disturb access
         val dndGranted = nm.isNotificationPolicyAccessGranted
-        perms.put("dnd_access", if (dndGranted) "granted" else "denied")
+        perms.put("dnd_access", if (dndGranted) "granted" else "prompt")
 
         // 5. Ignore battery optimization
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
         val batteryGranted = pm.isIgnoringBatteryOptimizations(ctx.packageName)
-        perms.put("battery_optimization", if (batteryGranted) "granted" else "denied")
+        perms.put("battery_optimization", if (batteryGranted) "granted" else "prompt")
 
-        // 6. Autostart (OEM-specific; remembered once user opens the OEM toggle)
+        // 6. Autostart (OEM-specific). The OEM toggle state cannot be read back
+        // from Android, so this flag is NEVER set to true by the app itself —
+        // claiming "Granted" just because the settings screen was opened was a
+        // lie. The row stays "prompt" (Fix button) and the user checks the
+        // toggle manually in the OEM screen. See openExactSettingsScreen below.
         val prefs = ctx.getSharedPreferences(VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE)
         val autostartOpened = prefs.getBoolean(KEY_AUTOSTART_CONFIRMED, false)
         perms.put("autostart", if (autostartOpened) "granted" else "prompt")
@@ -254,10 +268,12 @@ class VoiceBeamNativePlugin : Plugin() {
                 candidates.add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
             "autostart" -> {
-                context.getSharedPreferences(VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putBoolean(KEY_AUTOSTART_CONFIRMED, true)
-                    .apply()
+                // NOTE: do NOT set KEY_AUTOSTART_CONFIRMED here. Opening the OEM
+                // settings screen is not proof the user turned the toggle on —
+                // setting the flag here made the hub show a false "Granted".
+                // The flag is only ever set by an explicit user confirmation
+                // after returning (no such flow exists yet, so the row honestly
+                // stays "prompt" and the user checks the toggle manually).
                 candidates.addAll(buildOemAutostartIntents())
             }
         }

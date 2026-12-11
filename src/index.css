@@ -70,6 +70,10 @@
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
 .acoustic-grill {
   background-image: radial-gradient(rgba(24, 24, 27, 0.065) 1px, transparent 1px);
   background-size: 14px 14px;

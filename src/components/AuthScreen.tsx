@@ -81,8 +81,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   return (
     <div className="h-dvh w-full flex flex-col bg-zinc-50 dark:bg-zinc-950 acoustic-grill text-zinc-950 dark:text-zinc-100 overflow-hidden">
-      <header className="shrink-0 h-14 border-b border-zinc-200 dark:border-zinc-800/80 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md px-4 sm:px-6">
-        <div className="h-full max-w-5xl w-full mx-auto flex items-center justify-between gap-3">
+      <header className="shrink-0 h-[calc(3.5rem_+_env(safe-area-inset-top))] pt-safe border-b border-zinc-200 dark:border-zinc-800/80 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md px-4 sm:px-6">
+        <div className="h-14 max-w-5xl w-full mx-auto flex items-center justify-between gap-3">
           <div className="font-display text-lg font-extrabold tracking-tight text-zinc-950 dark:text-zinc-100 flex items-center gap-2.5 whitespace-nowrap shrink-0">
             <VoiceBeamMark className="w-7 h-7 shrink-0" />
             <span>VoiceBeam</span>

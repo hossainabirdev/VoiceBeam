@@ -90,6 +90,7 @@ const ANDROID_PERMISSIONS: PermissionDefinition[] = [
     systemTag: 'FOREGROUND_SERVICE',
     reason: 'Keeps the speaker and microphone path alive when your phone screen turns off.',
     requiredForInbox: false,
+    requiresSystemSettingsScreen: true,
     webInstructions: 'Open Android Settings → Apps → VoiceBeam → Mobile data & battery → Allow background usage.',
   },
 ];
@@ -291,13 +292,16 @@ export async function requestPermissionStep(
     try {
       const nativeRes = await VoiceBeamNative.requestPermission({ id });
       const mapped = normalizeNativeState(nativeRes?.state);
-      if (mapped !== 'granted' && def?.requiresSystemSettingsScreen) {
+      // The native plugin already opens the system settings screen itself for
+      // settings-only permissions (requestPermission -> openExactSettingsScreen).
+      // Open a second time ONLY if it did not already open one.
+      if (mapped !== 'granted' && def?.requiresSystemSettingsScreen && !nativeRes?.opened) {
         const openedRes = await VoiceBeamNative.openPermissionSettings({ id }).catch(() => ({
           opened: false,
         }));
         return { state: mapped, settingsOpened: Boolean(openedRes.opened) };
       }
-      return { state: mapped, settingsOpened: false };
+      return { state: mapped, settingsOpened: Boolean(nativeRes?.opened) };
     } catch {
       return { state: 'prompt', settingsOpened: false };
     }

@@ -30,6 +30,9 @@ const config: CapacitorConfig = {
   android: {
     allowMixedContent: false,
     webContentsDebuggingEnabled: false,
+    // WebView background behind the web app: without this, a cold start in the
+    // APK flashes white before the page paints. Must match the dark theme.
+    backgroundColor: '#09090b',
   },
   ios: {
     contentInset: 'automatic',

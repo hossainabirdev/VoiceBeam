@@ -309,9 +309,13 @@ class VoicePlaybackForegroundService : Service() {
                     }
                 }
             } catch (_: Throwable) {
+                // FCM FIX: the clip download/playback failed (bad URL, HTTP error,
+                // no network, corrupt file). Do NOT go silent — fall back to the
+                // loud looping ringtone so the user still hears the incoming voice
+                // loudly even when the app is closed.
                 tmpFile.delete()
                 if (playbackGen.get() == myGen) {
-                    stopAllAndFinish()
+                    startLoudLoopingRing()
                 }
             } finally {
                 try {

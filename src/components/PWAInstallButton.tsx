@@ -1,10 +1,18 @@
 import React, { useState } from 'react';
 import { Download, MoreVertical, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { isNativeCapacitor } from '../lib/nativeBridge';
 
 export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
+
+  // Inside the native APK there is nothing to "install" — the app IS installed.
+  // Hide here, in one place, instead of at every usage site: this covers both
+  // the main header (App.tsx) and the login screen (AuthScreen.tsx).
+  if (isNativeCapacitor()) {
+    return null;
+  }
 
   // Always show the Install App CTA whenever the user is browsing the website (not yet in installed app mode)
   if (isInstalled) {

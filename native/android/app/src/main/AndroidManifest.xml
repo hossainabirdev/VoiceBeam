@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Network & Voice Capture -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -40,7 +41,8 @@
             android:launchMode="singleTask"
             android:showWhenLocked="true"
             android:theme="@style/AppTheme.NoActionBarLaunch"
-            android:turnScreenOn="true">
+            android:turnScreenOn="true"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -70,6 +72,16 @@
             android:name="dev.hossainabir.voicebeam.VoicePlaybackForegroundService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback|microphone" />
+
+        <!-- FCM FIX: remove the Capacitor push plugin's competing MessagingService.
+             The plugin's own manifest declares the same MESSAGING_EVENT service,
+             and Firebase delivers to the FIRST declared service only. Without this,
+             the plugin's service can swallow the data message and our
+             VoiceBeamMessagingService (which plays the voice loudly) never runs.
+             tools:node="remove" deletes the plugin's entry at manifest-merge time. -->
+        <service
+            android:name="com.capacitorjs.plugins.pushnotifications.MessagingService"
+            tools:node="remove" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

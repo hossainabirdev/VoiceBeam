@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
+import { isNativeCapacitor } from './lib/nativeBridge';
 import App from './App.tsx';
 import './index.css';
 
@@ -41,8 +42,13 @@ if (typeof document !== 'undefined') {
   });
 }
 
-registerSW({
-  immediate: true,
-});
+// In the native APK there is no PWA service worker to register — FCM handles
+// closed-app wake, and the app loads live from the server URL. Registering the
+// SW inside the Capacitor WebView is dead weight, so skip it there.
+if (!isNativeCapacitor()) {
+  registerSW({
+    immediate: true,
+  });
+}
 
 createRoot(document.getElementById('root')!).render(<App />);

@@ -18,7 +18,7 @@ export interface NativeIncomingActionPayload {
 
 export interface VoiceBeamNativePlugin {
   checkPermissionsStatus(): Promise<{ permissions: Record<string, string> }>;
-  requestPermission(options: { id: string }): Promise<{ state: string }>;
+  requestPermission(options: { id: string }): Promise<{ state: string; opened?: boolean }>;
   openPermissionSettings(options: { id: string }): Promise<{ opened: boolean }>;
   getFcmToken(): Promise<{ token: string | null }>;
   getVoipToken(): Promise<{ token: string | null }>;
