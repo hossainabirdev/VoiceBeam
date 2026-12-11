@@ -13,6 +13,12 @@ export const RING_TONES: ReadonlyArray<{
   { id: 'pulse', label: 'Light Ping', hint: 'Soft double tap' },
   { id: 'spark', label: 'Crystal Tap', hint: 'Light glassy chime' },
   { id: 'trill', label: 'Soft Doorbell', hint: 'Friendly twin tone' },
+  { id: 'bansuri', label: 'Bansuri', hint: 'Flute melody' },
+  { id: 'piano', label: 'Piano', hint: 'Soft piano tune' },
+  { id: 'guitar', label: 'Guitar', hint: 'Plucked strings' },
+  { id: 'bird', label: 'Morning Bird', hint: 'Bird chirps' },
+  { id: 'classic', label: 'Classic Ring', hint: 'Old phone tune' },
+  { id: 'kalimba', label: 'Kalimba', hint: 'Sweet plucked notes' },
 ];
 
 export function normalizeRingToneId(raw: unknown): RingToneId {
@@ -22,7 +28,13 @@ export function normalizeRingToneId(raw: unknown): RingToneId {
     raw === 'breeze' ||
     raw === 'pulse' ||
     raw === 'spark' ||
-    raw === 'trill'
+    raw === 'trill' ||
+    raw === 'bansuri' ||
+    raw === 'piano' ||
+    raw === 'guitar' ||
+    raw === 'bird' ||
+    raw === 'classic' ||
+    raw === 'kalimba'
   ) {
     return raw;
   }
@@ -353,6 +365,64 @@ export class VoiceAudioEngine {
           { freq: 659.25, offset: 0.16, dur: 0.26, type: 'triangle', vol: 0.28 },
           { freq: 783.99, offset: 0.44, dur: 0.16, type: 'triangle', vol: 0.25 },
           { freq: 659.25, offset: 0.6, dur: 0.28, type: 'triangle', vol: 0.28 },
+        ],
+        bansuri: [
+          { freq: 440, offset: 0, dur: 0.45, type: 'sine', vol: 0.27 },
+          { freq: 493.88, offset: 0.32, dur: 0.45, type: 'sine', vol: 0.28 },
+          { freq: 587.33, offset: 0.64, dur: 0.5, type: 'sine', vol: 0.3 },
+          { freq: 659.25, offset: 1.0, dur: 0.45, type: 'sine', vol: 0.29 },
+          { freq: 587.33, offset: 1.36, dur: 0.45, type: 'sine', vol: 0.28 },
+          { freq: 493.88, offset: 1.68, dur: 0.55, type: 'sine', vol: 0.27 },
+        ],
+        piano: [
+          { freq: 523.25, offset: 0, dur: 0.4, type: 'triangle', vol: 0.27 },
+          { freq: 659.25, offset: 0.18, dur: 0.4, type: 'triangle', vol: 0.28 },
+          { freq: 783.99, offset: 0.36, dur: 0.4, type: 'triangle', vol: 0.29 },
+          { freq: 1046.5, offset: 0.54, dur: 0.55, type: 'triangle', vol: 0.3 },
+          { freq: 783.99, offset: 0.92, dur: 0.4, type: 'triangle', vol: 0.28 },
+          { freq: 659.25, offset: 1.1, dur: 0.4, type: 'triangle', vol: 0.27 },
+          { freq: 783.99, offset: 1.28, dur: 0.4, type: 'triangle', vol: 0.28 },
+          { freq: 1046.5, offset: 1.46, dur: 0.6, type: 'triangle', vol: 0.3 },
+        ],
+        guitar: [
+          { freq: 329.63, offset: 0, dur: 0.5, type: 'triangle', vol: 0.3 },
+          { freq: 440, offset: 0.16, dur: 0.5, type: 'triangle', vol: 0.3 },
+          { freq: 493.88, offset: 0.32, dur: 0.5, type: 'triangle', vol: 0.31 },
+          { freq: 659.25, offset: 0.48, dur: 0.7, type: 'triangle', vol: 0.32 },
+          { freq: 493.88, offset: 0.82, dur: 0.5, type: 'triangle', vol: 0.29 },
+          { freq: 440, offset: 0.98, dur: 0.5, type: 'triangle', vol: 0.29 },
+          { freq: 659.25, offset: 1.14, dur: 0.65, type: 'triangle', vol: 0.31 },
+        ],
+        bird: [
+          { freq: 2400, offset: 0, dur: 0.09, type: 'sine', vol: 0.22 },
+          { freq: 1900, offset: 0.13, dur: 0.09, type: 'sine', vol: 0.22 },
+          { freq: 2600, offset: 0.4, dur: 0.09, type: 'sine', vol: 0.23 },
+          { freq: 2000, offset: 0.53, dur: 0.09, type: 'sine', vol: 0.22 },
+          { freq: 2400, offset: 0.8, dur: 0.09, type: 'sine', vol: 0.22 },
+          { freq: 1800, offset: 0.93, dur: 0.12, type: 'sine', vol: 0.22 },
+          { freq: 2800, offset: 1.24, dur: 0.08, type: 'sine', vol: 0.23 },
+          { freq: 2200, offset: 1.36, dur: 0.08, type: 'sine', vol: 0.22 },
+          { freq: 1900, offset: 1.48, dur: 0.14, type: 'sine', vol: 0.22 },
+        ],
+        classic: [
+          { freq: 659.25, offset: 0, dur: 0.16, type: 'square', vol: 0.15 },
+          { freq: 783.99, offset: 0.18, dur: 0.16, type: 'square', vol: 0.15 },
+          { freq: 1046.5, offset: 0.36, dur: 0.16, type: 'square', vol: 0.16 },
+          { freq: 783.99, offset: 0.54, dur: 0.16, type: 'square', vol: 0.15 },
+          { freq: 880, offset: 0.72, dur: 0.16, type: 'square', vol: 0.15 },
+          { freq: 783.99, offset: 0.9, dur: 0.16, type: 'square', vol: 0.15 },
+          { freq: 659.25, offset: 1.08, dur: 0.16, type: 'square', vol: 0.15 },
+          { freq: 587.33, offset: 1.26, dur: 0.16, type: 'square', vol: 0.15 },
+          { freq: 523.25, offset: 1.44, dur: 0.34, type: 'square', vol: 0.16 },
+        ],
+        kalimba: [
+          { freq: 523.25, offset: 0, dur: 0.45, type: 'sine', vol: 0.28 },
+          { freq: 659.25, offset: 0.2, dur: 0.45, type: 'sine', vol: 0.29 },
+          { freq: 783.99, offset: 0.4, dur: 0.45, type: 'sine', vol: 0.3 },
+          { freq: 880, offset: 0.6, dur: 0.5, type: 'sine', vol: 0.3 },
+          { freq: 783.99, offset: 0.88, dur: 0.45, type: 'sine', vol: 0.29 },
+          { freq: 659.25, offset: 1.08, dur: 0.45, type: 'sine', vol: 0.28 },
+          { freq: 587.33, offset: 1.28, dur: 0.55, type: 'sine', vol: 0.29 },
         ],
       };
 

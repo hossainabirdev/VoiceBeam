@@ -2768,12 +2768,6 @@ export default function App() {
                   </button>
                 ))}
               </div>
-              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 text-center font-mono">
-                {txMode === 'live' && 'Direct Mic: Streams live audio instantly as you speak'}
-                {txMode === 'ptt' && 'Hold Speak: Walkie-talkie PTT (press & hold to speak, release to send)'}
-                {txMode === 'note' && 'Voice Alert: Sends an urgent voice note that auto-plays loudly'}
-                {txMode === 'ring' && 'Ring Ping: Sends a gentle notification ringtone alert before speaking'}
-              </p>
             </div>
 
             {(micError || (!isNativeCapacitor() && pushError)) && (
@@ -2953,12 +2947,12 @@ export default function App() {
               <div className="flex flex-col items-center py-1.5 space-y-2.5">
                 <div className="w-full max-w-md space-y-1.5">
                   <div className="flex items-center justify-between px-0.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                    <span>Choose gentle alert tone (tap to preview)</span>
+                    <span>Alert tone (tap to preview)</span>
                     <span className="font-mono text-amber-600 dark:text-amber-400">
                       {RING_TONES.find((t) => t.id === selectedRingTone)?.label}
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 min-[360px]:grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 min-[360px]:grid-cols-3 gap-1.5 max-h-[126px] overflow-y-auto pr-1 [scrollbar-width:thin]">
                     {RING_TONES.map((tone) => {
                       const active = selectedRingTone === tone.id;
                       return (
@@ -3037,9 +3031,6 @@ export default function App() {
                   </button>
                 </div>
 
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 text-center">
-                  Sends your chosen light notification tone &amp; push wake-up before you speak
-                </p>
               </div>
             )}
           </div>

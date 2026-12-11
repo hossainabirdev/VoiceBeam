@@ -218,6 +218,12 @@ class VoicePlaybackForegroundService : Service() {
         "pulse" -> R.raw.tone_pulse
         "spark" -> R.raw.tone_spark
         "trill" -> R.raw.tone_trill
+        "bansuri" -> R.raw.tone_bansuri
+        "piano" -> R.raw.tone_piano
+        "guitar" -> R.raw.tone_guitar
+        "bird" -> R.raw.tone_bird
+        "classic" -> R.raw.tone_classic
+        "kalimba" -> R.raw.tone_kalimba
         else -> R.raw.tone_chime
     }
 

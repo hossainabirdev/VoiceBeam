@@ -6,7 +6,13 @@ export type RingToneId =
   | 'breeze'
   | 'pulse'
   | 'spark'
-  | 'trill';
+  | 'trill'
+  | 'bansuri'
+  | 'piano'
+  | 'guitar'
+  | 'bird'
+  | 'classic'
+  | 'kalimba';
 
 export type FriendRelationStatus =
   | 'none'

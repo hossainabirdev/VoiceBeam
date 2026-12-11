@@ -2183,6 +2183,12 @@ export class VoiceRelayDO extends DurableObject<Env> {
         pulse: 'Light Ping',
         spark: 'Crystal Tap',
         trill: 'Soft Doorbell',
+        bansuri: 'Bansuri',
+        piano: 'Piano',
+        guitar: 'Guitar',
+        bird: 'Morning Bird',
+        classic: 'Classic Ring',
+        kalimba: 'Kalimba',
       };
       const cleanToneId =
         typeof body.toneId === 'string' && body.toneId in toneLabels ? body.toneId : 'chime';
