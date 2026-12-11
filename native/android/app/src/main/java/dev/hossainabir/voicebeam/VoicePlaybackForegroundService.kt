@@ -213,17 +213,25 @@ class VoicePlaybackForegroundService : Service() {
     }
 
     private fun toneResId(toneId: String): Int = when (toneId.lowercase()) {
+        "pop" -> R.raw.tone_pop
+        "cbchime" -> R.raw.tone_cbchime
+        "ding" -> R.raw.tone_ding
+        "bubble" -> R.raw.tone_bubble
+        "ping" -> R.raw.tone_ping
+        "triple" -> R.raw.tone_triple
+        "whistle" -> R.raw.tone_whistle
+        "bell" -> R.raw.tone_bell
+        "sparkle" -> R.raw.tone_sparkle
+        "alert" -> R.raw.tone_alert
+        "melody" -> R.raw.tone_melody
+        "knock" -> R.raw.tone_knock
+        "chirp" -> R.raw.tone_chirp
         "ripple" -> R.raw.tone_ripple
         "breeze" -> R.raw.tone_breeze
         "pulse" -> R.raw.tone_pulse
         "spark" -> R.raw.tone_spark
         "trill" -> R.raw.tone_trill
-        "bansuri" -> R.raw.tone_bansuri
-        "piano" -> R.raw.tone_piano
-        "guitar" -> R.raw.tone_guitar
         "bird" -> R.raw.tone_bird
-        "classic" -> R.raw.tone_classic
-        "kalimba" -> R.raw.tone_kalimba
         else -> R.raw.tone_chime
     }
 

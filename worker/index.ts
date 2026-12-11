@@ -2177,18 +2177,26 @@ export class VoiceRelayDO extends DurableObject<Env> {
       };
 
       const toneLabels: Record<string, string> = {
+        pop: 'Pop',
+        cbchime: 'Chime',
+        ding: 'Ding',
+        bubble: 'Bubble',
+        ping: 'Ping',
+        triple: 'Triple',
+        whistle: 'Whistle',
+        bell: 'Bell',
+        sparkle: 'Sparkle',
+        alert: 'Alert',
+        melody: 'Melody',
+        knock: 'Knock',
+        chirp: 'Chirp',
         chime: 'Soft Chime',
         ripple: 'Water Ripple',
         breeze: 'Air Breeze',
         pulse: 'Light Ping',
         spark: 'Crystal Tap',
         trill: 'Soft Doorbell',
-        bansuri: 'Bansuri',
-        piano: 'Piano',
-        guitar: 'Guitar',
         bird: 'Morning Bird',
-        classic: 'Classic Ring',
-        kalimba: 'Kalimba',
       };
       const cleanToneId =
         typeof body.toneId === 'string' && body.toneId in toneLabels ? body.toneId : 'chime';

@@ -1,18 +1,26 @@
 export type VoiceTargetType = 'channel' | 'direct';
 
 export type RingToneId =
+  | 'pop'
+  | 'cbchime'
+  | 'ding'
+  | 'bubble'
+  | 'ping'
+  | 'triple'
+  | 'whistle'
+  | 'bell'
+  | 'sparkle'
+  | 'alert'
+  | 'melody'
+  | 'knock'
+  | 'chirp'
   | 'chime'
   | 'ripple'
   | 'breeze'
   | 'pulse'
   | 'spark'
   | 'trill'
-  | 'bansuri'
-  | 'piano'
-  | 'guitar'
-  | 'bird'
-  | 'classic'
-  | 'kalimba';
+  | 'bird';
 
 export type FriendRelationStatus =
   | 'none'

@@ -7,34 +7,50 @@ export const RING_TONES: ReadonlyArray<{
   label: string;
   hint: string;
 }> = [
+  { id: 'pop', label: 'Pop', hint: 'Short soft pop' },
+  { id: 'cbchime', label: 'Chime', hint: 'Two-note chime' },
+  { id: 'ding', label: 'Ding', hint: 'Bright bell' },
+  { id: 'bubble', label: 'Bubble', hint: 'Quick rising blips' },
+  { id: 'ping', label: 'Ping', hint: 'Soft low ping' },
+  { id: 'triple', label: 'Triple', hint: 'Three-note alert' },
+  { id: 'whistle', label: 'Whistle', hint: 'Two sharp whistle blasts' },
+  { id: 'bell', label: 'Bell', hint: 'Deep church bell' },
+  { id: 'sparkle', label: 'Sparkle', hint: 'Bright twinkling arpeggio' },
+  { id: 'alert', label: 'Alert', hint: 'Urgent two-tone alarm' },
+  { id: 'melody', label: 'Melody', hint: 'Gentle four-note tune' },
+  { id: 'knock', label: 'Knock', hint: 'Two firm knocks' },
+  { id: 'chirp', label: 'Chirp', hint: 'Cheerful bird chirps' },
   { id: 'chime', label: 'Soft Chime', hint: 'Warm two-note bell' },
   { id: 'ripple', label: 'Water Ripple', hint: 'Gentle droplet flow' },
   { id: 'breeze', label: 'Air Breeze', hint: 'Calm airy triad' },
   { id: 'pulse', label: 'Light Ping', hint: 'Soft double tap' },
   { id: 'spark', label: 'Crystal Tap', hint: 'Light glassy chime' },
   { id: 'trill', label: 'Soft Doorbell', hint: 'Friendly twin tone' },
-  { id: 'bansuri', label: 'Bansuri', hint: 'Flute melody' },
-  { id: 'piano', label: 'Piano', hint: 'Soft piano tune' },
-  { id: 'guitar', label: 'Guitar', hint: 'Plucked strings' },
   { id: 'bird', label: 'Morning Bird', hint: 'Bird chirps' },
-  { id: 'classic', label: 'Classic Ring', hint: 'Old phone tune' },
-  { id: 'kalimba', label: 'Kalimba', hint: 'Sweet plucked notes' },
 ];
 
 export function normalizeRingToneId(raw: unknown): RingToneId {
   if (
+    raw === 'pop' ||
+    raw === 'cbchime' ||
+    raw === 'ding' ||
+    raw === 'bubble' ||
+    raw === 'ping' ||
+    raw === 'triple' ||
+    raw === 'whistle' ||
+    raw === 'bell' ||
+    raw === 'sparkle' ||
+    raw === 'alert' ||
+    raw === 'melody' ||
+    raw === 'knock' ||
+    raw === 'chirp' ||
     raw === 'chime' ||
     raw === 'ripple' ||
     raw === 'breeze' ||
     raw === 'pulse' ||
     raw === 'spark' ||
     raw === 'trill' ||
-    raw === 'bansuri' ||
-    raw === 'piano' ||
-    raw === 'guitar' ||
-    raw === 'bird' ||
-    raw === 'classic' ||
-    raw === 'kalimba'
+    raw === 'bird'
   ) {
     return raw;
   }
@@ -335,8 +351,75 @@ export class VoiceAudioEngine {
       const base = ctx.currentTime;
       const toneNotes: Record<
         RingToneId,
-        Array<{ freq: number; offset: number; dur: number; type?: OscillatorType; vol?: number }>
+        Array<{ freq: number; freqEnd?: number; offset: number; dur: number; type?: OscillatorType; vol?: number }>
       > = {
+        pop: [
+          { freq: 1250, freqEnd: 950, offset: 0, dur: 0.15, type: 'sine', vol: 0.28 },
+        ],
+        cbchime: [
+          { freq: 1046, offset: 0, dur: 0.3, type: 'sine', vol: 0.28 },
+          { freq: 2093, offset: 0, dur: 0.25, type: 'sine', vol: 0.084 },
+          { freq: 1568, offset: 0.22, dur: 0.42, type: 'sine', vol: 0.28 },
+          { freq: 3136, offset: 0.22, dur: 0.3, type: 'sine', vol: 0.062 },
+        ],
+        ding: [
+          { freq: 1318, offset: 0, dur: 0.6, type: 'sine', vol: 0.28 },
+          { freq: 1976, offset: 0, dur: 0.45, type: 'sine', vol: 0.112 },
+          { freq: 2637, offset: 0, dur: 0.35, type: 'sine', vol: 0.07 },
+        ],
+        bubble: [
+          { freq: 880, offset: 0, dur: 0.12, type: 'sine', vol: 0.28 },
+          { freq: 1175, offset: 0.08, dur: 0.12, type: 'sine', vol: 0.28 },
+          { freq: 1568, offset: 0.16, dur: 0.16, type: 'sine', vol: 0.28 },
+        ],
+        ping: [
+          { freq: 660, offset: 0, dur: 0.45, type: 'sine', vol: 0.28 },
+          { freq: 1320, offset: 0, dur: 0.3, type: 'sine', vol: 0.084 },
+        ],
+        triple: [
+          { freq: 523, offset: 0, dur: 0.14, type: 'sine', vol: 0.28 },
+          { freq: 659, offset: 0.12, dur: 0.14, type: 'sine', vol: 0.28 },
+          { freq: 784, offset: 0.24, dur: 0.22, type: 'sine', vol: 0.28 },
+          { freq: 1568, offset: 0.24, dur: 0.18, type: 'sine', vol: 0.084 },
+        ],
+        whistle: [
+          { freq: 1900, freqEnd: 2500, offset: 0, dur: 0.16, type: 'sine', vol: 0.28 },
+          { freq: 1900, freqEnd: 2500, offset: 0.28, dur: 0.16, type: 'sine', vol: 0.28 },
+        ],
+        bell: [
+          { freq: 660, offset: 0, dur: 0.9, type: 'sine', vol: 0.28 },
+          { freq: 990, offset: 0, dur: 0.7, type: 'sine', vol: 0.14 },
+          { freq: 1320, offset: 0, dur: 0.5, type: 'sine', vol: 0.098 },
+          { freq: 1760, offset: 0, dur: 0.35, type: 'sine', vol: 0.056 },
+        ],
+        sparkle: [
+          { freq: 1568, offset: 0, dur: 0.18, type: 'sine', vol: 0.28 },
+          { freq: 1976, offset: 0.07, dur: 0.18, type: 'sine', vol: 0.28 },
+          { freq: 2349, offset: 0.14, dur: 0.18, type: 'sine', vol: 0.28 },
+          { freq: 3136, offset: 0.21, dur: 0.26, type: 'sine', vol: 0.28 },
+        ],
+        alert: [
+          { freq: 880, offset: 0, dur: 0.12, type: 'triangle', vol: 0.28 },
+          { freq: 1175, offset: 0.14, dur: 0.12, type: 'triangle', vol: 0.28 },
+          { freq: 880, offset: 0.28, dur: 0.12, type: 'triangle', vol: 0.28 },
+          { freq: 1175, offset: 0.42, dur: 0.2, type: 'triangle', vol: 0.28 },
+        ],
+        melody: [
+          { freq: 523, offset: 0, dur: 0.3, type: 'sine', vol: 0.28 },
+          { freq: 659, offset: 0.16, dur: 0.3, type: 'sine', vol: 0.28 },
+          { freq: 784, offset: 0.32, dur: 0.3, type: 'sine', vol: 0.28 },
+          { freq: 1046, offset: 0.48, dur: 0.45, type: 'sine', vol: 0.28 },
+          { freq: 2093, offset: 0.48, dur: 0.3, type: 'sine', vol: 0.07 },
+        ],
+        knock: [
+          { freq: 160, offset: 0, dur: 0.09, type: 'sine', vol: 0.308 },
+          { freq: 150, offset: 0.2, dur: 0.09, type: 'sine', vol: 0.308 },
+        ],
+        chirp: [
+          { freq: 2400, freqEnd: 3400, offset: 0, dur: 0.09, type: 'sine', vol: 0.28 },
+          { freq: 2400, freqEnd: 3400, offset: 0.16, dur: 0.09, type: 'sine', vol: 0.28 },
+          { freq: 2600, freqEnd: 3600, offset: 0.32, dur: 0.1, type: 'sine', vol: 0.28 },
+        ],
         chime: [
           { freq: 659.25, offset: 0, dur: 0.24, type: 'sine', vol: 0.28 },
           { freq: 880, offset: 0.14, dur: 0.36, type: 'sine', vol: 0.32 },
@@ -366,33 +449,6 @@ export class VoiceAudioEngine {
           { freq: 783.99, offset: 0.44, dur: 0.16, type: 'triangle', vol: 0.25 },
           { freq: 659.25, offset: 0.6, dur: 0.28, type: 'triangle', vol: 0.28 },
         ],
-        bansuri: [
-          { freq: 440, offset: 0, dur: 0.45, type: 'sine', vol: 0.27 },
-          { freq: 493.88, offset: 0.32, dur: 0.45, type: 'sine', vol: 0.28 },
-          { freq: 587.33, offset: 0.64, dur: 0.5, type: 'sine', vol: 0.3 },
-          { freq: 659.25, offset: 1.0, dur: 0.45, type: 'sine', vol: 0.29 },
-          { freq: 587.33, offset: 1.36, dur: 0.45, type: 'sine', vol: 0.28 },
-          { freq: 493.88, offset: 1.68, dur: 0.55, type: 'sine', vol: 0.27 },
-        ],
-        piano: [
-          { freq: 523.25, offset: 0, dur: 0.4, type: 'triangle', vol: 0.27 },
-          { freq: 659.25, offset: 0.18, dur: 0.4, type: 'triangle', vol: 0.28 },
-          { freq: 783.99, offset: 0.36, dur: 0.4, type: 'triangle', vol: 0.29 },
-          { freq: 1046.5, offset: 0.54, dur: 0.55, type: 'triangle', vol: 0.3 },
-          { freq: 783.99, offset: 0.92, dur: 0.4, type: 'triangle', vol: 0.28 },
-          { freq: 659.25, offset: 1.1, dur: 0.4, type: 'triangle', vol: 0.27 },
-          { freq: 783.99, offset: 1.28, dur: 0.4, type: 'triangle', vol: 0.28 },
-          { freq: 1046.5, offset: 1.46, dur: 0.6, type: 'triangle', vol: 0.3 },
-        ],
-        guitar: [
-          { freq: 329.63, offset: 0, dur: 0.5, type: 'triangle', vol: 0.3 },
-          { freq: 440, offset: 0.16, dur: 0.5, type: 'triangle', vol: 0.3 },
-          { freq: 493.88, offset: 0.32, dur: 0.5, type: 'triangle', vol: 0.31 },
-          { freq: 659.25, offset: 0.48, dur: 0.7, type: 'triangle', vol: 0.32 },
-          { freq: 493.88, offset: 0.82, dur: 0.5, type: 'triangle', vol: 0.29 },
-          { freq: 440, offset: 0.98, dur: 0.5, type: 'triangle', vol: 0.29 },
-          { freq: 659.25, offset: 1.14, dur: 0.65, type: 'triangle', vol: 0.31 },
-        ],
         bird: [
           { freq: 2400, offset: 0, dur: 0.09, type: 'sine', vol: 0.22 },
           { freq: 1900, offset: 0.13, dur: 0.09, type: 'sine', vol: 0.22 },
@@ -404,26 +460,6 @@ export class VoiceAudioEngine {
           { freq: 2200, offset: 1.36, dur: 0.08, type: 'sine', vol: 0.22 },
           { freq: 1900, offset: 1.48, dur: 0.14, type: 'sine', vol: 0.22 },
         ],
-        classic: [
-          { freq: 659.25, offset: 0, dur: 0.16, type: 'square', vol: 0.15 },
-          { freq: 783.99, offset: 0.18, dur: 0.16, type: 'square', vol: 0.15 },
-          { freq: 1046.5, offset: 0.36, dur: 0.16, type: 'square', vol: 0.16 },
-          { freq: 783.99, offset: 0.54, dur: 0.16, type: 'square', vol: 0.15 },
-          { freq: 880, offset: 0.72, dur: 0.16, type: 'square', vol: 0.15 },
-          { freq: 783.99, offset: 0.9, dur: 0.16, type: 'square', vol: 0.15 },
-          { freq: 659.25, offset: 1.08, dur: 0.16, type: 'square', vol: 0.15 },
-          { freq: 587.33, offset: 1.26, dur: 0.16, type: 'square', vol: 0.15 },
-          { freq: 523.25, offset: 1.44, dur: 0.34, type: 'square', vol: 0.16 },
-        ],
-        kalimba: [
-          { freq: 523.25, offset: 0, dur: 0.45, type: 'sine', vol: 0.28 },
-          { freq: 659.25, offset: 0.2, dur: 0.45, type: 'sine', vol: 0.29 },
-          { freq: 783.99, offset: 0.4, dur: 0.45, type: 'sine', vol: 0.3 },
-          { freq: 880, offset: 0.6, dur: 0.5, type: 'sine', vol: 0.3 },
-          { freq: 783.99, offset: 0.88, dur: 0.45, type: 'sine', vol: 0.29 },
-          { freq: 659.25, offset: 1.08, dur: 0.45, type: 'sine', vol: 0.28 },
-          { freq: 587.33, offset: 1.28, dur: 0.55, type: 'sine', vol: 0.29 },
-        ],
       };
 
       const notes = toneNotes[normalizeRingToneId(toneId)];
@@ -432,6 +468,9 @@ export class VoiceAudioEngine {
         const gain = ctx.createGain();
         osc.type = n.type || 'sine';
         osc.frequency.setValueAtTime(n.freq, base + n.offset);
+        if (n.freqEnd) {
+          osc.frequency.exponentialRampToValueAtTime(n.freqEnd, base + n.offset + n.dur);
+        }
         gain.gain.setValueAtTime(0.001, base + n.offset);
         gain.gain.linearRampToValueAtTime(n.vol ?? 0.2, base + n.offset + 0.015);
         gain.gain.exponentialRampToValueAtTime(0.001, base + n.offset + n.dur);
