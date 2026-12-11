@@ -168,6 +168,7 @@ export default function App() {
     senderName: string;
   } | null>(null);
   const [emergencyContacts, setEmergencyContacts] = useState<string[]>([]);
+  const [emergencyEnabled, setEmergencyEnabled] = useState(false);
   const [quietHours, setQuietHours] = useState<QuietHoursSettings>({
     enabled: false,
     startMin: 23 * 60,
@@ -925,6 +926,9 @@ export default function App() {
                   (id): id is string => typeof id === 'string'
                 )
               );
+            }
+            if (typeof data.emergencyEnabled === 'boolean') {
+              setEmergencyEnabled(data.emergencyEnabled);
             }
 
             const incomingMsgs = (Array.isArray(data.messages) ? data.messages : []) as VoiceMessage[];
@@ -2305,6 +2309,24 @@ export default function App() {
     }
   };
 
+  const handleToggleEmergencyEnabled = async (enabled: boolean) => {
+    setEmergencyEnabled(enabled);
+    try {
+      const res = await apiFetch('/api/settings/emergency-button', {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        emergencyEnabled?: boolean;
+      };
+      if (res.ok && typeof data.emergencyEnabled === 'boolean') {
+        setEmergencyEnabled(data.emergencyEnabled);
+      }
+    } catch {
+      // Keep optimistic state; next session:init re-syncs from server.
+    }
+  };
+
   const handleSaveEmergencyContacts = async (
     contactIds: string[]
   ): Promise<{ ok: boolean; error?: string }> => {
@@ -2981,6 +3003,7 @@ export default function App() {
             onReportUser={handleReportUser}
             onPanic={handlePanic}
             emergencyContactIds={emergencyContacts}
+            emergencyEnabled={emergencyEnabled}
             onSetupEmergency={() => setSettingsOpen(true)}
             onCreateChannel={handleCreateChannel}
             onJoinChannel={handleJoinChannel}
@@ -3885,6 +3908,10 @@ export default function App() {
         onToggleBusyMode={(enabled) => void handleToggleBusyMode(enabled)}
         friends={friends}
         emergencyContacts={emergencyContacts}
+        emergencyEnabled={emergencyEnabled}
+        onToggleEmergencyEnabled={(enabled) =>
+          void handleToggleEmergencyEnabled(enabled)
+        }
         onSaveEmergencyContacts={handleSaveEmergencyContacts}
         onFriendsChanged={() => void refreshFriends()}
       />

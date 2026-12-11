@@ -86,6 +86,8 @@ interface SettingsModalProps {
   onToggleBusyMode: (enabled: boolean) => void;
   friends: UserDirectoryEntry[];
   emergencyContacts: string[];
+  emergencyEnabled: boolean;
+  onToggleEmergencyEnabled: (enabled: boolean) => void;
   onSaveEmergencyContacts: (
     contactIds: string[]
   ) => Promise<{ ok: boolean; error?: string }>;
@@ -155,6 +157,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleBusyMode,
   friends,
   emergencyContacts,
+  emergencyEnabled,
+  onToggleEmergencyEnabled,
   onSaveEmergencyContacts,
   onFriendsChanged,
 }) => {
@@ -906,9 +910,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <section className="space-y-3">
             <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
               <Siren className="w-3.5 h-3.5 text-red-500 shrink-0" />
-              <span>Emergency Contacts ({emergencyDraft.length}/5)</span>
+              <span>Emergency Button</span>
             </h3>
             <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">Show emergency button</p>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Optional. Turn on to show the Hold for Emergency button
+                    in your inbox.
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={emergencyEnabled}
+                  onClick={() => onToggleEmergencyEnabled(!emergencyEnabled)}
+                  ariaLabel={
+                    emergencyEnabled
+                      ? 'Emergency button on — tap to turn off'
+                      : 'Emergency button off — tap to turn on'
+                  }
+                />
+              </div>
+              {emergencyEnabled && (
+                <>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
                 Hold for Emergency alerts only these chosen friends (max 5) —
                 even if they muted you or it is quiet hours.
@@ -987,6 +1011,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ? 'Saved'
                     : `Save Emergency Contacts (${emergencyDraft.length}/5)`}
               </button>
+                </>
+              )}
             </div>
           </section>
 

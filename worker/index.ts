@@ -823,6 +823,11 @@ export class VoiceRelayDO extends DurableObject<Env> {
         enabled INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS emergency_settings (
+        user_id TEXT PRIMARY KEY,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS emergency_contacts (
         user_id TEXT NOT NULL,
         contact_id TEXT NOT NULL,
@@ -1283,6 +1288,20 @@ export class VoiceRelayDO extends DurableObject<Env> {
 
   /** Busy mode: incoming voice + ring land silently (no blast, no wake
    *  push); the sender gets a busy auto-reply. Panic overrides busy. */
+  /** Emergency button is optional: shown only when the user enables it.
+   *  Default: ON if they already chose emergency contacts (existing setup
+   *  stays visible), OFF otherwise. Explicit toggle always wins. */
+  private isEmergencyEnabled(userId: string): boolean {
+    const row = this.sql
+      .exec<{ enabled: number }>(
+        'SELECT enabled FROM emergency_settings WHERE user_id = ?',
+        userId
+      )
+      .toArray()[0];
+    if (row) return Boolean(row.enabled);
+    return this.getEmergencyContacts(userId).length > 0;
+  }
+
   private isBusy(userId: string): boolean {
     const row = this.sql
       .exec<{ enabled: number }>(
@@ -1975,6 +1994,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           quietHours: this.getQuietHours(account.user_id),
           busyMode: this.isBusy(account.user_id),
           emergencyContacts: this.getEmergencyContacts(account.user_id),
+          emergencyEnabled: this.isEmergencyEnabled(account.user_id),
           myInvites: this.getMyChannelInvites(account.user_id),
           messages: this.getMessagesForUser(account.user_id),
           recentRings: this.getRecentRingsForUser(account.user_id),
@@ -2624,6 +2644,36 @@ export class VoiceRelayDO extends DurableObject<Env> {
       return Response.json({ ok: true });
     }
 
+    // Emergency button visibility (optional feature, per user).
+    if (pathname === '/api/settings/emergency-button' && request.method === 'GET') {
+      return Response.json({
+        emergencyEnabled: this.isEmergencyEnabled(account.user_id),
+      });
+    }
+
+    if (pathname === '/api/settings/emergency-button' && request.method === 'POST') {
+      if (!this.checkRateLimit(`emergency-btn:${account.user_id}`, 60, 60 * 60 * 1000)) {
+        return this.tooMany();
+      }
+      const body = (await request.json().catch(() => ({}))) as {
+        enabled?: boolean;
+      };
+      this.sql.exec(
+        `INSERT INTO emergency_settings (user_id, enabled, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           enabled = excluded.enabled,
+           updated_at = excluded.updated_at`,
+        account.user_id,
+        body.enabled ? 1 : 0,
+        Date.now()
+      );
+      return Response.json({
+        ok: true,
+        emergencyEnabled: this.isEmergencyEnabled(account.user_id),
+      });
+    }
+
     // Busy mode: voice + ring land silently, sender gets a busy
     // auto-reply. Panic overrides.
     if (pathname === '/api/settings/busy-mode' && request.method === 'GET') {
@@ -2700,6 +2750,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
     if (pathname === '/api/settings/emergency-contacts' && request.method === 'GET') {
       return Response.json({
         emergencyContacts: this.getEmergencyContacts(account.user_id),
+          emergencyEnabled: this.isEmergencyEnabled(account.user_id),
       });
     }
 
@@ -2743,6 +2794,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       return Response.json({
         ok: true,
         emergencyContacts: this.getEmergencyContacts(account.user_id),
+          emergencyEnabled: this.isEmergencyEnabled(account.user_id),
       });
     }
 
@@ -4243,6 +4295,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           quietHours: this.getQuietHours(att.userId),
           busyMode: this.isBusy(att.userId),
           emergencyContacts: this.getEmergencyContacts(att.userId),
+          emergencyEnabled: this.isEmergencyEnabled(att.userId),
           messages: this.getMessagesForUser(att.userId),
         })
       );

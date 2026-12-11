@@ -72,6 +72,7 @@ interface ContactInboxPanelProps {
   ) => Promise<{ ok: boolean; error?: string }>;
   onPanic?: () => Promise<{ ok: boolean; error?: string }>;
   emergencyContactIds?: string[];
+  emergencyEnabled?: boolean;
   onSetupEmergency?: () => void;
   onCreateChannel: (code: string) => Promise<{ ok: boolean; channelCode?: string; error?: string }>;
   onJoinChannel: (
@@ -183,6 +184,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
   onReportUser,
   onPanic,
   emergencyContactIds = [],
+  emergencyEnabled = false,
   onSetupEmergency,
   onCreateChannel,
   onJoinChannel,
@@ -759,7 +761,8 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
 
       {/* 2. Scrollable Serial Inbox: Friend Requests -> Friends List -> Private Channels */}
       <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4">
-        {/* Emergency: chosen contacts (max 5) + hold-to-send button */}
+        {/* Emergency (optional): only shown when user enabled it in Settings */}
+        {emergencyEnabled && (
         <div className="rounded-2xl border border-red-200 dark:border-red-500/30 bg-red-50/60 dark:bg-red-950/20 p-2 space-y-2">
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="shrink-0 text-[11px] font-bold uppercase tracking-wider text-red-700 dark:text-red-300">
@@ -842,6 +845,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
           </span>
         </button>
         </div>
+        )}
         {/* Pending Friend Requests (Incoming + Outgoing) */}
         {(incomingRequests.length > 0 || outgoingRequests.length > 0) && (
           <div className="space-y-2">
