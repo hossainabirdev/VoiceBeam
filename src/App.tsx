@@ -147,6 +147,19 @@ export default function App() {
   const [prefillChannelCode, setPrefillChannelCode] = useState<string>('');
 
   const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'reconnecting'>('connecting');
+  // Debounced status for display: brief drops keep the last stable label so
+  // the header never flickers/jumps; "Reconnecting..." shows only after 1.5s.
+  const [showReconnecting, setShowReconnecting] = useState(false);
+  useEffect(() => {
+    if (wsStatus !== 'reconnecting') {
+      setShowReconnecting(false);
+      return;
+    }
+    const t = window.setTimeout(() => setShowReconnecting(true), 1500);
+    return () => window.clearTimeout(t);
+  }, [wsStatus]);
+  const displayWsStatus =
+    wsStatus === 'reconnecting' && !showReconnecting ? 'connected' : wsStatus;
   const [friends, setFriends] = useState<UserDirectoryEntry[]>([]);
   const [incomingRequests, setIncomingRequests] = useState<FriendRequestEntry[]>([]);
   const [outgoingRequests, setOutgoingRequests] = useState<FriendRequestEntry[]>([]);
@@ -297,6 +310,9 @@ export default function App() {
   const targetTypeRef = useRef(targetType);
   const targetUserIdRef = useRef(targetUserId);
   const channelCodeRef = useRef(channelCode);
+  const authUserRef = useRef(authUser);
+  authUserRef.current = authUser;
+  const authUserId = authUser?.userId || '';
   const friendsRef = useRef(friends);
   const channelsRef = useRef(channels);
   const quietHoursRef = useRef(quietHours);
@@ -420,10 +436,11 @@ export default function App() {
   // own clip never triggers this (senderId check), channel clips excluded.
   const deleteHeardDirectClip = useCallback(
     (msg: { id: string; targetType: VoiceTargetType; senderId: string; targetUserId?: string }) => {
-      if (!authUser) return;
+      const me = authUserRef.current;
+      if (!me) return;
       if (msg.targetType !== 'direct') return;
-      if (msg.senderId === authUser.userId) return;
-      if (msg.targetUserId && msg.targetUserId !== authUser.userId) return;
+      if (msg.senderId === me.userId) return;
+      if (msg.targetUserId && msg.targetUserId !== me.userId) return;
       setMessages((prev) => prev.filter((m) => m.id !== msg.id));
       setIncomingAlert((curr) => (curr?.id === msg.id ? null : curr));
       void apiFetch('/api/voice/heard', {
@@ -433,7 +450,7 @@ export default function App() {
         // Server copy may remain until next play; local list already clean.
       });
     },
-    [authUser]
+    []
   );
 
   // Verify existing HttpOnly session on boot
@@ -471,7 +488,7 @@ export default function App() {
   }, [authUser, channelCode]);
 
   const refreshFriends = useCallback(async () => {
-    if (!authUser) return;
+    if (!authUserRef.current) return;
     try {
       const res = await apiFetch('/api/friends');
       if (res.ok) {
@@ -487,7 +504,7 @@ export default function App() {
     } catch {
       // ignore offline
     }
-  }, [authUser]);
+  }, []);
 
   // Auto-arm loud background speaker on first user interaction once signed in
   useEffect(() => {
@@ -837,7 +854,7 @@ export default function App() {
 
   // Authenticated WebSocket connection
   useEffect(() => {
-    if (!authUser) return;
+    if (!authUserId) return;
     let disposed = false;
     let attempt = 0;
 
@@ -903,22 +920,31 @@ export default function App() {
               setBusyMode(data.busyMode);
             }
             if (typeof data.bio === 'string' || typeof data.avatarColor === 'string') {
-              setAuthUser((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      displayName:
-                        typeof data.displayName === 'string' && data.displayName
-                          ? data.displayName
-                          : prev.displayName,
-                      bio: typeof data.bio === 'string' ? data.bio : prev.bio,
-                      avatarColor:
-                        typeof data.avatarColor === 'string'
-                          ? data.avatarColor
-                          : prev.avatarColor,
-                    }
-                  : prev
-              );
+              setAuthUser((prev) => {
+                if (!prev) return prev;
+                const nextDisplayName =
+                  typeof data.displayName === 'string' && data.displayName
+                    ? data.displayName
+                    : prev.displayName;
+                const nextBio = typeof data.bio === 'string' ? data.bio : prev.bio;
+                const nextAvatarColor =
+                  typeof data.avatarColor === 'string' ? data.avatarColor : prev.avatarColor;
+                // Preserve identity when nothing changed — a new object here
+                // used to retrigger the WebSocket effect and loop reconnects.
+                if (
+                  nextDisplayName === prev.displayName &&
+                  nextBio === prev.bio &&
+                  nextAvatarColor === prev.avatarColor
+                ) {
+                  return prev;
+                }
+                return {
+                  ...prev,
+                  displayName: nextDisplayName,
+                  bio: nextBio,
+                  avatarColor: nextAvatarColor,
+                };
+              });
             }
             if (Array.isArray(data.emergencyContacts)) {
               setEmergencyContacts(
@@ -950,7 +976,7 @@ export default function App() {
               const ringTone = normalizeRingToneId(searchParams.get('tone'));
               const ringToneLabel = RING_TONES.find((t) => t.id === ringTone)?.label;
 
-              if (urlTo && urlTo !== authUser.userId) {
+              if (urlTo && urlTo !== authUserId) {
                 const matchedFriend = nextFriends.find((f) => f.userId === urlTo);
                 if (matchedFriend) {
                   setTargetType('direct');
@@ -1052,7 +1078,7 @@ export default function App() {
             const recentCutoff = Date.now() - 120_000;
             const missedAlerts = incomingMsgs.filter(
               (m) =>
-                m.senderId !== authUser.userId &&
+                m.senderId !== authUserId &&
                 !isSenderMuted(m.senderId) &&
                 !isQuietNow() &&
                 !busyModeRef.current &&
@@ -1132,7 +1158,7 @@ export default function App() {
           }
 
           if (data.type === 'busy:reply') {
-            if (data.senderId && data.senderId !== authUser.userId) {
+            if (data.senderId && data.senderId !== authUserId) {
               setBusyReply({
                 senderId: data.senderId,
                 senderName: data.senderName || data.senderId,
@@ -1145,7 +1171,7 @@ export default function App() {
           }
 
           if (data.type === 'panic:alert') {
-            if (data.senderId && data.senderId !== authUser.userId) {
+            if (data.senderId && data.senderId !== authUserId) {
               navigator.vibrate?.([400, 100, 400, 100, 400, 100, 600]);
               setIncomingPanic({
                 senderId: data.senderId,
@@ -1179,7 +1205,7 @@ export default function App() {
               startedAt: data.startedAt || Date.now(),
             });
             voiceEngine.resetLiveBuffer();
-            if (data.senderId !== authUser.userId) {
+            if (data.senderId !== authUserId) {
               if (!isSenderMuted(data.senderId) && !isQuietNow() && !busyModeRef.current) {
                 navigator.vibrate?.([140, 60, 140]);
                 if (audioArmedRef.current) {
@@ -1205,7 +1231,7 @@ export default function App() {
 
             if (
               audioArmedRef.current &&
-              data.senderId !== authUser.userId &&
+              data.senderId !== authUserId &&
               !isSenderMuted(data.senderId) &&
               !isQuietNow() &&
               !busyModeRef.current &&
@@ -1221,7 +1247,7 @@ export default function App() {
             setLiveSpeaker((curr) => (curr?.senderId === data.senderId ? null : curr));
             if (
               audioArmedRef.current &&
-              data.senderId !== authUser.userId &&
+              data.senderId !== authUserId &&
               !isSenderMuted(data.senderId) &&
               !isQuietNow() &&
               !busyModeRef.current
@@ -1241,7 +1267,7 @@ export default function App() {
           }
 
           if (data.type === 'ring:alert') {
-            if (data.senderId && data.senderId !== authUser.userId) {
+            if (data.senderId && data.senderId !== authUserId) {
               const tType: VoiceTargetType = data.targetType === 'channel' ? 'channel' : 'direct';
               if (tType === 'direct' && !friendsRef.current.some((f) => f.userId === data.senderId)) {
                 return;
@@ -1274,7 +1300,7 @@ export default function App() {
 
           if (data.type === 'voice:message' && data.message) {
             const incoming = data.message as VoiceMessage;
-            if (incoming.senderId !== authUser.userId) {
+            if (incoming.senderId !== authUserId) {
               if (
                 incoming.targetType === 'direct' &&
                 !friendsRef.current.some((f) => f.userId === incoming.senderId)
@@ -1298,7 +1324,7 @@ export default function App() {
               Date.now() - (lastLiveRxAtRef.current.get(incoming.senderId) || 0) < 6000;
 
             if (
-              incoming.senderId !== authUser.userId &&
+              incoming.senderId !== authUserId &&
               !isSenderMuted(incoming.senderId) &&
               !isQuietNow() &&
               !busyModeRef.current &&
@@ -1402,7 +1428,7 @@ export default function App() {
         wsRef.current = null;
       }
     };
-  }, [authUser, refreshFriends, markClipCleared, deleteHeardDirectClip, isSenderMuted, isQuietNow]);
+  }, [authUserId, refreshFriends, markClipCleared, deleteHeardDirectClip, isSenderMuted, isQuietNow]);
 
   useEffect(() => {
     feedBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -3059,8 +3085,8 @@ export default function App() {
                       </span>
                     )}
                 </div>
-                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-                  {wsStatus === 'connected'
+                <p className="text-[11px] leading-[15px] h-[15px] text-zinc-500 dark:text-zinc-400 truncate">
+                  {displayWsStatus === 'connected'
                     ? targetType === 'direct' && selectedFriend
                       ? selectedFriend.isTalking
                         ? 'Speaking live now'
@@ -3072,7 +3098,7 @@ export default function App() {
                       : audioArmed
                         ? 'Loud speaker ready'
                         : 'Tap anywhere to arm speaker'
-                    : wsStatus === 'connecting'
+                    : displayWsStatus === 'connecting'
                       ? 'Connecting...'
                       : 'Reconnecting...'}
                 </p>
