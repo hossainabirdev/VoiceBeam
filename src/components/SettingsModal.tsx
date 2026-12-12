@@ -37,6 +37,7 @@ import {
   type NativePushSyncState,
 } from '../lib/nativeBridge';
 import { PermissionsHubSection } from './PermissionsHubSection';
+import { CheckForUpdate } from './CheckForUpdate';
 import { ToggleSwitch } from './ToggleSwitch';
 
 export interface LastFcmSendStatus {
@@ -1119,6 +1120,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <a href="https://voicebeam.hossainabirdev.workers.dev" target="_blank" rel="noreferrer" className="text-orange-600 dark:text-orange-400 font-semibold">Web App</a>
                 </p>
               </div>
+              <CheckForUpdate />
               <div className="grid grid-cols-3 gap-1.5">
                 {(['about', 'privacy', 'terms'] as const).map((k) => (
                   <button

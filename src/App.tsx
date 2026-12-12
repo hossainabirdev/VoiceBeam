@@ -8,6 +8,7 @@ import { InvitePrompt } from './components/InvitePrompt';
 import { MessageFeed } from './components/MessageFeed';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ThreadBanners } from './components/ThreadBanners';
+import { UpdateBanner } from './components/UpdateBanner';
 import { ThreadHeader } from './components/ThreadHeader';
 import { VoiceControls } from './components/VoiceControls';
 import type { LastFcmSendStatus } from './components/SettingsModal';
@@ -2786,6 +2787,7 @@ export default function App() {
             onBack={() => setMobilePane('inbox')}
             onClearThread={handleClearCurrentThread}
           />
+          <UpdateBanner voiceBusy={isRecording || !!playingId || !!liveSpeaker} />
           <ThreadBanners
             pushSupported={pushSupported}
             pushSubscribed={pushSubscribed}

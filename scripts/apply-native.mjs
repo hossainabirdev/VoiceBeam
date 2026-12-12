@@ -59,6 +59,26 @@ if (fs.existsSync(androidTarget)) {
     }
   }
 
+  // Stamp APK versionName/versionCode from LATEST_APK_VERSION in
+  // worker/index.ts — one bump per release drives /api/version, the
+  // in-app update banner, and the APK's own reported version.
+  if (fs.existsSync(appBuildGradle)) {
+    const workerSrc = fs.readFileSync(path.join(rootDir, 'worker/index.ts'), 'utf8');
+    const m = workerSrc.match(/LATEST_APK_VERSION\s*=\s*'(\d+)\.(\d+)\.(\d+)'/);
+    if (m) {
+      const versionName = `${m[1]}.${m[2]}.${m[3]}`;
+      const versionCode = Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]);
+      let gradle = fs.readFileSync(appBuildGradle, 'utf8');
+      gradle = gradle
+        .replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
+        .replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
+      fs.writeFileSync(appBuildGradle, gradle);
+      console.log(`Stamped APK version ${versionName} (${versionCode}) from worker LATEST_APK_VERSION.`);
+    } else {
+      console.log('WARNING: LATEST_APK_VERSION not found in worker/index.ts; APK version NOT stamped.');
+    }
+  }
+
   // Release build: signing from environment (CI secrets) + R8 minify.
   // android/ is generated fresh in CI, so the signing config cannot be
   // committed in build.gradle — it is injected here, idempotently.

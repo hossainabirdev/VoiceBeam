@@ -131,6 +131,11 @@ interface VapidKeyPair {
   privateJwk: JsonWebKey;
 }
 
+// Latest published APK version. BUMP THIS ONE LINE on every release —
+// /api/version serves it to the in-app update banner, and apply-native.mjs
+// stamps it into the APK as versionName/versionCode at build time.
+const LATEST_APK_VERSION = '0.1.8';
+
 const SESSION_COOKIE_NAME = 'voxbeam_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30;
 
@@ -2228,6 +2233,14 @@ export class VoiceRelayDO extends DurableObject<Env> {
         ok: true,
         connectedClients: this.ctx.getWebSockets().length,
         registeredAccounts: countRow?.cnt || 0,
+      });
+    }
+
+    if (pathname === '/api/version' && request.method === 'GET') {
+      return Response.json({
+        latestVersion: LATEST_APK_VERSION,
+        downloadUrl:
+          'https://github.com/hossainabirdev/VoiceBeam/releases/latest/download/VoiceBeam.apk',
       });
     }
 

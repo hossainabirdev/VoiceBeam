@@ -22,6 +22,8 @@ export interface VoiceBeamNativePlugin {
   openPermissionSettings(options: { id: string }): Promise<{ opened: boolean }>;
   getFcmToken(): Promise<{ token: string | null }>;
   getDeviceInfo(): Promise<{ manufacturer: string; brand: string; model: string; sdk: number }>;
+  /** Installed APK versionName (e.g. "0.1.9"); absent on APKs <= v0.1.8. */
+  getAppVersion(): Promise<{ version: string | null }>;
   getVoipToken(): Promise<{ token: string | null }>;
   getPendingLaunchAction(): Promise<NativeIncomingActionPayload | null>;
   stopIncomingAlert(): Promise<void>;

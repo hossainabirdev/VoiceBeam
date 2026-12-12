@@ -225,6 +225,18 @@ class VoiceBeamNativePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun getAppVersion(call: PluginCall) {
+        // Installed APK versionName, stamped at build time from
+        // LATEST_APK_VERSION in worker/index.ts (see apply-native.mjs).
+        val version = try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        } catch (e: Exception) {
+            null
+        }
+        call.resolve(JSObject().put("version", version))
+    }
+
+    @PluginMethod
     fun getVoipToken(call: PluginCall) {
         call.resolve(JSObject().put("token", null))
     }
