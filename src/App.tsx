@@ -1360,9 +1360,7 @@ export default function App() {
             const incomingMsgs = (Array.isArray(data.messages) ? data.messages : []) as VoiceMessage[];
             setMessages(
               autoClearRef.current
-                ? incomingMsgs.filter(
-                    (m) => m.senderId === authUserId || !clearedIdsRef.current.has(m.id)
-                  )
+                ? incomingMsgs.filter((m) => !clearedIdsRef.current.has(m.id))
                 : incomingMsgs
             );
 
@@ -1537,6 +1535,9 @@ export default function App() {
 
           if (data.type === 'voice:heard' && data.id) {
             trafficRef.current?.removeClip(data.id);
+            // Receiver: gone immediately. Sender: show ✓✓ Heard
+            // briefly (4s) so they know it played, then the row
+            // removes itself — heard clips never linger in the list.
             setMessages((prev) =>
               prev
                 .filter((m) => !(m.id === data.id && m.senderId !== authUserId))
@@ -1544,6 +1545,7 @@ export default function App() {
                   m.id === data.id ? { ...m, heardAt: data.heardAt || Date.now() } : m
                 )
             );
+            window.setTimeout(() => markClearedRef.current(data.id), 4000);
             setIncomingAlert((curr) => (curr?.id === data.id ? null : curr));
             return;
           }
@@ -1559,9 +1561,7 @@ export default function App() {
             const incomingMsgs = (Array.isArray(data.messages) ? data.messages : []) as VoiceMessage[];
             setMessages(
               autoClearRef.current
-                ? incomingMsgs.filter(
-                    (m) => m.senderId === authUserId || !clearedIdsRef.current.has(m.id)
-                  )
+                ? incomingMsgs.filter((m) => !clearedIdsRef.current.has(m.id))
                 : incomingMsgs
             );
             return;

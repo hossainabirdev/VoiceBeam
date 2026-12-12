@@ -1833,7 +1833,10 @@ export class VoiceRelayDO extends DurableObject<Env> {
       .reverse();
 
     return rows
+      // Receiver: heard clip gone at once. Sender: Heard row shows
+      // only briefly (10s grace), then it leaves the list too.
       .filter((r) => !(r.heard_at && r.target_user_id === userId))
+      .filter((r) => !(r.heard_at && r.sender_id === userId && Date.now() - r.heard_at > 10000))
       .filter((r) => this.canUserAccessMessage(userId, r))
       .slice(-60)
       .map((r) => this.rowToMessage(r));

@@ -58,13 +58,6 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = React.memo(({
 
   const activeBarCutoff = Math.floor(progress * bars.length);
 
-  const routeLabel =
-    message.targetType === 'direct'
-      ? message.targetUserId === currentUserId
-        ? 'to You'
-        : `to @${message.targetUserId}`
-      : `in ${message.channelCode}`;
-
   return (
     <div
       className={`group flex items-center gap-2.5 rounded-xl border px-2.5 py-1.5 transition-colors ${
@@ -100,19 +93,10 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = React.memo(({
       </button>
 
       <div className="min-w-0 flex-1">
-        <div className="flex items-baseline justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0 text-[13px] leading-tight">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 basis-40 text-[13px] leading-tight">
             <span className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-              {isOwn ? `${message.senderName} (You)` : message.senderName}
-            </span>
-            <span
-              className="font-mono text-[11px] font-semibold shrink-0"
-              style={{ color: accent }}
-            >
-              @{message.senderId}
-            </span>
-            <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate hidden sm:inline">
-              {routeLabel}
+              {message.senderName}
             </span>
             {message.kind === 'live-archive' ? (
               <span title="Live Mic / Hold Speak clip" className="inline-flex items-center">
@@ -124,13 +108,13 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = React.memo(({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-1 text-[11px] leading-tight text-zinc-500 dark:text-zinc-400 font-mono shrink-0">
+          <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[11px] leading-tight text-zinc-500 dark:text-zinc-400 font-mono min-w-0 max-w-full">
             <span>{formatDuration(message.durationMs)}</span>
             <span aria-hidden="true">·</span>
             <span>{formatClock(message.createdAt)}</span>
             {isOwn && message.targetType === 'direct' && (
               <span
-                className={message.heardAt ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-zinc-400 dark:text-zinc-500'}
+                className={`whitespace-nowrap ${message.heardAt ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-zinc-400 dark:text-zinc-500'}`}
                 title={message.heardAt ? `Heard ${formatClock(message.heardAt)}` : 'Delivered, not heard yet'}
               >
                 {message.heardAt ? `✓✓ Heard ${formatClock(message.heardAt)}` : '✓ Delivered'}
