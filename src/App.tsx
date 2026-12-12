@@ -65,6 +65,7 @@ import {
   computeWaveformBars,
   createTestVoiceWavBase64,
   encodeWavBase64,
+  encodeAdpcmWavBase64,
   normalizeClipChunks,
   normalizeRingToneId,
   voiceEngine,
@@ -2250,7 +2251,7 @@ export default function App() {
     // Loudness-normalize + trim dead air so every clip arrives at the
     // same perceived level and starts speaking immediately.
     const normalizedChunks = normalizeClipChunks(capturedChunks);
-    const audioBase64 = encodeWavBase64(normalizedChunks, 16000);
+    const audioBase64 = encodeAdpcmWavBase64(normalizedChunks, 16000);
     const waveform = computeWaveformBars(normalizedChunks, 28);
     const msgId =
       typeof crypto !== 'undefined' && crypto.randomUUID

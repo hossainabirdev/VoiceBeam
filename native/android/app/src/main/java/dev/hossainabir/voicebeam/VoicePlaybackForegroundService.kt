@@ -327,6 +327,72 @@ class VoicePlaybackForegroundService : Service() {
         }
     }
 
+// ── IMA-ADPCM → PCM WAV (closed-app clip playback) ───────────────
+    private fun decodeAdpcmWavInPlace(file: File) {
+        try {
+            val b = file.readBytes()
+            if (b.size <= 60 || b[0] != 0x52.toByte() || b[1] != 0x49.toByte() ||
+                b[20] != 0x11.toByte() || b[21] != 0.toByte()
+            ) return
+            fun u16(o: Int) = (b[o].toInt() and 0xff) or ((b[o + 1].toInt() and 0xff) shl 8)
+            fun u32(o: Int) = (b[o].toInt() and 0xff) or ((b[o + 1].toInt() and 0xff) shl 8) or
+                ((b[o + 2].toInt() and 0xff) shl 16) or ((b[o + 3].toInt() and 0xff) shl 24)
+            val sampleRate = u32(24).takeIf { it > 0 } ?: 16000
+            val blockAlign = u16(32).takeIf { it > 0 } ?: 256
+            val samplesPerBlock = u16(38).takeIf { it > 0 } ?: 505
+            var dataOffset = -1
+            var dataLength = 0
+            var i = 12
+            while (i + 8 <= b.size) {
+                val id = String(b, i, 4, Charsets.US_ASCII)
+                val size = u32(i + 4)
+                if (id == "data") {
+                    dataOffset = i + 8
+                    dataLength = minOf(size, b.size - dataOffset)
+                    break
+                }
+                i += 8 + size + (size % 2)
+            }
+            if (dataOffset < 0) return
+            val blocks = dataLength / blockAlign
+            val totalSamples = blocks * samplesPerBlock
+            val out = ByteArray(44 + totalSamples * 2)
+            fun wstr(o: Int, t: String) { t.forEachIndexed { j, c -> out[o + j] = c.code.toByte() } }
+            fun put32(o: Int, v: Int) { for (j in 0..3) out[o + j] = (v shr (8 * j)).toByte() }
+            fun put16(o: Int, v: Int) { out[o] = v.toByte(); out[o + 1] = (v shr 8).toByte() }
+            wstr(0, "RIFF"); put32(4, 36 + totalSamples * 2); wstr(8, "WAVE")
+            wstr(12, "fmt "); put32(16, 16); put16(20, 1); put16(22, 1)
+            put32(24, sampleRate); put32(28, sampleRate * 2); put16(32, 2); put16(34, 16)
+            wstr(36, "data"); put32(40, totalSamples * 2)
+            val stepTable = intArrayOf(7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767)
+            val indexTable = intArrayOf(-1,-1,-1,-1,2,4,6,8,-1,-1,-1,-1,2,4,6,8)
+            var outPos = 44
+            for (blk in 0 until blocks) {
+                val base = dataOffset + blk * blockAlign
+                var pred = ((b[base].toInt() and 0xff) or (b[base + 1].toInt() shl 8))
+                var index = minOf(88, b[base + 2].toInt() and 0xff)
+                put16(outPos, pred); outPos += 2
+                for (j in 4 until blockAlign) {
+                    val byte = b[base + j].toInt() and 0xff
+                    for (nibble in intArrayOf(byte and 0x0f, byte shr 4)) {
+                        val step = stepTable[index]
+                        var diff = step shr 3
+                        if (nibble and 4 != 0) diff += step
+                        if (nibble and 2 != 0) diff += step shr 1
+                        if (nibble and 1 != 0) diff += step shr 2
+                        pred += if (nibble and 8 != 0) -diff else diff
+                        pred = pred.coerceIn(-32768, 32767)
+                        index = (index + indexTable[nibble]).coerceIn(0, 88)
+                        if (outPos + 2 <= out.size) { put16(outPos, pred); outPos += 2 }
+                    }
+                }
+            }
+            file.writeBytes(out.copyOf(outPos))
+        } catch (_: Throwable) {
+            // Leave file as-is; MediaPlayer error path falls back to tone.
+        }
+    }
+
     private fun playIncomingVoiceClipLoudly(rawUrl: String, toneId: String = "chime") {
         val myGen = playbackGen.incrementAndGet()
         stopPlaybackOnly()
@@ -338,7 +404,8 @@ class VoicePlaybackForegroundService : Service() {
             return
         }
 
-        val resolvedUrl = if (rawUrl.startsWith("http")) rawUrl else "$WORKER_ORIGIN$rawUrl"
+        val baseUrl = if (rawUrl.startsWith("http")) rawUrl else "$WORKER_ORIGIN$rawUrl"
+        val resolvedUrl = baseUrl + (if (baseUrl.contains("?")) "&" else "?") + "fmt=adpcm"
         executor.execute {
             val tmpFile = File(cacheDir, "incoming_clip_${System.currentTimeMillis()}.wav")
             var conn: HttpURLConnection? = null
@@ -365,6 +432,11 @@ class VoicePlaybackForegroundService : Service() {
                         input.copyTo(output, 32768)
                     }
                 }
+
+                // Clips arrive as IMA-ADPCM WAV (~8KB/s); MediaPlayer can't
+                // play that, so decode to PCM WAV first. Old PCM clips pass
+                // through untouched.
+                decodeAdpcmWavInPlace(tmpFile)
 
                 if (playbackGen.get() != myGen) {
                     tmpFile.delete()

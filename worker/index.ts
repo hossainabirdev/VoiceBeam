@@ -153,6 +153,63 @@ function fromBase64Url(str: string): Uint8Array {
   return out;
 }
 
+// ── IMA-ADPCM → PCM transcode for old clients ────────────────────────
+// Clips are stored as ADPCM WAV (~8KB/s). Clients that ask ?fmt=adpcm
+// get the compact original; everyone else (old APK/PWA) gets a PCM WAV
+// transcode so playback never breaks in either direction.
+const ADPCM_STEP = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767];
+const ADPCM_IDX = [-1,-1,-1,-1,2,4,6,8,-1,-1,-1,-1,2,4,6,8];
+function isAdpcmWavBytes(b: Uint8Array): boolean {
+  return b.length > 60 && b[0] === 0x52 && b[1] === 0x49 && b[20] === 0x11 && b[21] === 0x00;
+}
+function transcodeAdpcmToPcmWav(b: Uint8Array): Uint8Array | null {
+  if (!isAdpcmWavBytes(b)) return null;
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const sampleRate = view.getUint32(24, true) || 16000;
+  const blockAlign = view.getUint16(32, true) || 256;
+  const samplesPerBlock = view.getUint16(38, true) || 505;
+  let dataOffset = -1; let dataLength = 0;
+  for (let i = 12; i + 8 <= b.length;) {
+    const id = String.fromCharCode(b[i], b[i+1], b[i+2], b[i+3]);
+    const size = view.getUint32(i + 4, true);
+    if (id === 'data') { dataOffset = i + 8; dataLength = Math.min(size, b.length - dataOffset); break; }
+    i += 8 + size + (size % 2);
+  }
+  if (dataOffset < 0) return null;
+  const blocks = Math.floor(dataLength / blockAlign);
+  const totalSamples = blocks * samplesPerBlock;
+  const out = new Uint8Array(44 + totalSamples * 2);
+  const ov = new DataView(out.buffer);
+  const wstr = (o: number, t: string) => { for (let i = 0; i < t.length; i++) ov.setUint8(o + i, t.charCodeAt(i)); };
+  wstr(0, 'RIFF'); ov.setUint32(4, 36 + totalSamples * 2, true); wstr(8, 'WAVE');
+  wstr(12, 'fmt '); ov.setUint32(16, 16, true); ov.setUint16(20, 1, true);
+  ov.setUint16(22, 1, true); ov.setUint32(24, sampleRate, true);
+  ov.setUint32(28, sampleRate * 2, true); ov.setUint16(32, 2, true);
+  ov.setUint16(34, 16, true); wstr(36, 'data'); ov.setUint32(40, totalSamples * 2, true);
+  let outPos = 44;
+  for (let blk = 0; blk < blocks; blk++) {
+    const base = dataOffset + blk * blockAlign;
+    let pred = view.getInt16(base, true);
+    let index = Math.min(88, b[base + 2]);
+    ov.setInt16(outPos, pred, true); outPos += 2;
+    for (let i = 4; i < blockAlign; i++) {
+      const byte = b[base + i];
+      for (const nibble of [byte & 0x0f, byte >> 4]) {
+        const step = ADPCM_STEP[index];
+        let diff = step >> 3;
+        if (nibble & 4) diff += step;
+        if (nibble & 2) diff += step >> 1;
+        if (nibble & 1) diff += step >> 2;
+        pred += nibble & 8 ? -diff : diff;
+        pred = Math.max(-32768, Math.min(32767, pred));
+        index = Math.max(0, Math.min(88, index + ADPCM_IDX[nibble]));
+        if (outPos + 2 <= out.length) { ov.setInt16(outPos, pred, true); outPos += 2; }
+      }
+    }
+  }
+  return out.subarray(0, outPos);
+}
+
 function fromBase64(b64: string): Uint8Array {
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
@@ -2405,7 +2462,12 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (!clip?.data) {
         return new Response(null, { status: 404 });
       }
-      return new Response(clip.data, {
+      let clipBytes: Uint8Array = new Uint8Array(clip.data);
+      if (url.searchParams.get('fmt') !== 'adpcm' && isAdpcmWavBytes(clipBytes)) {
+        const pcm = transcodeAdpcmToPcmWav(clipBytes);
+        if (pcm) clipBytes = pcm;
+      }
+      return new Response(toArrayBuffer(clipBytes), {
         headers: {
           'Content-Type': 'audio/wav',
           'Cache-Control': 'private, no-store',
@@ -3717,7 +3779,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (
         !body.audioBase64 ||
         typeof body.audioBase64 !== 'string' ||
-        body.audioBase64.length > 3 * 1024 * 1024
+        body.audioBase64.length > 4.5 * 1024 * 1024
       ) {
         return Response.json({ error: 'Invalid voice payload' }, { status: 400 });
       }
@@ -3807,7 +3869,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         ? body.audioBase64.split(',')[1]
         : body.audioBase64;
       const audioBytes = fromBase64(b64);
-      if (audioBytes.length < 44 || audioBytes.length > 2 * 1024 * 1024) {
+      if (audioBytes.length < 44 || audioBytes.length > 3.4 * 1024 * 1024) {
         return Response.json({ error: 'Audio buffer out of allowed bounds' }, { status: 400 });
       }
 
@@ -3837,7 +3899,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         kind === 'live-archive' && typeof body.liveSessionId === 'string'
           ? body.liveSessionId.slice(0, 80)
           : null;
-      const durationMs = Math.min(120000, Math.max(200, Number(body.durationMs) || 1000));
+      const durationMs = Math.min(300000, Math.max(200, Number(body.durationMs) || 1000));
       const audioUrl = `/api/audio/${msgId}.wav`;
 
       this.sql.exec(

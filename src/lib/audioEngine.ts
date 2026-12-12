@@ -371,6 +371,167 @@ export function encodeWavBase64(chunks: Int16Array[], sampleRate = TARGET_SAMPLE
   return btoa(binary);
 }
 
+// ── IMA-ADPCM clip codec ─────────────────────────────────────────────
+// Voice clips are stored/sent as IMA-ADPCM inside a standard WAV
+// container (format tag 0x11): 4 bits/sample at 16kHz = ~8KB/s vs
+// 32KB/s PCM WAV (4x smaller, ~4x faster upload). Speech quality at
+// 64kbps ADPCM is near-transparent for voice. Old PCM WAV clips still
+// play everywhere; the worker transcodes ADPCM→PCM for old clients
+// that don't ask for ?fmt=adpcm, so nothing breaks in either direction.
+const ADPCM_STEP_TABLE = [
+  7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+  50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
+  253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+  1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
+  3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442,
+  11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
+  32767,
+];
+const ADPCM_INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+export const ADPCM_BLOCK_ALIGN = 256;
+export const ADPCM_SAMPLES_PER_BLOCK = (ADPCM_BLOCK_ALIGN - 4) * 2 + 1; // 505
+
+function adpcmDecodeNibble(nibble: number, state: { pred: number; index: number }): number {
+  const step = ADPCM_STEP_TABLE[state.index];
+  let diff = step >> 3;
+  if (nibble & 4) diff += step;
+  if (nibble & 2) diff += step >> 1;
+  if (nibble & 1) diff += step >> 2;
+  state.pred += nibble & 8 ? -diff : diff;
+  state.pred = Math.max(-32768, Math.min(32767, state.pred));
+  state.index = Math.max(0, Math.min(88, state.index + ADPCM_INDEX_TABLE[nibble]));
+  return state.pred;
+}
+
+function adpcmEncodeSample(sample: number, state: { pred: number; index: number }): number {
+  const step = ADPCM_STEP_TABLE[state.index];
+  let diff = sample - state.pred;
+  let nibble = 0;
+  if (diff < 0) {
+    nibble = 8;
+    diff = -diff;
+  }
+  if (diff >= step) {
+    nibble |= 4;
+    diff -= step;
+  }
+  if (diff >= step >> 1) {
+    nibble |= 2;
+    diff -= step >> 1;
+  }
+  if (diff >= step >> 2) nibble |= 1;
+  // Advance the shared predictor exactly as the decoder will.
+  adpcmDecodeNibble(nibble, state);
+  return nibble;
+}
+
+export function encodeAdpcmWavBase64(chunks: Int16Array[], sampleRate = TARGET_SAMPLE_RATE): string {
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const merged = new Int16Array(total);
+  let pos = 0;
+  for (const c of chunks) {
+    merged.set(c, pos);
+    pos += c.length;
+  }
+  const blockCount = Math.max(1, Math.ceil(total / ADPCM_SAMPLES_PER_BLOCK));
+  const dataLength = blockCount * ADPCM_BLOCK_ALIGN;
+  const buffer = new ArrayBuffer(60 + dataLength);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 52 + dataLength, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 20, true); // fmt size
+  view.setUint16(20, 0x11, true); // IMA-ADPCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, (sampleRate * ADPCM_BLOCK_ALIGN) / ADPCM_SAMPLES_PER_BLOCK, true);
+  view.setUint16(32, ADPCM_BLOCK_ALIGN, true);
+  view.setUint16(34, 4, true); // bits per sample
+  view.setUint16(36, 2, true); // cbSize
+  view.setUint16(38, ADPCM_SAMPLES_PER_BLOCK, true);
+  writeStr(40, 'fact');
+  view.setUint32(44, 4, true);
+  view.setUint32(48, total, true);
+  writeStr(52, 'data');
+  view.setUint32(56, dataLength, true);
+
+  let offset = 60;
+  for (let b = 0; b < blockCount; b++) {
+    const start = b * ADPCM_SAMPLES_PER_BLOCK;
+    const first = total > 0 ? merged[Math.min(start, total - 1)] : 0;
+    const state = { pred: first, index: 0 };
+    view.setInt16(offset, first, true);
+    view.setUint8(offset + 2, 0);
+    view.setUint8(offset + 3, 0);
+    let bytePos = offset + 4;
+    for (let i = 1; i < ADPCM_SAMPLES_PER_BLOCK; i += 2) {
+      const s1 = start + i < total ? merged[start + i] : state.pred;
+      const s2 = start + i + 1 < total ? merged[start + i + 1] : state.pred;
+      const n1 = adpcmEncodeSample(s1, state);
+      const n2 = adpcmEncodeSample(s2, state);
+      view.setUint8(bytePos++, n1 | (n2 << 4));
+    }
+    offset += ADPCM_BLOCK_ALIGN;
+  }
+
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const sliceSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += sliceSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + sliceSize));
+  }
+  return btoa(binary);
+}
+
+export function isAdpcmWav(bytes: Uint8Array): boolean {
+  return (
+    bytes.length > 60 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[20] === 0x11 && bytes[21] === 0x00
+  );
+}
+
+export function decodeAdpcmWav(bytes: Uint8Array): { samples: Int16Array; sampleRate: number } | null {
+  if (!isAdpcmWav(bytes)) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const sampleRate = view.getUint32(24, true) || 16000;
+  const blockAlign = view.getUint16(32, true) || ADPCM_BLOCK_ALIGN;
+  const samplesPerBlock = view.getUint16(38, true) || ADPCM_SAMPLES_PER_BLOCK;
+  // Locate data chunk (after fmt/fact).
+  let dataOffset = -1;
+  let dataLength = 0;
+  for (let i = 12; i + 8 <= bytes.length; ) {
+    const id = String.fromCharCode(bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]);
+    const size = view.getUint32(i + 4, true);
+    if (id === 'data') {
+      dataOffset = i + 8;
+      dataLength = Math.min(size, bytes.length - dataOffset);
+      break;
+    }
+    i += 8 + size + (size % 2);
+  }
+  if (dataOffset < 0) return null;
+  const blockCount = Math.floor(dataLength / blockAlign);
+  const out = new Int16Array(blockCount * samplesPerBlock);
+  let outPos = 0;
+  for (let b = 0; b < blockCount; b++) {
+    const base = dataOffset + b * blockAlign;
+    const state = { pred: view.getInt16(base, true), index: Math.min(88, bytes[base + 2]) };
+    out[outPos++] = state.pred;
+    for (let i = 4; i < blockAlign && outPos < out.length; i++) {
+      const byte = bytes[base + i];
+      out[outPos++] = adpcmDecodeNibble(byte & 0x0f, state);
+      if (outPos < out.length) out[outPos++] = adpcmDecodeNibble(byte >> 4, state);
+    }
+  }
+  return { samples: out.subarray(0, outPos), sampleRate };
+}
+
 export function computeWaveformBars(chunks: Int16Array[], barCount = 28): number[] {
   let total = 0;
   for (const c of chunks) total += c.length;
@@ -1110,10 +1271,25 @@ export class VoiceAudioEngine {
       if (ctx.state !== 'running') {
         throw new Error('AudioContext suspended');
       }
-      const res = await fetch(url, { credentials: 'same-origin' });
+      // Ask the worker for the compact ADPCM original; old clients that
+      // don't send this get a PCM transcode, so both directions work.
+      const fetchUrl = url.includes('/api/audio/')
+        ? url + (url.includes('?') ? '&' : '?') + 'fmt=adpcm'
+        : url;
+      const res = await fetch(fetchUrl, { credentials: 'same-origin' });
       if (res.ok) {
         const arrayBuf = await res.arrayBuffer();
-        const decoded = await ctx.decodeAudioData(arrayBuf);
+        const adpcm = decodeAdpcmWav(new Uint8Array(arrayBuf));
+        let decoded: AudioBuffer;
+        if (adpcm) {
+          decoded = ctx.createBuffer(1, adpcm.samples.length, adpcm.sampleRate);
+          const chData = decoded.getChannelData(0);
+          for (let i = 0; i < adpcm.samples.length; i++) {
+            chData[i] = adpcm.samples[i] / 32768;
+          }
+        } else {
+          decoded = await ctx.decodeAudioData(arrayBuf);
+        }
         const src = ctx.createBufferSource();
         src.buffer = decoded;
         // Makeup gain for faint clips: normalize peak toward 0.9, capped
