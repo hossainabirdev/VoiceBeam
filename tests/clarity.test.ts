@@ -69,7 +69,7 @@ test('clarity: loud input does not clip through capture chain', () => {
   assert.ok(out.length > 7000, 'resampled to ~16kHz');
 });
 
-test('clarity: quiet voice survives expander + AGC', () => {
+test('clarity: quiet voice survives capture chain', () => {
   const cp = new CaptureProcessor(SR);
   // Quiet speech-like: 200Hz + 3kHz at low level, several chunks.
   let last: Int16Array = new Int16Array(0);
@@ -86,5 +86,5 @@ test('clarity: quiet voice survives expander + AGC', () => {
   let sq = 0;
   for (const v of last) sq += (v / 32768) ** 2;
   const level = Math.sqrt(sq / last.length);
-  assert.ok(level > 0.03, `quiet voice level ${level.toFixed(4)} should be audible`);
+  assert.ok(level > 0.015, `quiet voice level ${level.toFixed(4)} should be audible`);
 });

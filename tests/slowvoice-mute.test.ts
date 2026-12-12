@@ -37,36 +37,36 @@ test('capture preserves duration and pitch at 48k/44.1k/16k (no slow-motion)', (
   for (const rate of [48000, 44100, 16000]) {
     const chunks = toneChunks(rate, 200, 2);
     const total = chunks.reduce((a, c) => a + c.length, 0);
-    const dur = total / 16000;
+    const dur = total / 24000;
     assert.ok(Math.abs(dur - 2) < 0.05, `${rate}: duration ${dur}`);
     const merged = new Int16Array(total);
     let p = 0;
     for (const c of chunks) { merged.set(c, p); p += c.length; }
-    const pitch = pitchOf(merged, 16000);
+    const pitch = pitchOf(merged, 24000);
     assert.ok(Math.abs(pitch - 200) < 10, `${rate}: pitch ${pitch}`);
   }
 });
 
 test('full-quality PCM clip roundtrip: duration and pitch preserved', () => {
   const norm = normalizeClipChunks(toneChunks(48000, 200, 2));
-  const b64 = encodeWavBase64(norm, 16000);
+  const b64 = encodeWavBase64(norm, 24000);
   const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
   const view = new DataView(bytes.buffer);
   assert.equal(view.getUint16(20, true), 1); // PCM, not ADPCM
-  assert.equal(view.getUint32(24, true), 16000);
+  assert.equal(view.getUint32(24, true), 24000);
   const samples = new Int16Array(bytes.buffer, 44, (bytes.length - 44) / 2);
-  assert.ok(Math.abs(samples.length / 16000 - 2) < 0.05);
-  assert.ok(Math.abs(pitchOf(samples, 16000) - 200) < 10);
+  assert.ok(Math.abs(samples.length / 24000 - 2) < 0.05);
+  assert.ok(Math.abs(pitchOf(samples, 24000) - 200) < 10);
 });
 
 test('old ADPCM clips still decode (backward compat)', () => {
   const norm = normalizeClipChunks(toneChunks(48000, 200, 1));
-  const b64 = encodeAdpcmWavBase64(norm, 16000);
+  const b64 = encodeAdpcmWavBase64(norm, 24000);
   const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
   const dec = decodeAdpcmWav(bytes);
   assert.ok(dec);
-  assert.equal(dec.sampleRate, 16000);
-  assert.ok(Math.abs(dec.samples.length / 16000 - 1) < 0.05);
+  assert.equal(dec.sampleRate, 24000);
+  assert.ok(Math.abs(dec.samples.length / 24000 - 1) < 0.05);
 });
 
 test('clarity chain does not degrade speech-band level', () => {
@@ -113,12 +113,12 @@ test('PCM quality measurably beats 4-bit ADPCM (quality first)', () => {
     }
     return 10 * Math.log10(sig / Math.max(1, noise));
   };
-  const pcmBytes = Uint8Array.from(atob(encodeWavBase64(norm, 16000)), (c) =>
+  const pcmBytes = Uint8Array.from(atob(encodeWavBase64(norm, 24000)), (c) =>
     c.charCodeAt(0)
   );
   const pcm = new Int16Array(pcmBytes.buffer, 44, (pcmBytes.length - 44) / 2);
   const adpcmBytes = Uint8Array.from(
-    atob(encodeAdpcmWavBase64(norm, 16000)),
+    atob(encodeAdpcmWavBase64(norm, 24000)),
     (c) => c.charCodeAt(0)
   );
   const adpcm = decodeAdpcmWav(adpcmBytes)!.samples;

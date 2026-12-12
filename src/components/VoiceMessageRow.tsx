@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bell, Play, Radio, Square } from 'lucide-react';
+import { Bell, Download, Play, Radio, Square } from 'lucide-react';
 import type { VoiceMessage } from '../types';
 
 interface VoiceMessageRowProps {
@@ -158,6 +158,16 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
           })}
         </button>
       </div>
+      <a
+        href={`${message.audioUrl}${message.audioUrl.includes('?') ? '&' : '?'}download=1`}
+        download
+        aria-label="Download voice clip"
+        title="Download voice"
+        className="shrink-0 h-8 w-8 rounded-lg flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <Download className="w-4 h-4" />
+      </a>
     </div>
   );
 };

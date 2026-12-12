@@ -322,7 +322,7 @@ export function ThreadBanners(props: ThreadBannersProps) {
       )}
 
       {/* Incoming Ring Banner */}
-      {incomingRing && (
+      {incomingRing && !incomingAlert && (
         <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-amber-500/50 bg-amber-50 dark:bg-amber-500/15 px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center shrink-0">

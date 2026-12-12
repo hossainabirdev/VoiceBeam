@@ -1,6 +1,7 @@
 import type { RingToneId } from '../types';
 
-const TARGET_SAMPLE_RATE = 16000;
+export const VOICE_SAMPLE_RATE = 24000;
+const TARGET_SAMPLE_RATE = VOICE_SAMPLE_RATE;
 
 export const RING_TONES: ReadonlyArray<{
   id: RingToneId;
@@ -298,29 +299,12 @@ export class CaptureProcessor {
     this.hpPrevIn = prevIn;
     this.hpPrevOut = prevOut;
 
-    // Clarity chain before AGC measurement (see ClarityProcessor).
-    const clear = this.clarity.process(hp);
-    hp.set(clear);
+    // Professional rebuild: NO custom clarity/expander/de-esser and
+    // NO custom AGC. That DSP stack made consecutive voices dull and
+    // squashed. Browser AGC/NS/AEC (ChatBox-proven) does the work;
+    // here only a 70Hz high-pass + fixed user gain + soft limiter.
 
-    // Slow AGC toward target RMS. Target scales with user slider:
-    // slider 1.8 (default) -> -19dBFS RMS voiced level.
-    let sumSq = 0;
-    for (let i = 0; i < hp.length; i++) sumSq += hp[i] * hp[i];
-    const rms = Math.sqrt(sumSq / Math.max(1, hp.length));
-    const targetRms = 0.112 * (userGain / 1.8); // -19dBFS at default
-    if (rms > 0.004) {
-      // Voiced frame only: adapt. Fast-ish attack on loud, slow release
-      // on quiet — no syllable pumping.
-      const desired = Math.max(0.25, Math.min(8, targetRms / rms));
-      if (!this.agcInit) {
-        this.agcGain = desired;
-        this.agcInit = true;
-      } else {
-        const coef = desired < this.agcGain ? 0.35 : 0.06;
-        this.agcGain += (desired - this.agcGain) * coef;
-      }
-    }
-    const gain = this.agcGain;
+    const gain = Math.max(0.3, Math.min(1.7, userGain / 1.8));
 
     if (this.inputRate === TARGET_SAMPLE_RATE) {
       const out = new Int16Array(hp.length);
@@ -373,7 +357,7 @@ export function normalizeClipChunks(chunks: Int16Array[]): Int16Array[] {
   }
 
   // Voiced-frame RMS (10ms frames above -45dBFS)
-  const frame = 160;
+  const frame = 240; // 10ms at 24kHz
   let voicedSq = 0;
   let voicedCount = 0;
   let peak = 0;
@@ -420,7 +404,7 @@ export function normalizeClipChunks(chunks: Int16Array[]): Int16Array[] {
       }
     }
   }
-  const pad = 1920; // 120ms at 16kHz
+  const pad = 2880; // 120ms at 24kHz
   const start = Math.max(0, first - pad);
   const end = Math.min(total, last + pad);
 
@@ -810,6 +794,44 @@ class VoiceBeamCapture extends AudioWorkletProcessor {
 registerProcessor('voicebeam-capture', VoiceBeamCapture);
 `;
 
+
+export function shouldAcceptLiveSeq(seq: number, lastSeq: number): boolean {
+  if (seq <= 0 || lastSeq <= 0) return true;
+  return seq > lastSeq;
+}
+
+/** ChatBox-proven clip format picker: Opus/WebM first (48kHz full
+ *  quality at small size), then mp4/ogg, empty = browser default. */
+export function pickVoiceMimeType(): string {
+  const types = ['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg;codecs=opus','audio/ogg',''];
+  for (const t of types) {
+    try {
+      if (!t) return '';
+      if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t)) return t;
+    } catch { /* keep trying */ }
+  }
+  return '';
+}
+
+export function sniffAudioMime(bytes: Uint8Array): { mime: string; ext: string } {
+  if (bytes.length > 4 && bytes[0]===0x1a && bytes[1]===0x45 && bytes[2]===0xdf && bytes[3]===0xa3)
+    return { mime: 'audio/webm', ext: 'webm' };
+  if (bytes.length > 4 && bytes[0]===0x4f && bytes[1]===0x67 && bytes[2]===0x67 && bytes[3]===0x53)
+    return { mime: 'audio/ogg', ext: 'ogg' };
+  if (bytes.length >= 8 && bytes[4]===0x66 && bytes[5]===0x74 && bytes[6]===0x79 && bytes[7]===0x70)
+    return { mime: 'audio/mp4', ext: 'm4a' };
+  return { mime: 'audio/wav', ext: 'wav' };
+}
+
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < buf.length; i += 0x8000) {
+    binary += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
 export class VoiceAudioEngine {
   private ctx: AudioContext | null = null;
   private outputBoostNode: GainNode | null = null;
@@ -883,9 +905,9 @@ export class VoiceAudioEngine {
       gain.gain.value = this.volumeGain();
 
       const compressor = this.ctx.createDynamicsCompressor();
-      compressor.threshold.value = -12;
+      compressor.threshold.value = -18;
       compressor.knee.value = 16;
-      compressor.ratio.value = 10;
+      compressor.ratio.value = 3;
       compressor.attack.value = 0.002;
       compressor.release.value = 0.1;
 
@@ -1285,6 +1307,10 @@ export class VoiceAudioEngine {
       if (!ctx) return;
     }
     if (int16.length === 0) return;
+    // Drop duplicate/old chunks: a duplicated delivery (reconnect,
+    // double socket) otherwise plays the same audio twice in a row,
+    // stretching the voice into slow motion.
+    if (!shouldAcceptLiveSeq(seq, this.lastLiveSeq)) return;
 
     const buffer = ctx.createBuffer(1, int16.length, sampleRate);
     const channelData = buffer.getChannelData(0);
@@ -1315,7 +1341,7 @@ export class VoiceAudioEngine {
     } else if (seq > 0 && this.lastLiveSeq > 0 && seq > this.lastLiveSeq + 1) {
       // Packet loss: conceal the exact missing span (cap 3 chunks).
       discontinuity = true;
-      const missing = Math.min(seq - this.lastLiveSeq - 1, 3);
+      const missing = Math.min(seq - this.lastLiveSeq - 1, 1);
       for (let m = 0; m < missing; m++) {
         this.schedulePlc(ctx, this.nextPlayTime, 0.6 - m * 0.18);
         this.nextPlayTime += buffer.duration;
@@ -1338,7 +1364,7 @@ export class VoiceAudioEngine {
     const bufferedSec = this.nextPlayTime - now;
     source.playbackRate.value =
       bufferedSec > this.jitterTargetSec + 0.12 ? 1.02 :
-      bufferedSec < this.jitterTargetSec - 0.05 && bufferedSec > 0.02 ? 0.99 : 1;
+      1; // never stretch below 1.0 (slow-motion voice)
 
     const startAt = this.nextPlayTime;
     if (discontinuity) {
@@ -1421,14 +1447,21 @@ export class VoiceAudioEngine {
         // Makeup gain for faint clips: normalize peak toward 0.9, capped
         // at 4x so silence/noise is not blown up. The boost chain's
         // compressor still guards against distortion.
-        let peak = 0;
+        // Loudness-normalize to -16dBFS RMS (video evidence: clips
+        // played at mean -37dB, far too faint). Gain capped 4x,
+        // peak ceiling guards distortion.
+        let peak = 0; let sumSq = 0; let n = 0;
         const ch = decoded.getChannelData(0);
-        for (let i = 0; i < ch.length; i += 4) {
+        for (let i = 0; i < ch.length; i += 2) {
           const a = Math.abs(ch[i]);
           if (a > peak) peak = a;
+          sumSq += ch[i] * ch[i]; n++;
         }
+        const rms = n ? Math.sqrt(sumSq / n) : 0;
+        let makeupGain = rms > 0.003 ? Math.max(1, Math.min(4, 0.16 / rms)) : 1;
+        if (peak * makeupGain > 0.95) makeupGain = Math.max(1, 0.95 / Math.max(peak, 0.01));
         const makeup = ctx.createGain();
-        makeup.gain.value = peak > 0.02 ? Math.max(1, Math.min(1.5, 0.7 / peak)) : 1;
+        makeup.gain.value = makeupGain;
         src.connect(makeup);
         makeup.connect(this.outputBoostNode || ctx.destination);
         this.activeBufferSource = src;

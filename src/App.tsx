@@ -49,6 +49,9 @@ import {
   encodeWavBase64,
   normalizeClipChunks,
   normalizeRingToneId,
+  pickVoiceMimeType,
+  blobToBase64,
+  VOICE_SAMPLE_RATE,
   voiceEngine,
 } from './lib/audioEngine';
 import { isSenderMutedIn } from './lib/mute';
@@ -226,7 +229,7 @@ export default function App() {
   const lastLiveRxAtRef = useRef<Map<string, number>>(new Map());
   // Current incoming live session, for binary chunk frames (which carry
   // only a session hash + seq + PCM; identity comes from live:start).
-  const liveRxRef = useRef<{ sessionId: string; hash: number; senderId: string } | null>(null);
+  const liveRxRef = useRef<{ sessionId: string; hash: number; senderId: string; sampleRate?: number } | null>(null);
   // Live sessions (Direct Mic / Hold Speak) whose audio this device
   // already played live. The archive clip saved at session end carries
   // the same liveSessionId and must NOT auto-play again on this device.
@@ -299,6 +302,8 @@ export default function App() {
   const warmMicRef = useRef<{ stream: MediaStream; ctx: AudioContext; timer: number } | null>(null);
   const stoppingRef = useRef(false);
   const pcmChunksRef = useRef<Int16Array[]>([]);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedPartsRef = useRef<Blob[]>([]);
   const liveBatchRef = useRef<Int16Array[]>([]);
   const liveSeqRef = useRef(0);
   const recordStartRef = useRef(0);
@@ -912,7 +917,7 @@ export default function App() {
       setWsStatus(attempt === 0 ? 'connecting' : 'reconnecting');
 
       const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-      const ws = new WebSocket(`${proto}://${window.location.host}/ws?binaryLive=1`);
+      const ws = new WebSocket(`${proto}://${window.location.host}/ws?binaryLive=2`);
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
@@ -952,7 +957,7 @@ export default function App() {
                 if (oldest) heardLiveSessionsRef.current.delete(oldest);
               }
             }
-            voiceEngine.playLivePcm(frame.pcm, frame.seq, 16000);
+            voiceEngine.playLivePcm(frame.pcm, frame.seq, liveRxRef.current?.sampleRate || VOICE_SAMPLE_RATE);
           }
           return;
         }
@@ -1283,6 +1288,7 @@ export default function App() {
               sessionId: String(data.liveSessionId || ''),
               hash: liveSessionHash(String(data.liveSessionId || '')),
               senderId: String(data.senderId || ''),
+              sampleRate: Number(data.sampleRate) || 16000,
             };
             if (data.senderId !== authUserId) {
               if (!isSenderMuted(data.senderId) && !isQuietNow() && !busyModeRef.current) {
@@ -1852,6 +1858,7 @@ export default function App() {
           targetType: targetTypeRef.current,
           targetUserId: targetUserIdRef.current,
           channelCode: channelCodeRef.current,
+          sampleRate: VOICE_SAMPLE_RATE,
         })
       );
     }
@@ -1866,33 +1873,29 @@ export default function App() {
       }
       if (!recordingIntentRef.current) return;
 
-      // Reuse the warm mic (30s window) when available — this is what
-      // makes Hold Speak start instantly instead of cutting syllables.
+      // FRESH stream + context for EVERY recording. Warm-mic reuse
+      // made consecutive voices degrade (first perfect, next dull /
+      // slow): stale AEC/NS state and leftover graph nodes carried
+      // over. ChatBox opens a fresh stream per voice message too.
+      stopWarmMic();
       let stream: MediaStream;
       let ctx: AudioContext;
-      const warm = warmMicRef.current;
-      if (warm && warm.stream.getTracks().some((t) => t.readyState === 'live')) {
-        window.clearTimeout(warm.timer);
-        warmMicRef.current = null;
-        stream = warm.stream;
-        ctx = warm.ctx;
-        if (ctx.state === 'suspended') await ctx.resume();
-      } else {
-        stopWarmMic();
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            // Browser AGC OFF: CaptureProcessor runs its own slow AGC.
-            // Stacked AGCs pumped and squashed the voice.
-            autoGainControl: false,
-          },
-        });
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        ctx = new AudioCtx({ latencyHint: 'interactive' });
-      }
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          // Browser AGC ON (ChatBox-proven): the custom AGC/DSP stack
+          // squashed consecutive voices. Browser processing is tuned
+          // per-device (PC and phone) by the platform itself.
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      ctx = new AudioCtx({ latencyHint: 'interactive' });
+      if (ctx.state === 'suspended') await ctx.resume();
       if (!recordingIntentRef.current) {
         stream.getTracks().forEach((t) => t.stop());
         void ctx.close().catch(() => {});
@@ -1903,6 +1906,18 @@ export default function App() {
 
       const source = ctx.createMediaStreamSource(stream);
       sourceNodeRef.current = source;
+      // Parallel MediaRecorder (Opus/WebM 48kHz, ChatBox-standard)
+      // captures the clip at full quality; PCM path feeds live chunks
+      // + waveform. Fallback to PCM WAV if recorder unavailable.
+      recordedPartsRef.current = [];
+      mediaRecorderRef.current = null;
+      try {
+        const mime = pickVoiceMimeType();
+        const rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 64000 } : { audioBitsPerSecond: 64000 });
+        rec.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) recordedPartsRef.current.push(ev.data); };
+        rec.start(250);
+        mediaRecorderRef.current = rec;
+      } catch { mediaRecorderRef.current = null; }
       const captureSession = ++captureSessionRef.current;
       const capture = new CaptureProcessor(ctx.sampleRate);
 
@@ -1946,10 +1961,10 @@ export default function App() {
           let batchSamples = 0;
           for (const b of liveBatchRef.current) batchSamples += b.length;
 
-          // 320 samples = 20ms live chunks, binary WS frame (no
+          // 480 samples = 20ms live chunks at 24kHz, binary WS frame (no
           // base64/JSON): lower packetization latency, ~30% fewer
           // bytes than the old 30ms base64 JSON chunks.
-          if (batchSamples >= 320 && wsRef.current?.readyState === WebSocket.OPEN) {
+          if (batchSamples >= 480 && wsRef.current?.readyState === WebSocket.OPEN) {
             const merged = new Int16Array(batchSamples);
             let offset = 0;
             for (const b of liveBatchRef.current) {
@@ -2081,7 +2096,7 @@ export default function App() {
     }
 
     // Keep the mic warm 30s for an instant next press (not on cancel).
-    cleanupRecordingGraph(!cancel);
+    cleanupRecordingGraph(false);
     setIsRecording(false);
     setMicLevel(0);
     setRecordingMs(0);
@@ -2097,9 +2112,29 @@ export default function App() {
     // Loudness-normalize + trim dead air so every clip arrives at the
     // same perceived level and starts speaking immediately.
     const normalizedChunks = normalizeClipChunks(capturedChunks);
-    // Full-quality PCM WAV (user decision: quality first, size second).
-    // ADPCM decode stays for clips already sent in that format.
-    const audioBase64 = encodeWavBase64(normalizedChunks, 16000);
+    // Full-quality Opus clip from MediaRecorder (ChatBox-standard);
+    // PCM WAV 24kHz fallback where MediaRecorder is unavailable.
+    let audioBase64 = '';
+    let audioMime = '';
+    const rec = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (rec && rec.state !== 'inactive') {
+      const stopped = new Promise<void>((resolve) => { rec.onstop = () => resolve(); });
+      try { rec.stop(); } catch { /* already stopped */ }
+      await Promise.race([stopped, new Promise((r) => window.setTimeout(r, 800))]);
+    }
+    if (recordedPartsRef.current.length > 0) {
+      const blob = new Blob(recordedPartsRef.current, { type: rec?.mimeType || 'audio/webm' });
+      recordedPartsRef.current = [];
+      if (blob.size > 200) {
+        audioBase64 = await blobToBase64(blob);
+        audioMime = blob.type;
+      }
+    }
+    if (!audioBase64) {
+      audioBase64 = encodeWavBase64(normalizedChunks, VOICE_SAMPLE_RATE);
+      audioMime = 'audio/wav';
+    }
     const waveform = computeWaveformBars(normalizedChunks, 28);
     const msgId =
       typeof crypto !== 'undefined' && crypto.randomUUID
@@ -2113,6 +2148,7 @@ export default function App() {
       targetUserId: routeTargetId,
       durationMs: elapsedMs,
       audioBase64,
+      audioMime,
       kind: modeAtStop === 'note' ? 'voice' : 'live-archive',
       liveSessionId: modeAtStop === 'note' ? undefined : liveSessionIdRef.current || undefined,
       waveform,

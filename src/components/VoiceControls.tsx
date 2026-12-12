@@ -202,19 +202,6 @@ export function VoiceControls(props: VoiceControlsProps) {
         </p>
       )}
 
-      {txMode !== 'ring' && hasSelectedTarget && (
-        <div className="mb-2 flex items-center justify-center">
-          <button
-            type="button"
-            onClick={() => void handleSendTestVoiceClip()}
-            disabled={isUploading}
-            className="max-w-full px-3 py-1.5 rounded-xl border border-orange-500/40 bg-orange-500/10 text-xs font-bold text-orange-600 dark:text-orange-400 hover:bg-orange-500/25 active:scale-[0.98] transition-all cursor-pointer flex items-center gap-1.5 shadow-xs disabled:opacity-60"
-          >
-            <Send className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{isUploading ? 'Sending...' : '⚡ Send Test Voice (No Mic Needed)'}</span>
-          </button>
-        </div>
-      )}
 
       {/* Primary Focal Anchor */}
       {!hasSelectedTarget ? (

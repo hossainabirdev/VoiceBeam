@@ -153,13 +153,17 @@ class VoicePlaybackForegroundService : Service() {
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val hasMicPerm = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            val fgTypes = if (hasMicPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            } else {
+            // Playback service is mediaPlayback ONLY. Adding the
+            // microphone type here (started from background via FCM)
+            // triggered Android's while-in-use mic permission loop:
+            // "VoiceBeam should be granted Microphone access" popup
+            // even with permission granted. Capture happens in the
+            // foreground WebView and needs no mic FGS.
+            startForeground(
+                FG_NOTIFICATION_ID, notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+        } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
             }
             startForeground(FG_NOTIFICATION_ID, notification, fgTypes)
@@ -407,7 +411,8 @@ class VoicePlaybackForegroundService : Service() {
         val baseUrl = if (rawUrl.startsWith("http")) rawUrl else "$WORKER_ORIGIN$rawUrl"
         val resolvedUrl = baseUrl + (if (baseUrl.contains("?")) "&" else "?") + "fmt=adpcm"
         executor.execute {
-            val tmpFile = File(cacheDir, "incoming_clip_${System.currentTimeMillis()}.wav")
+            val ext = when { baseUrl.contains(".webm") -> "webm"; baseUrl.contains(".ogg") -> "ogg"; baseUrl.contains(".m4a") -> "m4a"; else -> "wav" }
+            val tmpFile = File(cacheDir, "incoming_clip_${System.currentTimeMillis()}.$ext")
             var conn: HttpURLConnection? = null
             try {
                 conn = (URL(resolvedUrl).openConnection() as HttpURLConnection).apply {

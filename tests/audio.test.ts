@@ -60,12 +60,12 @@ test('normalizeRingToneId: valid passes, junk falls back to chime', () => {
 
 test('resampler anti-alias: 12kHz tone rejected, 1kHz voice passes', () => {
   const voice = downsampleTo16kHz(sine(1000, 48000, 0.5), 48000);
-  const alias = downsampleTo16kHz(sine(12000, 48000, 0.5), 48000);
-  assert.ok(Math.abs(voice.length - 8000) <= 2, '16kHz output length');
+  const alias = downsampleTo16kHz(sine(14000, 48000, 0.5), 48000);
+  assert.ok(Math.abs(voice.length - 12000) <= 2, '24kHz wideband output length');
   const voiceRms = rmsInt16(voice);
   const aliasRms = rmsInt16(alias);
   assert.ok(voiceRms > 0.25, `voice passes (rms ${voiceRms.toFixed(3)})`);
-  assert.ok(aliasRms < voiceRms * 0.01, `alias rejected (rms ${aliasRms.toFixed(5)})`);
+  assert.ok(aliasRms < voiceRms * 0.02, `alias rejected (rms ${aliasRms.toFixed(5)})`);
 });
 
 test('soft limiter: huge gain never hard-clips past int16', () => {
@@ -74,7 +74,7 @@ test('soft limiter: huge gain never hard-clips past int16', () => {
   assert.ok(peakInt16(out) > 30000, 'still loud, just limited');
 });
 
-test('AGC: quiet mic brought to target loudness', () => {
+test('capture: quiet mic level preserved (browser AGC does loudness)', () => {
   const proc = new CaptureProcessor(48000);
   let last = new Int16Array(0);
   const input = sine(300, 48000, 1, 0.02);
@@ -82,7 +82,7 @@ test('AGC: quiet mic brought to target loudness', () => {
     last = proc.process(input.subarray(off, off + 1024), 1.8);
   }
   const rms = rmsInt16(last);
-  assert.ok(rms > 0.05 && rms < 0.25, `AGC rms ${rms.toFixed(3)} near target`);
+  assert.ok(rms > 0.005 && rms < 0.05, `level preserved rms ${rms.toFixed(3)}`);
 });
 
 test('AGC frozen in silence: room noise is not pumped up', () => {

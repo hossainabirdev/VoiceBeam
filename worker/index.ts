@@ -111,6 +111,7 @@ interface WsAttachment {
   isTalking: boolean;
   /** Client accepts binary live-chunk frames (no base64 JSON). */
   binaryLive?: boolean;
+  liveRate24?: boolean;
   /** Authorized live session, set once at ptt:start. Chunks relay on
    *  this cached authorization (revalidated every 5s) instead of
    *  running friend/member/block SQL queries for every 20ms chunk. */
@@ -120,6 +121,7 @@ interface WsAttachment {
     channelCode: string;
     sessionId: string;
     mode: 'live' | 'ptt';
+    sampleRate?: number;
     authorizedAt: number;
     seq: number;
     recipientIds: string[];
@@ -213,6 +215,14 @@ function transcodeAdpcmToPcmWav(b: Uint8Array): Uint8Array | null {
     }
   }
   return out.subarray(0, outPos);
+}
+
+
+function sniffClipMime(b: Uint8Array): { mime: string; ext: string } {
+  if (b.length > 4 && b[0]===0x1a && b[1]===0x45 && b[2]===0xdf && b[3]===0xa3) return { mime:'audio/webm', ext:'webm' };
+  if (b.length > 4 && b[0]===0x4f && b[1]===0x67 && b[2]===0x67 && b[3]===0x53) return { mime:'audio/ogg', ext:'ogg' };
+  if (b.length > 8 && b[4]===0x66 && b[5]===0x74 && b[6]===0x79 && b[7]===0x70) return { mime:'audio/mp4', ext:'m4a' };
+  return { mime:'audio/wav', ext:'wav' };
 }
 
 function fromBase64(b64: string): Uint8Array {
@@ -2064,12 +2074,31 @@ export class VoiceRelayDO extends DurableObject<Env> {
       hash ^= live.sessionId.charCodeAt(i);
       hash = Math.imul(hash, 0x01000193);
     }
-    const frame = new ArrayBuffer(9 + pcm.byteLength);
-    const view = new DataView(frame);
-    view.setUint8(0, 0x01);
-    view.setUint32(1, hash >>> 0, true);
-    view.setUint32(5, seq >>> 0, true);
-    new Uint8Array(frame, 9).set(pcm);
+    const senderRate = live.sampleRate || 16000;
+    const makeFrame = (bytes: Uint8Array) => {
+      const f = new ArrayBuffer(9 + bytes.byteLength);
+      const v = new DataView(f);
+      v.setUint8(0, 0x01);
+      v.setUint32(1, hash >>> 0, true);
+      v.setUint32(5, seq >>> 0, true);
+      new Uint8Array(f, 9).set(bytes);
+      return f;
+    };
+    const frame = makeFrame(pcm);
+    // Old binary clients assume 16kHz: downsample 24k->16k for them
+    // (3-sample average -> 2) so speed/pitch stay correct.
+    let frame16: ArrayBuffer | null = null;
+    if (senderRate === 24000) {
+      const src = new Int16Array(pcm.buffer, pcm.byteOffset, Math.floor(pcm.byteLength / 2));
+      const dst = new Int16Array(Math.floor((src.length * 2) / 3));
+      for (let i = 0; i < dst.length; i++) {
+        const pos = (i * 3) / 2;
+        const a = src[Math.floor(pos)] || 0;
+        const b = src[Math.min(src.length - 1, Math.floor(pos) + 1)] || 0;
+        dst[i] = Math.round((a + b) / 2);
+      }
+      frame16 = makeFrame(new Uint8Array(dst.buffer));
+    }
 
     let legacyJson: string | null = null;
     const recipientSet = new Set(live.recipientIds);
@@ -2083,7 +2112,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (!ratt || !recipientSet.has(ratt.userId)) continue;
       try {
         if (ratt.binaryLive) {
-          ws.send(frame);
+          ws.send(senderRate === 24000 && !ratt.liveRate24 && frame16 ? frame16 : frame);
         } else {
           if (!legacyJson) {
             let binary = '';
@@ -2099,7 +2128,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
               targetUserId: live.targetUserId,
               channelCode: live.channelCode,
               pcmBase64: btoa(binary),
-              sampleRate: 16000,
+              sampleRate: senderRate,
               seq,
             });
           }
@@ -2182,7 +2211,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
         displayName: account.display_name,
         channelCode: validChannel,
         isTalking: false,
-        binaryLive: url.searchParams.get('binaryLive') === '1',
+        binaryLive: ['1','2'].includes(url.searchParams.get('binaryLive') || ''),
+        liveRate24: url.searchParams.get('binaryLive') === '2',
       };
 
       this.ctx.acceptWebSocket(serverWs, [account.user_id]);
@@ -2445,10 +2475,10 @@ export class VoiceRelayDO extends DurableObject<Env> {
 
     if (pathname.startsWith('/api/audio/') && request.method === 'GET') {
       const filename = pathname.slice('/api/audio/'.length);
-      if (!/^[a-zA-Z0-9_-]+\.wav$/.test(filename)) {
+      if (!/^[a-zA-Z0-9_-]+\.(wav|webm|ogg|m4a)$/.test(filename)) {
         return new Response(null, { status: 400 });
       }
-      const msgId = filename.slice(0, -4);
+      const msgId = filename.replace(/\.(wav|webm|ogg|m4a)$/, '');
       const authAcc = await this.getAuthAccount(request);
       const clipSig = url.searchParams.get('clipSig') || '';
       const msg = this.sql
@@ -2480,12 +2510,15 @@ export class VoiceRelayDO extends DurableObject<Env> {
         const pcm = transcodeAdpcmToPcmWav(clipBytes);
         if (pcm) clipBytes = pcm;
       }
-      return new Response(toArrayBuffer(clipBytes), {
-        headers: {
-          'Content-Type': 'audio/wav',
-          'Cache-Control': 'private, no-store',
-        },
-      });
+      const sniffed = sniffClipMime(clipBytes);
+      const headers: Record<string, string> = {
+        'Content-Type': sniffed.mime,
+        'Cache-Control': 'private, no-store',
+      };
+      if (url.searchParams.get('download') === '1') {
+        headers['Content-Disposition'] = `attachment; filename="voicebeam-voice.${sniffed.ext}"`;
+      }
+      return new Response(toArrayBuffer(clipBytes), { headers });
     }
 
     // Authenticated routes below
@@ -3913,7 +3946,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           ? body.liveSessionId.slice(0, 80)
           : null;
       const durationMs = Math.min(300000, Math.max(200, Number(body.durationMs) || 1000));
-      const audioUrl = `/api/audio/${msgId}.wav`;
+      const audioUrl = `/api/audio/${msgId}.${sniffClipMime(audioBytes).ext}`;
 
       this.sql.exec(
         `INSERT INTO messages (id, channel_code, target_type, target_user_id, target_name, sender_id, sender_name, duration_ms, created_at, audio_url, kind, live_session_id, waveform)
@@ -4678,6 +4711,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         channelCode: activeChannel,
         sessionId: typeof data.liveSessionId === 'string' ? data.liveSessionId.slice(0, 80) : '',
         mode: liveMode,
+        sampleRate: Number(data.sampleRate) === 24000 ? 24000 : 16000,
         authorizedAt: Date.now(),
         seq: 0,
         recipientIds: this.liveRecipients(att.userId, targetType, activeChannel, targetUserId),
@@ -4697,6 +4731,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           targetUserId,
           channelCode: activeChannel,
           startedAt: Date.now(),
+          sampleRate: att.live.sampleRate || 16000,
         },
         { targetUserId, senderId: att.userId, excludeWs: ws }
       );
