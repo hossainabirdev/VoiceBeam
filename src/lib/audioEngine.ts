@@ -126,8 +126,128 @@ export function downsampleTo16kHz(
 }
 
 /**
+ * Speech clarity chain, capture-side so live chunks, saved clips,
+ * open-app playback and closed-app native playback all benefit from
+ * the same processed voice (no second EQ at clip-normalize time).
+ * Chain: mud cut (peaking -3dB @ 300Hz: boxiness/room boom out) ->
+ * presence boost (peaking +3dB @ 3kHz: consonants/intelligibility
+ * up) -> light de-esser (dynamic gain reduction only on the >5kHz
+ * band when sibilance is hot, so "s/sh" stops hissing) -> downward
+ * expander (background noise between words pushed down up to 12dB,
+ * voice untouched). Runs at input rate before AGC, so AGC measures
+ * the clarified voice and levels stay consistent.
+ */
+class Biquad {
+  private x1 = 0;
+  private x2 = 0;
+  private y1 = 0;
+  private y2 = 0;
+  constructor(
+    private readonly b0: number,
+    private readonly b1: number,
+    private readonly b2: number,
+    private readonly a1: number,
+    private readonly a2: number
+  ) {}
+  process(x: number): number {
+    const y =
+      this.b0 * x + this.b1 * this.x1 + this.b2 * this.x2 -
+      this.a1 * this.y1 - this.a2 * this.y2;
+    this.x2 = this.x1;
+    this.x1 = x;
+    this.y2 = this.y1;
+    this.y1 = y;
+    return y;
+  }
+}
+
+function peakingBiquad(
+  sampleRate: number,
+  freqHz: number,
+  gainDb: number,
+  q: number
+): Biquad {
+  const a = Math.pow(10, gainDb / 40);
+  const w0 = (2 * Math.PI * freqHz) / sampleRate;
+  const alpha = Math.sin(w0) / (2 * q);
+  const cos = Math.cos(w0);
+  const b0 = 1 + alpha * a;
+  const b1 = -2 * cos;
+  const b2 = 1 - alpha * a;
+  const a0 = 1 + alpha / a;
+  const a1 = -2 * cos;
+  const a2 = 1 - alpha / a;
+  return new Biquad(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
+}
+
+export class ClarityProcessor {
+  private readonly mudCut: Biquad;
+  private readonly presence: Biquad;
+  private readonly deessAlpha: number;
+  private deessLp = 0;
+  private deessEnv = 0;
+  private expEnv = 0;
+  private expGain = 1;
+  private readonly envAttack: number;
+  private readonly envRelease: number;
+  private readonly expRelease: number;
+
+  constructor(sampleRate: number) {
+    this.mudCut = peakingBiquad(sampleRate, 300, -3, 0.8);
+    this.presence = peakingBiquad(sampleRate, 3000, 3, 0.9);
+    // One-pole low-pass split at ~5kHz for the de-esser band.
+    this.deessAlpha = 1 - Math.exp((-2 * Math.PI * 5000) / sampleRate);
+    // Envelope: ~2ms attack, ~80ms release.
+    this.envAttack = 1 - Math.exp(-1 / (0.002 * sampleRate));
+    this.envRelease = 1 - Math.exp(-1 / (0.08 * sampleRate));
+    this.expRelease = 1 - Math.exp(-1 / (0.03 * sampleRate));
+  }
+
+  process(input: Float32Array): Float32Array {
+    const out = new Float32Array(input.length);
+    for (let i = 0; i < input.length; i++) {
+      let x = this.mudCut.process(input[i]);
+      x = this.presence.process(x);
+
+      // De-esser: split >5kHz band, reduce it only when hot.
+      this.deessLp += this.deessAlpha * (x - this.deessLp);
+      const hf = x - this.deessLp;
+      const hfAbs = Math.abs(hf);
+      this.deessEnv +=
+        (hfAbs > this.deessEnv ? this.envAttack : this.envRelease) *
+        (hfAbs - this.deessEnv);
+      // Above ~-26dBFS HF envelope, pull HF down (max -8dB).
+      let hfGain = 1;
+      if (this.deessEnv > 0.04) {
+        hfGain = Math.max(0.35, 0.04 / this.deessEnv);
+      }
+      x = this.deessLp + hf * hfGain;
+
+      // Downward expander: below ~-36dBFS envelope (background
+      // noise between words), attenuate smoothly up to -12dB.
+      // RMS envelope (peak envelope chatters open on noise spikes).
+      const sq = x * x;
+      this.expEnv +=
+        (sq > this.expEnv ? this.envAttack : this.expRelease) *
+        (sq - this.expEnv);
+      const envRms = Math.sqrt(this.expEnv);
+      let targetGain = 1;
+      if (envRms < 0.009) {
+        targetGain = Math.max(0.1, Math.pow(envRms / 0.009, 1.6));
+      }
+      // Smooth gain moves (fast open, slow close) — no chopping.
+      const coef = targetGain > this.expGain ? 0.008 : 0.004;
+      this.expGain += (targetGain - this.expGain) * coef;
+      out[i] = x * this.expGain;
+    }
+    return out;
+  }
+}
+
+/**
  * Stateful capture processor: one instance per recording session.
- * Chain: 70Hz high-pass (rumble/DC/handling noise out) -> slow AGC
+ * Chain: 70Hz high-pass (rumble/DC/handling noise out) -> clarity
+ * (mud cut, presence, de-esser, noise expander) -> slow AGC
  * (consistent voice level, no pumping; frozen in silence so room
  * noise is not pumped up) -> windowed-sinc resample to 16kHz with
  * filter history carried across chunks (no boundary artifacts).
@@ -145,6 +265,7 @@ export class CaptureProcessor {
   private readonly hpAlpha: number;
   private agcGain = 1;
   private agcInit = false;
+  private readonly clarity: ClarityProcessor;
 
   constructor(inputSampleRate: number) {
     this.inputRate = inputSampleRate;
@@ -154,6 +275,7 @@ export class CaptureProcessor {
     const rc = 1 / (2 * Math.PI * 70);
     const dt = 1 / inputSampleRate;
     this.hpAlpha = rc / (rc + dt);
+    this.clarity = new ClarityProcessor(inputSampleRate);
   }
 
   /**
@@ -175,6 +297,10 @@ export class CaptureProcessor {
     }
     this.hpPrevIn = prevIn;
     this.hpPrevOut = prevOut;
+
+    // Clarity chain before AGC measurement (see ClarityProcessor).
+    const clear = this.clarity.process(hp);
+    hp.set(clear);
 
     // Slow AGC toward target RMS. Target scales with user slider:
     // slider 1.8 (default) -> -19dBFS RMS voiced level.
