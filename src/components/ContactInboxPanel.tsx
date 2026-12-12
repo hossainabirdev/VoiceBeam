@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Ban,
+  Bell,
   BellOff,
   BellRing,
   Check,
@@ -1083,7 +1084,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                               <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">
                                 ·
                               </span>
-                              <span className="inline-flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400">
+                              <span className="inline-flex items-center gap-1 rounded-full bg-orange-500/15 dark:bg-orange-500/20 border border-orange-500/40 px-1.5 py-px font-bold text-orange-700 dark:text-orange-300">
                                 <BellOff className="w-3 h-3 shrink-0" />
                                 Muted · {formatMuteRemaining(mutedUntil, nowMs)}
                               </span>
@@ -1122,20 +1123,25 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
                       aria-label={
                         mutedUntil ? `Unmute @${u.userId}` : `Mute @${u.userId} voice`
                       }
+                      aria-pressed={Boolean(mutedUntil)}
                       title={
                         mutedUntil
-                          ? `Unmute @${u.userId}`
+                          ? `Muted · ${formatMuteRemaining(mutedUntil, nowMs)} — tap to unmute @${u.userId}`
                           : `Mute @${u.userId} voice (ring still plays)`
                       }
                       className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 disabled:opacity-60 ${
                         mutedUntil
-                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                          ? 'bg-orange-500 text-white shadow-sm hover:bg-orange-600'
                           : isMutePickerOpen
                             ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200'
-                            : 'text-zinc-400 hover:text-amber-600 dark:hover:text-amber-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                            : 'text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
                       }`}
                     >
-                      <BellOff className="w-3.5 h-3.5" />
+                      {mutedUntil ? (
+                        <BellOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Bell className="w-3.5 h-3.5" />
+                      )}
                     </button>
 
                     <button
