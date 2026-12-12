@@ -14,9 +14,12 @@ export default defineConfig(() => {
         strategies: 'injectManifest',
         srcDir: 'src',
         filename: 'sw.ts',
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         injectManifest: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,wav,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,svg,wav,woff,woff2}', 'pwa-192x192.png'],
+          // Dead AI-Studio images + large install icons must not bloat the
+          // precache (was 2.08MB); icons runtime-cache on first use instead.
+          globIgnores: ['**/assets/aistudio/**', 'pwa-512x512.png', 'pwa-maskable-512x512.png', 'apple-touch-icon.png'],
         },
         includeAssets: [
           'icon.svg',
@@ -34,6 +37,26 @@ export default defineConfig(() => {
           theme_color: '#09090b',
           background_color: '#09090b',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui'],
+          lang: 'en',
+          dir: 'ltr',
+          categories: ['social', 'utilities'],
+          shortcuts: [
+            {
+              name: 'Open VoiceBeam',
+              short_name: 'Open',
+              description: 'Open your voice inbox',
+              url: '/',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192' }],
+            },
+            {
+              name: 'Settings',
+              short_name: 'Settings',
+              description: 'Volume, quiet hours, busy mode and more',
+              url: '/?settings=1',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192' }],
+            },
+          ],
           orientation: 'portrait',
           start_url: '/',
           scope: '/',

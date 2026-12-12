@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="#FFFFFF">
+    <!-- VoiceBeam soundwave bars (notification small icon, monochrome) -->
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M3,10h2.4v4H3zM7.2,7h2.4v10H7.2zM11.4,4h2.4v16h-2.4zM15.6,7h2.4v10h-2.4zM19.8,10H22v4h-2.2z" />
+</vector>

@@ -22,6 +22,37 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
         const val NOTIFICATION_ID = 41001
         const val PREFS_NAME = "voicebeam_native_prefs"
         const val KEY_FCM_TOKEN = "fcm_token"
+        const val KEY_APP_FOREGROUND = "app_foreground"
+        const val KEY_FOREGROUND_AT = "app_foreground_at"
+        const val KEY_RECEIVED_VOLUME = "received_volume_percent"
+        const val KEY_PLAYED_IDS = "played_msg_ids"
+
+        /** True only while the activity is resumed (heartbeat-fresh). */
+        fun isAppForeground(context: Context): Boolean {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean(KEY_APP_FOREGROUND, false)) return false
+            val at = prefs.getLong(KEY_FOREGROUND_AT, 0L)
+            // Stale flag (crash/kill without onPause) must not silence
+            // closed-app playback: heartbeat refreshes every 10s.
+            return System.currentTimeMillis() - at < 25_000L
+        }
+
+        fun receivedVolumePercent(context: Context): Int {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getInt(KEY_RECEIVED_VOLUME, 85).coerceIn(0, 100)
+        }
+
+        /** Returns false if this id already played (retry/collapse dupe). */
+        fun claimPlayback(context: Context, msgId: String): Boolean {
+            if (msgId.isBlank()) return true
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val ids = prefs.getStringSet(KEY_PLAYED_IDS, emptySet())?.toMutableSet() ?: mutableSetOf()
+            if (ids.contains(msgId)) return false
+            ids.add(msgId)
+            while (ids.size > 100) ids.remove(ids.first())
+            prefs.edit().putStringSet(KEY_PLAYED_IDS, ids).apply()
+            return true
+        }
 
         fun ensureChannel(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -75,6 +106,12 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
             stopAndDismiss(msgId)
             return
         }
+
+        // Single-play: app OPEN (foreground) -> web layer plays once at
+        // normal volume; native must stay silent or it plays twice
+        // (second time very loud). App closed/hidden -> native plays.
+        if (isAppForeground(this)) return
+        if (!claimPlayback(this, msgId)) return
 
         ensureChannel(this)
         acquireShortWakeLock()
@@ -203,7 +240,8 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(R.drawable.ic_stat_voicebeam)
+                .setColor(0xFFF97316.toInt())
             .setContentTitle(senderName)
             .setContentText(contentText)
             .setCategory(NotificationCompat.CATEGORY_CALL)
@@ -236,7 +274,8 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setSmallIcon(R.drawable.ic_stat_voicebeam)
+                .setColor(0xFFF97316.toInt())
                 .setContentTitle(senderName)
                 .setContentText(if (isVoiceClip) "Voice message from @$senderId — tap to listen" else "Ring from @$senderId — tap to open")
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)

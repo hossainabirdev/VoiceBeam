@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="open_voicebeam"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="Open"
+        android:shortcutLongLabel="Open VoiceBeam">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="dev.hossainabir.voicebeam"
+            android:targetClass="dev.hossainabir.voicebeam.MainActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_settings"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="Settings"
+        android:shortcutLongLabel="VoiceBeam Settings">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="dev.hossainabir.voicebeam"
+            android:targetClass="dev.hossainabir.voicebeam.MainActivity">
+            <extra android:name="extra_action_type" android:value="open_settings" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>

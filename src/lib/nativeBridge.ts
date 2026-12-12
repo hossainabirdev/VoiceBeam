@@ -6,7 +6,7 @@ import type { VoiceTargetType } from '../types';
 export type RuntimePlatform = 'android' | 'ios' | 'web';
 
 export interface NativeIncomingActionPayload {
-  action: 'reply_live' | 'play_clip' | 'incoming_ring' | 'incoming_panic' | 'dismiss';
+  action: 'reply_live' | 'play_clip' | 'incoming_ring' | 'incoming_panic' | 'dismiss' | 'open_settings';
   msgId?: string;
   senderId?: string;
   senderName?: string;
@@ -25,6 +25,7 @@ export interface VoiceBeamNativePlugin {
   getVoipToken(): Promise<{ token: string | null }>;
   getPendingLaunchAction(): Promise<NativeIncomingActionPayload | null>;
   stopIncomingAlert(): Promise<void>;
+  setReceivedVolume(options: { percent: number }): Promise<void>;
   setKeepScreenOn(options: { enabled: boolean }): Promise<{ active: boolean }>;
   addListener(
     eventName: 'incomingVoiceAction',

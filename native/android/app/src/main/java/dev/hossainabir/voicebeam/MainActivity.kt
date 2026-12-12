@@ -11,12 +11,32 @@ class MainActivity : BridgeActivity() {
         registerPlugin(VoiceBeamNativePlugin::class.java)
         super.onCreate(savedInstanceState)
         handleVoiceLaunchIntent(intent)
+        handleDeepLink(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleVoiceLaunchIntent(intent)
+        handleDeepLink(intent)
+    }
+
+    /** Invite/channel/direct links: load the same URL the PWA would open. */
+    private fun handleDeepLink(intent: Intent?) {
+        val data = intent?.data ?: return
+        try {
+            val url = when (data.scheme) {
+                "https" -> data.toString()
+                "voicebeam" -> {
+                    val query = data.encodedQuery?.let { "?$it" } ?: ""
+                    "https://voicebeam.hossainabirdev.workers.dev/$query"
+                }
+                else -> return
+            }
+            bridge?.webView?.post { bridge?.webView?.loadUrl(url) }
+        } catch (_: Throwable) {
+            // Bad link must never crash startup; app opens normally instead.
+        }
     }
 
     private fun handleVoiceLaunchIntent(intent: Intent?) {

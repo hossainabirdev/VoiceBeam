@@ -10,7 +10,7 @@ No call screen. No answer button. The app stays where it is; the sound simply co
 like a speaker box in the room.
 
 🌐 **Live app:** https://voicebeam.hossainabirdev.workers.dev
-📱 **Android APK (v0.1.3):** https://github.com/hossainabirdev/VoiceBeam/releases/download/v0.1.3/VoiceBeam.apk
+📱 **Android APK (latest):** https://github.com/hossainabirdev/VoiceBeam/releases/latest/download/VoiceBeam.apk
 
 </div>
 
@@ -21,12 +21,17 @@ like a speaker box in the room.
 | | |
 |---|---|
 | 🆔 **Direct `@ID` routing** | Every user claims a unique `@ID`. Friends you accept can reach you directly — no phone numbers. |
-| 🔊 **Auto-pass voice** | Hold to speak, release to send. Your voice plays out of their speaker at max boost — app open, backgrounded, or fully closed. |
-| 🔔 **Ring Ping** | Send a ring instead of a voice. Six built-in tones — Soft Chime, Water Ripple, Air Breeze, Light Ping, Crystal Tap, Soft Doorbell — the selected tone plays once, loudly, then stops by itself. |
+| 🔊 **Auto-pass voice** | Hold to speak, release to send. Your voice plays out of their speaker — app open, backgrounded, or fully closed. Received volume is fully user-controlled and follows the phone volume. |
+| 🔔 **Ring Ping** | Send a ring instead of a voice. 20 short built-in tones — the selected tone plays once, then stops by itself. |
 | 🎙️ **Talk Live** | Real-time live voice streaming between two online devices. |
-| 👥 **Friends & channels** | Friend requests, a contact inbox, and group channels. |
-| 📥 **Voice inbox** | Every clip is saved — replay anything you missed. |
-| 🛡️ **Permission wizard** | Guided setup for notifications, autostart, battery and background-run permissions so closed-app wake-up actually works on strict OEM phones (Oppo/ColorOS, Xiaomi, Vivo…). |
+| 👥 **Friends & channels** | Friend requests, a contact inbox, private group channels with admin roles, join approval and listen-only mode. No public channels, ever. |
+| 🕐 **Disappearing voice** | A clip deletes itself after it is heard; all voice auto-removes after 24 hours. |
+| 🔇 **Mute, Busy, Quiet Hours** | Temporary per-friend mute (ring still rings), busy auto-reply, and scheduled quiet hours. |
+| 🚨 **Emergency button** | Optional. Hold to alert up to 5 contacts you chose — loud siren, overrides mute/busy/quiet. |
+| 🔗 **Invite links** | Signed friend and channel invite links that open straight in the app. |
+| 🛡️ **Block & report** | Block or report anyone; blocked users cannot reach you at all. |
+| 📥 **Voice inbox** | Missed clips wait in the inbox — for up to 24 hours, then they are gone. |
+| 🛡️ **Permission wizard** | Guided setup for notifications, autostart, battery and background-run permissions so closed-app wake-up actually works on strict OEM phones (Infinix, Samsung, Oppo/ColorOS, Xiaomi, Vivo…). |
 | 📲 **Web + Android** | Installable PWA for any browser, plus a native Android app (Capacitor) for true closed-app loud playback. |
 
 ## 🚀 How closed-app auto-pass works
@@ -39,12 +44,12 @@ flowchart LR
     A[📱 Sender<br/>hold to speak / ring] -->|WebSocket / HTTPS| B[☁️ Cloudflare Worker<br/>VoiceRelayDO]
     B -->|app open: WebSocket| C[🔊 Instant playback]
     B -->|app closed: FCM high-priority<br/>data push| D[🤖 Android foreground<br/>service]
-    D --> E[🔊 Selected tone / voice clip<br/>auto-plays at max volume]
+    D --> E[🔊 Selected tone / voice clip<br/>auto-plays at your set volume]
 ```
 
 1. **App open** → voice streams over WebSocket and plays instantly.
 2. **App closed** → the Worker sends a high-priority, data-only FCM push. A native Kotlin
-   foreground service wakes up, boosts the speaker, and plays the voice clip or the selected
+   foreground service wakes up and plays the voice clip or the selected
    ring tone once — no call UI, no tap needed. Closed-app delivery lands in about 1–2 seconds.
 
 ## 🧱 Tech stack
@@ -135,13 +140,14 @@ For closed-app wake-up, the phone must let VoiceBeam run in the background. The 
 - **Web/PWA:** with the tab closed you get a notification only — browsers cannot auto-play audio.
 - **Force-stop:** if the user force-stops the app, Android blocks FCM wake-up until it is opened again.
 - **Google Play services required** for FCM delivery; Android 8+ for the APK.
-- **Internet required** on both sides. Pushes expire after 60 seconds offline
-  (the clip still waits in the inbox).
+- **Internet required** on both sides. Voice pushes live up to 5 minutes offline
+  (the clip still waits in the inbox for 24 hours).
 
 ## 🗺️ Roadmap
 
-- [ ] Token heartbeat — self-healing push registration
-- [ ] Quiet hours & per-friend mute
+- [x] Token heartbeat — self-healing push registration
+- [x] Quiet hours & per-friend mute
+- [ ] Hardware PTT button / Bluetooth
 - [ ] iOS VoIP push + CallKit
 - [ ] Play Store release
 
@@ -151,6 +157,8 @@ Built by **Abir Hossain** — [@hossainabirdev](https://github.com/hossainabirde
 
 <div align="center">
 
-*Direct @ID routing · Max speaker boost · Offline push wake-up*
+*Direct @ID routing · Your volume, your control · Offline push wake-up*
+
+© 2026 Abir Hossain
 
 </div>

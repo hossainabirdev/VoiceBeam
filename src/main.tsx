@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import { isNativeCapacitor } from './lib/nativeBridge';
 import App from './App.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 
 if (typeof document !== 'undefined') {
@@ -46,9 +47,20 @@ if (typeof document !== 'undefined') {
 // closed-app wake, and the app loads live from the server URL. Registering the
 // SW inside the Capacitor WebView is dead weight, so skip it there.
 if (!isNativeCapacitor()) {
-  registerSW({
+  const updateSW = registerSW({
     immediate: true,
+    onNeedRefresh() {
+      // App shows a "new version" banner; reloading is the user's choice,
+      // never a surprise mid-voice.
+      (window as unknown as { __vbUpdateSW?: () => Promise<void> }).__vbUpdateSW =
+        () => updateSW(true);
+      window.dispatchEvent(new CustomEvent('voicebeam:update-available'));
+    },
   });
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>
+);

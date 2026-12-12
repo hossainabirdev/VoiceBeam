@@ -12,7 +12,6 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
-import android.media.audiofx.LoudnessEnhancer
 import android.os.Handler
 import android.os.Looper
 import android.os.Build
@@ -64,7 +63,6 @@ class VoicePlaybackForegroundService : Service() {
     private var savedMusicVolume: Int? = null
     private var savedAlarmVolume: Int? = null
     private var savedMode: Int? = null
-    private var loudnessEnhancer: LoudnessEnhancer? = null
     private var currentMsgId: String = ""
     private var currentTargetType: String = "direct"
 
@@ -134,9 +132,20 @@ class VoicePlaybackForegroundService : Service() {
         )
 
         val notification = NotificationCompat.Builder(this, VoiceBeamMessagingService.CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(R.drawable.ic_stat_voicebeam)
+            .setColor(0xFFF97316.toInt())
             .setContentTitle(if (isVoiceClip) "Voice from $senderName" else "Ring from $senderName")
-            .setContentText("VoiceBeam loud audio path active")
+            .setContentText("Playing through your speaker")
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    this, 202,
+                    Intent(this, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setSilent(true)
@@ -183,9 +192,17 @@ class VoicePlaybackForegroundService : Service() {
             .build()
     }
 
+    /**
+     * Closed-app volume = phone volume x user setting. The stream is NOT
+     * forced to max anymore: lowering phone volume lowers VoiceBeam, and
+     * the Received Voice Volume slider (default 85% = phone volume level)
+     * scales it. Emergency uses at least 90%. Previous stream volume is
+     * saved and restored after playback.
+     */
     private fun boostSpeakerAndAcquireFocus(
         useRingStream: Boolean,
-        forceAlarmStream: Boolean = false
+        forceAlarmStream: Boolean = false,
+        isEmergency: Boolean = false
     ): Boolean {
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (savedMode == null) savedMode = am.mode
@@ -193,25 +210,36 @@ class VoicePlaybackForegroundService : Service() {
         @Suppress("DEPRECATION")
         am.isSpeakerphoneOn = true
 
-        // Voice clips always use the alarm stream: on many phones the media
-        // stream is capped quieter (faint closed-app voice), while alarm is
-        // the loudest path and bypasses silent/DND like a real alarm.
+        // Voice clips use the alarm stream so silent/DND does not swallow
+        // them, but its VOLUME now follows phone media volume x setting.
         val useAlarm = forceAlarmStream || shouldUseAlarmStream(am)
-        // Raise every stream playback could land on to max; previous values
-        // are saved once and restored in restoreAudioState().
-        if (savedAlarmVolume == null) savedAlarmVolume = am.getStreamVolume(AudioManager.STREAM_ALARM)
-        if (savedRingVolume == null) savedRingVolume = am.getStreamVolume(AudioManager.STREAM_RING)
-        if (savedMusicVolume == null) savedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        for (stream in intArrayOf(
-            AudioManager.STREAM_ALARM,
-            AudioManager.STREAM_RING,
-            AudioManager.STREAM_MUSIC
-        )) {
-            try {
-                am.setStreamVolume(stream, am.getStreamMaxVolume(stream), 0)
-            } catch (_: Throwable) {
-                // DND policy restricted; alarm attributes still attempt bypass where OEM permits
-            }
+        val stream = when {
+            useAlarm -> AudioManager.STREAM_ALARM
+            useRingStream -> AudioManager.STREAM_RING
+            else -> AudioManager.STREAM_MUSIC
+        }
+        val userPercent = VoiceBeamMessagingService.receivedVolumePercent(this)
+        val effectivePercent = if (isEmergency) maxOf(userPercent, 90) else userPercent
+        // Phone volume reference: current media volume fraction.
+        val musicMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val phoneFraction = am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / musicMax
+        // 85% setting = exactly phone volume; 100% = slightly above (capped).
+        val factor = effectivePercent / 85f
+        val streamMax = am.getStreamMaxVolume(stream).coerceAtLeast(1)
+        val target = Math.round(streamMax * phoneFraction * factor).coerceIn(0, streamMax)
+
+        when (stream) {
+            AudioManager.STREAM_ALARM ->
+                if (savedAlarmVolume == null) savedAlarmVolume = am.getStreamVolume(stream)
+            AudioManager.STREAM_RING ->
+                if (savedRingVolume == null) savedRingVolume = am.getStreamVolume(stream)
+            else ->
+                if (savedMusicVolume == null) savedMusicVolume = am.getStreamVolume(stream)
+        }
+        try {
+            am.setStreamVolume(stream, target, 0)
+        } catch (_: Throwable) {
+            // DND policy restricted; playback attributes still attempt bypass
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -259,7 +287,7 @@ class VoicePlaybackForegroundService : Service() {
     private fun playSelectedToneOnce(toneId: String, loopForLiveCall: Boolean = false) {
         val myGen = playbackGen.incrementAndGet()
         stopPlaybackOnly()
-        val useAlarm = boostSpeakerAndAcquireFocus(useRingStream = true)
+        val useAlarm = boostSpeakerAndAcquireFocus(useRingStream = true, isEmergency = toneId.lowercase() == "emergency")
         startShortAlertVibration()
 
         try {
@@ -285,7 +313,6 @@ class VoicePlaybackForegroundService : Service() {
                     true
                 }
                 prepare()
-                attachLoudnessBoost(this)
                 if (playbackGen.get() == myGen) {
                     start()
                 } else {
@@ -335,7 +362,7 @@ class VoicePlaybackForegroundService : Service() {
                 }
                 conn.inputStream.use { input ->
                     FileOutputStream(tmpFile).use { output ->
-                        input.copyTo(output)
+                        input.copyTo(output, 32768)
                     }
                 }
 
@@ -366,8 +393,7 @@ class VoicePlaybackForegroundService : Service() {
                         true
                     }
                     prepare()
-                    attachLoudnessBoost(this)
-                    if (playbackGen.get() == myGen) {
+                        if (playbackGen.get() == myGen) {
                         start()
                     } else {
                         tmpFile.delete()
@@ -412,20 +438,6 @@ class VoicePlaybackForegroundService : Service() {
         } else {
             @Suppress("DEPRECATION")
             getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-        }
-    }
-
-    /** +12 dB loudness enhancement on the player's audio session. */
-    private fun attachLoudnessBoost(player: MediaPlayer) {
-        try {
-            loudnessEnhancer?.release()
-            loudnessEnhancer = LoudnessEnhancer(player.audioSessionId).apply {
-                setTargetGain(1200)
-                enabled = true
-            }
-        } catch (_: Throwable) {
-            // Some OEMs reject audio effects; stream max + alarm path remain.
-            loudnessEnhancer = null
         }
     }
 
@@ -477,12 +489,6 @@ class VoicePlaybackForegroundService : Service() {
     }
 
     private fun stopPlaybackOnly() {
-        try {
-            loudnessEnhancer?.release()
-        } catch (_: Throwable) {
-            // ignore
-        }
-        loudnessEnhancer = null
         try {
             mediaPlayer?.stop()
         } catch (_: Throwable) {

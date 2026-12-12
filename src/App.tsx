@@ -29,8 +29,14 @@ import { AuthScreen } from './components/AuthScreen';
 import { ContactInboxPanel } from './components/ContactInboxPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { PermissionWizard } from './components/PermissionWizard';
-import { SettingsModal, type LastFcmSendStatus } from './components/SettingsModal';
+import type { LastFcmSendStatus } from './components/SettingsModal';
+
+const PermissionWizard = React.lazy(() =>
+  import('./components/PermissionWizard').then((m) => ({ default: m.PermissionWizard }))
+);
+const SettingsModal = React.lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
 import { VoiceMessageRow } from './components/VoiceMessageRow';
 import { useTheme } from './hooks/useTheme';
 import { useWebPush } from './hooks/useWebPush';
@@ -43,12 +49,13 @@ import {
 } from './lib/nativeBridge';
 import { hasCompletedInitialPermissions } from './lib/permissions';
 import {
+  CaptureProcessor,
   RING_TONES,
   computeWaveformBars,
   createTestVoiceWavBase64,
-  downsampleTo16kHz,
   encodeWavBase64,
   int16ToBase64,
+  normalizeClipChunks,
   normalizeRingToneId,
   voiceEngine,
 } from './lib/audioEngine';
@@ -236,12 +243,18 @@ export default function App() {
     }
   });
   const [dismissedPushBanner, setDismissedPushBanner] = useState(false);
-  const [boostLevel, setBoostLevel] = useState<number>(() => {
+  // Received Voice Volume 0-100% (default 85). One setting governs every
+  // playback path: open app, closed app (synced to native storage), PWA.
+  const [receivedVolume, setReceivedVolume] = useState<number>(() => {
     try {
-      const saved = Number(localStorage.getItem('voicebeam_boost'));
-      return saved >= 1 && saved <= 3.5 ? saved : 3.5;
+      const raw = localStorage.getItem('voicebeam_received_volume');
+      if (raw !== null) {
+        const saved = Number(raw);
+        if (saved >= 0 && saved <= 100) return Math.round(saved);
+      }
+      return 85;
     } catch {
-      return 3.5;
+      return 85;
     }
   });
   const [autoClearPlayed, setAutoClearPlayed] = useState(true);
@@ -263,7 +276,16 @@ export default function App() {
     return params.get('play');
   });
 
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(
+    () => new URLSearchParams(window.location.search).get('settings') === '1'
+  );
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+
+  useEffect(() => {
+    const onUpdate = () => setUpdateAvailable(true);
+    window.addEventListener('voicebeam:update-available', onUpdate);
+    return () => window.removeEventListener('voicebeam:update-available', onUpdate);
+  }, []);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [forceWizardOpen, setForceWizardOpen] = useState(false);
   const [wizardDoneForUser, setWizardDoneForUser] = useState(false);
@@ -280,6 +302,26 @@ export default function App() {
   const lastMicUiRef = useRef(0);
   const lastLiveRxAtRef = useRef<Map<string, number>>(new Map());
   const playedPushIdsRef = useRef<Set<string>>(new Set());
+  // Single-play guard: the same voice/ring/panic can arrive via WS, web
+  // push (SW) and native FCM. Whichever path claims the id first plays;
+  // every other path stays silent. This kills the double-play.
+  const claimPlayback = (key: string | undefined | null): boolean => {
+    if (!key) return true;
+    if (playedPushIdsRef.current.has(key)) return false;
+    playedPushIdsRef.current.add(key);
+    if (playedPushIdsRef.current.size > 300) {
+      const oldest = playedPushIdsRef.current.values().next().value;
+      if (oldest) playedPushIdsRef.current.delete(oldest);
+    }
+    return true;
+  };
+  // In the APK with the app hidden/closed, native FCM playback is the one
+  // that sounds — web must not also play. App open (visible): web plays
+  // once at normal volume and native stays silent (foreground flag).
+  const nativeWillPlay = (): boolean =>
+    isNativeCapacitor() &&
+    typeof document !== 'undefined' &&
+    document.visibilityState === 'hidden';
   const clearedIdsRef = useRef<Set<string>>(
     (() => {
       try {
@@ -346,13 +388,17 @@ export default function App() {
   }, [lockStandby]);
 
   useEffect(() => {
-    voiceEngine.setLoudnessBoost(boostLevel);
+    voiceEngine.setReceivedVolume(receivedVolume);
     try {
-      localStorage.setItem('voicebeam_boost', String(boostLevel));
+      localStorage.setItem('voicebeam_received_volume', String(receivedVolume));
     } catch {
       // ignore storage quota
     }
-  }, [boostLevel]);
+    // Keep native (closed-app) playback at the same user-chosen level.
+    if (isNativeCapacitor()) {
+      void VoiceBeamNative.setReceivedVolume({ percent: receivedVolume }).catch(() => {});
+    }
+  }, [receivedVolume]);
 
   useEffect(() => {
     autoClearRef.current = autoClearPlayed;
@@ -617,8 +663,9 @@ export default function App() {
       }
 
       if (payload.type === 'sw:incoming-panic') {
+        if (!claimPlayback(payload.msgId ? `panic:${payload.msgId}` : null)) return;
         navigator.vibrate?.([400, 100, 400, 100, 400, 100, 600]);
-        void voiceEngine.playEmergencyTone();
+        if (!nativeWillPlay()) void voiceEngine.playEmergencyTone();
         setIncomingPanic({
           senderId: payload.senderId || '',
           senderName: payload.senderName || 'Friend',
@@ -627,10 +674,11 @@ export default function App() {
       }
 
       if (payload.type === 'sw:incoming-ring') {
+        if (!claimPlayback(payload.msgId ? `ring:${payload.msgId}` : null)) return;
         const toneId = normalizeRingToneId(payload.toneId);
         if (!isQuietNow()) {
           navigator.vibrate?.([220, 70, 220, 70, 220]);
-          void voiceEngine.playRingBell(toneId);
+          if (!nativeWillPlay()) void voiceEngine.playRingBell(toneId);
         }
         const tType: VoiceTargetType = payload.targetType === 'channel' ? 'channel' : 'direct';
         setIncomingRing({
@@ -718,6 +766,7 @@ export default function App() {
       ) {
         const msgId = payload.msgId;
         playedPushIdsRef.current.add(msgId);
+        if (nativeWillPlay()) return; // native FCM plays it closed-app
         setPlayingId(msgId);
         setPlayProgress(0);
         const prep = audioArmedRef.current
@@ -767,6 +816,10 @@ export default function App() {
 
     return initNativeBridge({
       onIncomingAction: (payload) => {
+        if (payload.action === 'open_settings') {
+          setSettingsOpen(true);
+          return;
+        }
         if (payload.action === 'dismiss') {
           setIncomingRing(null);
           voiceEngine.stopAudioPlayback();
@@ -797,6 +850,7 @@ export default function App() {
         }
 
         if (payload.action === 'incoming_panic') {
+          if (!claimPlayback(payload.msgId ? `panic:${payload.msgId}` : null)) return;
           navigator.vibrate?.([400, 100, 400, 100, 400, 100, 600]);
           setIncomingPanic({
             senderId: payload.senderId || '',
@@ -815,7 +869,9 @@ export default function App() {
             channelCode: payload.channelCode,
             toneId,
           });
-          if (!isQuietNow()) void voiceEngine.playRingBell(toneId);
+          if (!isQuietNow() && claimPlayback(payload.msgId ? `ring:${payload.msgId}` : null)) {
+            void voiceEngine.playRingBell(toneId);
+          }
           return;
         }
 
@@ -1172,12 +1228,13 @@ export default function App() {
 
           if (data.type === 'panic:alert') {
             if (data.senderId && data.senderId !== authUserId) {
+              if (!claimPlayback(data.msgId ? `panic:${data.msgId}` : null)) return;
               navigator.vibrate?.([400, 100, 400, 100, 400, 100, 600]);
               setIncomingPanic({
                 senderId: data.senderId,
                 senderName: data.senderName || data.senderId,
               });
-              void voiceEngine.playEmergencyTone();
+              if (!nativeWillPlay()) void voiceEngine.playEmergencyTone();
               void refreshFriends();
             }
             return;
@@ -1282,6 +1339,7 @@ export default function App() {
               // Busy mode: ring lands silently too; sender already got
               // the busy auto-reply from the server.
               if (busyModeRef.current) return;
+              if (!claimPlayback(data.msgId ? `ring:${data.msgId}` : null)) return;
               const toneId = normalizeRingToneId(data.toneId);
               if (!isQuietNow()) navigator.vibrate?.([180, 70, 180]);
               setIncomingRing({
@@ -1292,7 +1350,7 @@ export default function App() {
                 toneId,
                 toneLabel: typeof data.toneLabel === 'string' ? data.toneLabel : undefined,
               });
-              if (!isQuietNow()) void voiceEngine.playRingBell(toneId);
+              if (!isQuietNow() && !nativeWillPlay()) void voiceEngine.playRingBell(toneId);
               void refreshFriends();
             }
             return;
@@ -1322,13 +1380,19 @@ export default function App() {
 
             const heardLiveRecently =
               Date.now() - (lastLiveRxAtRef.current.get(incoming.senderId) || 0) < 6000;
+            if (nativeWillPlay() && incoming.senderId !== authUserId) {
+              // Native closed-app playback owns this clip; don't replay
+              // it from the missed-alert path when the app reopens.
+              playedPushIdsRef.current.add(incoming.id);
+            }
 
             if (
               incoming.senderId !== authUserId &&
               !isSenderMuted(incoming.senderId) &&
               !isQuietNow() &&
               !busyModeRef.current &&
-              (incoming.kind === 'voice' || !heardLiveRecently)
+              (incoming.kind === 'voice' || !heardLiveRecently) &&
+              !nativeWillPlay()
             ) {
               navigator.vibrate?.([240, 70, 240, 70, 280]);
               setIncomingAlert(incoming);
@@ -1703,7 +1767,9 @@ export default function App() {
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: true,
+          // Browser AGC OFF: CaptureProcessor runs its own slow AGC.
+          // Stacked AGCs pumped and squashed the voice.
+          autoGainControl: false,
         },
       });
       if (!recordingIntentRef.current) {
@@ -1715,11 +1781,14 @@ export default function App() {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
+      const ctx = new AudioCtx({ latencyHint: 'interactive' });
       recordCtxRef.current = ctx;
 
       const source = ctx.createMediaStreamSource(stream);
-      const processor = ctx.createScriptProcessor(2048, 1, 1);
+      // 1024-sample capture buffer (~21ms at 48kHz, was 2048/~43ms):
+      // halves capture latency; still large enough for low-end phones.
+      const processor = ctx.createScriptProcessor(1024, 1, 1);
+      const capture = new CaptureProcessor(ctx.sampleRate);
       processorRef.current = processor;
 
       pcmChunksRef.current = [];
@@ -1763,7 +1832,7 @@ export default function App() {
           setMicLevel(Math.min(1, peak * 2.2));
         }
 
-        const downsampled = downsampleTo16kHz(input, ctx.sampleRate, sentGainRef.current);
+        const downsampled = capture.process(input, sentGainRef.current);
 
         pcmChunksRef.current.push(downsampled);
         if (txModeRef.current === 'live' && pcmChunksRef.current.length > 1400) {
@@ -1775,7 +1844,9 @@ export default function App() {
           let batchSamples = 0;
           for (const b of liveBatchRef.current) batchSamples += b.length;
 
-          if (batchSamples >= 960 && wsRef.current?.readyState === WebSocket.OPEN) {
+          // 480 samples = 30ms live chunks (was 960/60ms): sent
+          // immediately over WS, halves stream packetization latency.
+          if (batchSamples >= 480 && wsRef.current?.readyState === WebSocket.OPEN) {
             const merged = new Int16Array(batchSamples);
             let offset = 0;
             for (const b of liveBatchRef.current) {
@@ -1881,8 +1952,11 @@ export default function App() {
       return;
     }
 
-    const audioBase64 = encodeWavBase64(capturedChunks, 16000);
-    const waveform = computeWaveformBars(capturedChunks, 28);
+    // Loudness-normalize + trim dead air so every clip arrives at the
+    // same perceived level and starts speaking immediately.
+    const normalizedChunks = normalizeClipChunks(capturedChunks);
+    const audioBase64 = encodeWavBase64(normalizedChunks, 16000);
+    const waveform = computeWaveformBars(normalizedChunks, 28);
     const msgId =
       typeof crypto !== 'undefined' && crypto.randomUUID
         ? crypto.randomUUID()
@@ -1940,6 +2014,11 @@ export default function App() {
   useEffect(() => {
     if (!authUser) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        setSettingsOpen(false);
+        setUpdateAvailable(false);
+        return;
+      }
       if (e.code !== 'Space' || e.repeat) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -2838,10 +2917,10 @@ export default function App() {
     await startRecording();
   };
 
-  const cycleBoostLevel = () => {
-    const next = boostLevel <= 1.6 ? 2.5 : boostLevel <= 2.6 ? 3.5 : 1.5;
-    setBoostLevel(next);
-    voiceEngine.setLoudnessBoost(next);
+  const cycleReceivedVolume = () => {
+    const next = receivedVolume < 60 ? 85 : receivedVolume < 95 ? 100 : 50;
+    setReceivedVolume(next);
+    voiceEngine.setReceivedVolume(next);
     void voiceEngine.playLoudTestTone();
   };
 
@@ -2870,6 +2949,13 @@ export default function App() {
 
   if (forceWizardOpen || !wizardDoneForUser) {
     return (
+      <React.Suspense
+        fallback={
+          <div className="flex min-h-dvh items-center justify-center bg-zinc-50 text-sm font-semibold text-zinc-500 dark:bg-zinc-950 dark:text-zinc-400">
+            Loading setup…
+          </div>
+        }
+      >
       <PermissionWizard
         userId={authUser.userId}
         onSubscribeWebPush={subscribePush}
@@ -2878,6 +2964,7 @@ export default function App() {
           setForceWizardOpen(false);
         }}
       />
+      </React.Suspense>
     );
   }
 
@@ -3160,6 +3247,41 @@ export default function App() {
                   type="button"
                   onClick={() => setDismissedPushBanner(true)}
                   aria-label="Dismiss closed-app alerts prompt"
+                  className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-200 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* New version banner (PWA update) */}
+          {updateAvailable && (
+            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-orange-500/50 bg-orange-50 dark:bg-orange-500/15 px-4 py-3 flex items-center justify-between gap-3" role="status">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-orange-950 dark:text-orange-100 truncate">
+                  New VoiceBeam version available
+                </p>
+                <p className="text-xs text-orange-700 dark:text-orange-300/90">
+                  Reload when you are ready — nothing is lost
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fn = (window as unknown as { __vbUpdateSW?: () => Promise<void> }).__vbUpdateSW;
+                    if (fn) void fn();
+                    else window.location.reload();
+                  }}
+                  className="min-h-[36px] rounded-xl bg-orange-500 px-3.5 text-xs font-bold text-white hover:bg-orange-600 active:scale-[0.97] transition-all cursor-pointer"
+                >
+                  Reload
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUpdateAvailable(false)}
+                  aria-label="Dismiss update notice"
                   className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-200 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -3504,11 +3626,11 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={cycleBoostLevel}
-                title="Switch speaker loudness mode"
+                onClick={cycleReceivedVolume}
+                title="Received voice volume — tap to change"
                 className="min-h-[40px] px-2.5 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-950/90 text-xs font-mono font-semibold text-orange-600 dark:text-orange-400 hover:bg-zinc-50 dark:hover:bg-zinc-800 active:scale-[0.96] transition-all cursor-pointer whitespace-nowrap shrink-0"
               >
-                {boostLevel >= 3.4 ? 'Max' : boostLevel >= 2.4 ? 'Loud' : 'Norm'}
+                {receivedVolume}%
               </button>
 
               <button
@@ -3874,6 +3996,8 @@ export default function App() {
         </section>
       </main>
 
+      {settingsOpen && (
+        <React.Suspense fallback={null}>
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
@@ -3882,10 +4006,10 @@ export default function App() {
         channelCode={channelCode}
         theme={theme}
         onSetTheme={setTheme}
-        boostLevel={boostLevel}
-        onChangeBoost={(lvl) => {
-          setBoostLevel(lvl);
-          voiceEngine.setLoudnessBoost(lvl);
+        receivedVolume={receivedVolume}
+        onChangeReceivedVolume={(pct) => {
+          setReceivedVolume(pct);
+          voiceEngine.setReceivedVolume(pct);
         }}
         sentGain={sentGain}
         onChangeSentGain={setSentGain}
@@ -3941,6 +4065,8 @@ export default function App() {
         onSaveEmergencyContacts={handleSaveEmergencyContacts}
         onFriendsChanged={() => void refreshFriends()}
       />
+        </React.Suspense>
+      )}
 
       {/* Invite link prompt (friend / channel) */}
       {pendingInvite &&

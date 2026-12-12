@@ -110,3 +110,17 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Keyboard focus must always be visible (desktop PWA / switch access). */
+:focus-visible {
+  outline: 2px solid #f97316;
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* Narrow-phone safety: nothing may widen the page past the viewport. */
+html,
+body {
+  overflow-x: clip;
+  max-width: 100%;
+}
