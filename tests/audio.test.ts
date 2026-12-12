@@ -133,8 +133,8 @@ test('live binary frame: encode header + decode roundtrip', () => {
   const pcm = new Int16Array([100, -200, 300, -400]);
   const frame = encodeLiveChunkFrame(pcm);
   const view = new DataView(frame);
-  assert.equal(view.getUint8(0), 0x01);
-  assert.equal(frame.byteLength, 1 + pcm.byteLength);
+  assert.equal(view.getUint8(0), 0x02);
+  assert.equal(frame.byteLength, 5 + pcm.byteLength);
 
   const hash = liveSessionHash('session-abc');
   const down = new ArrayBuffer(9 + pcm.byteLength);

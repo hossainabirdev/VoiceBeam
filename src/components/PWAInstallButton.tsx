@@ -38,8 +38,8 @@ export const PWAInstallButton: React.FC = () => {
         className="min-h-[38px] sm:min-h-[42px] flex items-center gap-1.5 rounded-xl bg-orange-500 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.97] transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-sm shadow-orange-500/20"
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
-        <span className="min-[375px]:hidden">Install</span>
-        <span className="hidden min-[375px]:inline">Install App</span>
+        <span className="min-[375px]:hidden">Web App</span>
+        <span className="hidden min-[375px]:inline">Install Web App</span>
       </button>
 
       {showGuide && (
@@ -57,7 +57,7 @@ export const PWAInstallButton: React.FC = () => {
                   <Smartphone className="w-4 h-4 text-orange-500" />
                 </div>
                 <h3 className="font-display text-lg font-bold">
-                  Install VoiceBeam App
+                  Install VoiceBeam Web App
                 </h3>
               </div>
               <button

@@ -100,7 +100,7 @@ test('live PCM framing + sequence monotonicity prevent slow-motion & double-play
   const hash = liveSessionHash(session);
   const pcm = new Int16Array([120, -240, 1200, -1400, 4000, -4000]);
   const txFrame = encodeLiveChunkFrame(pcm);
-  assert.equal(new Uint8Array(txFrame)[0], 0x01);
+  assert.equal(new Uint8Array(txFrame)[0], 0x02);
 
   const rxBuf = new ArrayBuffer(9 + pcm.byteLength);
   const dv = new DataView(rxBuf);

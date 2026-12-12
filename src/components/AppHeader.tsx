@@ -1,8 +1,8 @@
 import React from 'react';
-import { Clock, Download, Moon, Settings, Sun, User } from 'lucide-react';
+import { Clock, Moon, Settings, Sun, User } from 'lucide-react';
 import { VoiceBeamMark } from './AcousticVisuals';
 import { PWAInstallButton } from './PWAInstallButton';
-import { isNativeCapacitor } from '../lib/nativeBridge';
+import { ApkDownloadButton } from './ApkDownloadButton';
 import type { QueuedSend } from '../lib/offlineQueue';
 import type { ThemeMode } from '../hooks/useTheme';
 
@@ -40,19 +40,7 @@ export const AppHeader = React.memo(function AppHeader(props: AppHeaderProps) {
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <PWAInstallButton />
 
-          {!isNativeCapacitor() && (
-            <a
-              href="https://github.com/hossainabirdev/VoiceBeam/releases/latest/download/VoiceBeam.apk"
-              target="_blank"
-              rel="noreferrer"
-              aria-label="Download Android APK"
-              title="Download Android APK"
-              className="min-h-[38px] min-w-[38px] sm:min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-              <span className="hidden sm:inline">Download Android APK</span>
-            </a>
-          )}
+          <ApkDownloadButton />
 
           <button
             type="button"

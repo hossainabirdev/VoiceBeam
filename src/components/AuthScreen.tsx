@@ -5,6 +5,7 @@ import type { AuthUser } from '../types';
 import type { ThemeMode } from '../hooks/useTheme';
 import { VoiceBeamMark } from './AcousticVisuals';
 import { PWAInstallButton } from './PWAInstallButton';
+import { ApkDownloadButton } from './ApkDownloadButton';
 
 interface AuthScreenProps {
   onAuthenticated: (user: AuthUser) => void;
@@ -89,6 +90,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton />
+            <ApkDownloadButton />
             <button
               type="button"
               onClick={onToggleTheme}

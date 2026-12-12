@@ -4743,15 +4743,26 @@ export class VoiceRelayDO extends DurableObject<Env> {
       // Binary live chunk: [0x01][PCM int16 LE]. Routing/authorization
       // come from the ptt:start session cached in the attachment.
       const bytes = new Uint8Array(message);
-      if (bytes.byteLength < 3 || bytes[0] !== 0x01 || !att.live) return;
+      if (bytes.byteLength < 3 || (bytes[0] !== 0x01 && bytes[0] !== 0x02) || !att.live) return;
       if (!this.revalidateLive(att)) {
         att.live = undefined;
         att.isTalking = false;
         ws.serializeAttachment(att);
         return;
       }
-      const seq = ++att.live.seq;
-      this.relayLiveChunk(ws, att, bytes.subarray(1), seq);
+      if (bytes[0] === 0x02) {
+        // Frame v2: sender seq in-band, stateless relay.
+        if (bytes.byteLength < 7) return;
+        const seq = new DataView(message).getUint32(1, true);
+        att.live.seq = Math.max(att.live.seq, seq);
+        this.relayLiveChunk(ws, att, bytes.subarray(5), seq);
+      } else {
+        // Old client frame v1: counter in attachment must be
+        // serialized back or it resets to 1 on every chunk.
+        const seq = ++att.live.seq;
+        ws.serializeAttachment(att);
+        this.relayLiveChunk(ws, att, bytes.subarray(1), seq);
+      }
       return;
     }
 
@@ -4906,6 +4917,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       }
       const seq = Math.max(++att.live.seq, Number(data.seq) || 0);
       att.live.seq = seq;
+      ws.serializeAttachment(att);
       this.relayLiveChunk(ws, att, pcm, seq);
       return;
     }

@@ -752,11 +752,14 @@ export function liveSessionHash(sessionId: string): number {
  * JSON, no base64 (+33% bytes and encode cost) per 20ms chunk.
  * Worker -> client: [0x01][sessionHash u32 LE][seq u32 LE][PCM...].
  */
-export function encodeLiveChunkFrame(pcm: Int16Array): ArrayBuffer {
-  const buf = new ArrayBuffer(1 + pcm.byteLength);
+export function encodeLiveChunkFrame(pcm: Int16Array, seq = 0): ArrayBuffer {
+  // Frame v2: [0x02][seq u32 LE][PCM]. Sender seq travels in-band so
+  // the worker relay is stateless (attachment copies reset counters).
+  const buf = new ArrayBuffer(5 + pcm.byteLength);
   const view = new DataView(buf);
-  view.setUint8(0, 0x01);
-  new Uint8Array(buf, 1).set(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+  view.setUint8(0, 0x02);
+  view.setUint32(1, seq >>> 0, true);
+  new Uint8Array(buf, 5).set(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
   return buf;
 }
 

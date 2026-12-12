@@ -239,6 +239,7 @@ export default function App() {
   const pingTimerRef = useRef<number | null>(null);
   const sentRingTimerRef = useRef<number | null>(null);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+  const wakeLockDesiredRef = useRef(false);
   const audioArmedRef = useRef(audioArmed);
   const lockStandbyRef = useRef(lockStandby);
   const autoClearRef = useRef(autoClearPlayed);
@@ -797,6 +798,18 @@ export default function App() {
     window.addEventListener('pointerdown', ensureUnlocked);
     window.addEventListener('keydown', ensureUnlocked);
     const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        // Wake lock auto-releases when hidden; re-acquire if user wanted it.
+        if (wakeLockDesiredRef.current && !wakeLockRef.current) {
+          const nav = navigator as unknown as { wakeLock?: { request: (t: 'screen') => Promise<{ release: () => Promise<void>; addEventListener: (e: string, f: () => void) => void }> } };
+          void nav.wakeLock?.request('screen').then((sentinel) => {
+            sentinel.addEventListener('release', () => { wakeLockRef.current = null; setWakeLockActive(false); });
+            wakeLockRef.current = sentinel;
+            setWakeLockActive(true);
+          }).catch(() => {});
+        }
+        flushPendingMissedAlerts();
+      }
       if (document.visibilityState === 'visible' && audioArmedRef.current && !voiceEngine.isReady()) {
         void voiceEngine.unlockContext().then(() => {
           flushPendingMissedAlerts();
@@ -957,6 +970,13 @@ export default function App() {
         return;
       }
 
+      if (payload.type === 'sw:play-voice' && !payload.audioUrl && payload.msgId) {
+        // Notification tap with no playable URL: play from inbox once
+        // messages load (missed-clip path, valid within 24h).
+        unmarkPlayedId(payload.msgId);
+        setPendingPlayId(payload.msgId);
+        return;
+      }
       if (payload.type === 'sw:play-voice' && payload.audioUrl) {
         const playKey = payload.msgId || 'push-clip';
         if (payload.msgId) markPlayedId(payload.msgId);
@@ -1955,6 +1975,7 @@ export default function App() {
     }
 
     if (wakeLockActive && wakeLockRef.current) {
+      wakeLockDesiredRef.current = false;
       try {
         await wakeLockRef.current.release();
       } catch {
@@ -1964,6 +1985,7 @@ export default function App() {
       setWakeLockActive(false);
       return;
     }
+    wakeLockDesiredRef.current = true;
 
     const nav = navigator as unknown as {
       wakeLock?: {
@@ -2343,7 +2365,7 @@ export default function App() {
         let pos = 0;
         while (pos + 480 <= merged.length) {
           liveSeqRef.current++;
-          wsRef.current.send(encodeLiveChunkFrame(merged.subarray(pos, pos + 480)));
+          wsRef.current.send(encodeLiveChunkFrame(merged.subarray(pos, pos + 480), liveSeqRef.current));
           pos += 480;
         }
         liveBatchRef.current = pos < merged.length ? [merged.subarray(pos)] : [];
@@ -2510,7 +2532,7 @@ export default function App() {
         while (pos < merged.length) {
           const take = Math.min(960, merged.length - pos);
           liveSeqRef.current++;
-          wsRef.current.send(encodeLiveChunkFrame(merged.subarray(pos, pos + take)));
+          wsRef.current.send(encodeLiveChunkFrame(merged.subarray(pos, pos + take), liveSeqRef.current));
           pos += take;
         }
       }
