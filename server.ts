@@ -2798,20 +2798,21 @@ async function startServer() {
       res.json({ ok: true, deleted: false });
       return;
     }
-    if (row.targetUserId !== account.userId) {
+    if (row.senderId === account.userId || row.targetUserId !== account.userId) {
       res.status(403).json({ error: 'Only the receiver can clear this voice.' });
       return;
     }
-    store.messages.splice(idx, 1);
+    const heardAt = (row as { heardAt?: number }).heardAt || Date.now();
+    (row as { heardAt?: number }).heardAt = heardAt;
     persistStore();
     pruneAudioFiles();
     broadcastTargeted(
       'direct',
       '',
-      { type: 'voice:deleted', id: msgId },
+      { type: 'voice:heard', id: msgId, heardAt },
       { targetUserId: row.targetUserId, senderId: row.senderId }
     );
-    res.json({ ok: true, deleted: true });
+    res.json({ ok: true, deleted: true, heardAt });
   });
 
   app.post('/api/voice/ping', requireAuth, async (req: AuthedRequest, res) => {

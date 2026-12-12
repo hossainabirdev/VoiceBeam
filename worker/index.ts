@@ -52,6 +52,7 @@ type MessageRow = {
   audio_url: string;
   kind: 'voice' | 'live-archive';
   live_session_id?: string | null;
+  heard_at?: number | null;
   waveform: string;
 };
 
@@ -101,6 +102,7 @@ interface VoiceMessageRecord {
   audioUrl: string;
   kind: 'voice' | 'live-archive';
   liveSessionId?: string;
+  heardAt?: number;
   waveform: number[];
 }
 
@@ -1032,6 +1034,11 @@ export class VoiceRelayDO extends DurableObject<Env> {
     } catch {
       // column already present
     }
+    try {
+      this.sql.exec('ALTER TABLE messages ADD COLUMN heard_at INTEGER');
+    } catch {
+      // column already present
+    }
   }
 
   private getTargetPushTokens(
@@ -1754,6 +1761,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       audioUrl: r.audio_url,
       kind: r.kind,
       liveSessionId: r.live_session_id || undefined,
+      heardAt: r.heard_at || undefined,
       waveform,
     };
   }
@@ -1825,6 +1833,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       .reverse();
 
     return rows
+      .filter((r) => !(r.heard_at && r.target_user_id === userId))
       .filter((r) => this.canUserAccessMessage(userId, r))
       .slice(-60)
       .map((r) => this.rowToMessage(r));
@@ -4239,21 +4248,28 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (row.target_type !== 'direct') {
         return Response.json({ ok: true, deleted: false });
       }
-      if (row.target_user_id !== account.user_id) {
+      if (row.sender_id === account.user_id || row.target_user_id !== account.user_id) {
         return Response.json(
           { error: 'Only the receiver can clear this voice.' },
           { status: 403 }
         );
       }
-      this.sql.exec('DELETE FROM messages WHERE id = ?', msgId);
+      // Audio disappears immediately; the row stays as a heard
+      // tombstone so the sender sees Delivered -> Heard. The 24h
+      // cleanup removes the row. Receiver never sees it again
+      // (filtered in getMessagesForUser + voice:heard event).
+      const heardAt = row.heard_at || Date.now();
+      if (!row.heard_at) {
+        this.sql.exec('UPDATE messages SET heard_at = ? WHERE id = ?', heardAt, msgId);
+      }
       this.sql.exec('DELETE FROM audio_clips WHERE id = ?', msgId);
       this.broadcastTargeted(
         'direct',
         '',
-        { type: 'voice:deleted', id: msgId },
+        { type: 'voice:heard', id: msgId, heardAt },
         { targetUserId: row.target_user_id || undefined, senderId: row.sender_id }
       );
-      return Response.json({ ok: true, deleted: true });
+      return Response.json({ ok: true, deleted: true, heardAt });
     }
 
     if (pathname === '/api/voice/ping' && request.method === 'POST') {

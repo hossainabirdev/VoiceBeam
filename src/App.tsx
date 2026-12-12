@@ -69,6 +69,7 @@ import {
   type QueuedLiveTask,
 } from './lib/voiceQueue';
 import { isSenderMutedIn } from './lib/mute';
+import { canAutoClearAfterPlay, isReceiverOfDirectClip } from './lib/disappearing';
 import type {
   AuthUser,
   ChannelInvite,
@@ -538,9 +539,9 @@ export default function App() {
     (msg: { id: string; targetType: VoiceTargetType; senderId: string; targetUserId?: string }) => {
       const me = authUserRef.current;
       if (!me) return;
-      if (msg.targetType !== 'direct') return;
-      if (msg.senderId === me.userId) return;
-      if (msg.targetUserId && msg.targetUserId !== me.userId) return;
+      // Receiver-only, explicit target match: sender click/replay and
+      // routing-less payloads can never delete the clip.
+      if (!isReceiverOfDirectClip(me.userId, msg)) return;
       setMessages((prev) => prev.filter((m) => m.id !== msg.id));
       setIncomingAlert((curr) => (curr?.id === msg.id ? null : curr));
       void apiFetch('/api/voice/heard', {
@@ -632,7 +633,11 @@ export default function App() {
               setPlayProgress(0);
               setIncomingAlert((curr) => (curr?.id === msg.id ? null : curr));
               deleteHeardRef.current(msg);
-              if (task.clearAfter && autoClearRef.current) {
+              if (
+                task.clearAfter &&
+                autoClearRef.current &&
+                canAutoClearAfterPlay(authUserRef.current?.userId, msg)
+              ) {
                 markClearedRef.current(msg.id);
               }
               coordinator.completeClip(msg.id);
@@ -846,7 +851,11 @@ export default function App() {
           setPlayProgress(0);
           markPlayedId(message.id);
           deleteHeardDirectClip(message);
-          if (clearAfter && autoClearRef.current) {
+          if (
+            clearAfter &&
+            autoClearRef.current &&
+            canAutoClearAfterPlay(authUserRef.current?.userId, message)
+          ) {
             markClipCleared(message.id);
           }
           trafficRef.current?.completeClip(message.id);
@@ -1003,9 +1012,19 @@ export default function App() {
                   id: payload.msgId,
                   targetType: payload.targetType === 'channel' ? 'channel' : 'direct',
                   senderId: payload.senderId,
+                  targetUserId: authUser.userId,
                 });
               }
-              if (autoClearRef.current && payload.msgId) {
+              if (
+                autoClearRef.current &&
+                payload.msgId &&
+                payload.senderId &&
+                canAutoClearAfterPlay(authUser.userId, {
+                  targetType: payload.targetType === 'channel' ? 'channel' : 'direct',
+                  senderId: payload.senderId,
+                  targetUserId: authUser.userId,
+                })
+              ) {
                 markClipCleared(payload.msgId);
               }
             },
@@ -1045,6 +1064,7 @@ export default function App() {
                 id: msgId,
                 targetType: payload.targetType === 'channel' ? 'channel' : 'direct',
                 senderId: payload.senderId,
+                targetUserId: authUser.userId,
               });
             }
           }
@@ -1163,9 +1183,19 @@ export default function App() {
                     id: payload.msgId,
                     targetType: payload.targetType === 'channel' ? 'channel' : 'direct',
                     senderId: payload.senderId,
+                    targetUserId: authUser.userId,
                   });
                 }
-                if (autoClearRef.current && payload.msgId) {
+                if (
+                  autoClearRef.current &&
+                  payload.msgId &&
+                  payload.senderId &&
+                  canAutoClearAfterPlay(authUser.userId, {
+                    targetType: payload.targetType === 'channel' ? 'channel' : 'direct',
+                    senderId: payload.senderId,
+                    targetUserId: authUser.userId,
+                  })
+                ) {
                   markClipCleared(payload.msgId);
                 }
               },
@@ -1330,7 +1360,9 @@ export default function App() {
             const incomingMsgs = (Array.isArray(data.messages) ? data.messages : []) as VoiceMessage[];
             setMessages(
               autoClearRef.current
-                ? incomingMsgs.filter((m) => !clearedIdsRef.current.has(m.id))
+                ? incomingMsgs.filter(
+                    (m) => m.senderId === authUserId || !clearedIdsRef.current.has(m.id)
+                  )
                 : incomingMsgs
             );
 
@@ -1503,6 +1535,19 @@ export default function App() {
             return;
           }
 
+          if (data.type === 'voice:heard' && data.id) {
+            trafficRef.current?.removeClip(data.id);
+            setMessages((prev) =>
+              prev
+                .filter((m) => !(m.id === data.id && m.senderId !== authUserId))
+                .map((m) =>
+                  m.id === data.id ? { ...m, heardAt: data.heardAt || Date.now() } : m
+                )
+            );
+            setIncomingAlert((curr) => (curr?.id === data.id ? null : curr));
+            return;
+          }
+
           if (data.type === 'voice:deleted' && data.id) {
             trafficRef.current?.removeClip(data.id);
             setMessages((prev) => prev.filter((m) => m.id !== data.id));
@@ -1514,7 +1559,9 @@ export default function App() {
             const incomingMsgs = (Array.isArray(data.messages) ? data.messages : []) as VoiceMessage[];
             setMessages(
               autoClearRef.current
-                ? incomingMsgs.filter((m) => !clearedIdsRef.current.has(m.id))
+                ? incomingMsgs.filter(
+                    (m) => m.senderId === authUserId || !clearedIdsRef.current.has(m.id)
+                  )
                 : incomingMsgs
             );
             return;

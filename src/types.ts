@@ -117,6 +117,7 @@ export interface VoiceMessage {
   // was recorded from, so a receiver who already heard it live does not
   // hear the clip copy auto-play again.
   liveSessionId?: string;
+  heardAt?: number;
   waveform: number[];
 }
 
