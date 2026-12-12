@@ -2228,6 +2228,42 @@ export default function App() {
     }
   };
 
+  const handleDeleteAccount = async (
+    password: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await apiFetch('/api/auth/delete-account', {
+        method: 'POST',
+        body: JSON.stringify({ password }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) return { ok: false, error: data.error || 'Could not delete account.' };
+    } catch {
+      return { ok: false, error: 'Network error. Check connection and try again.' };
+    }
+    // Account is gone server-side: clear local state like a logout.
+    voiceEngine.disableBackgroundSession();
+    setAudioArmed(false);
+    void unregisterNativePushToken().catch(() => {});
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith('voicebeam')) localStorage.removeItem(key);
+      }
+    } catch { /* storage unavailable */ }
+    urlParamsHandledRef.current = false;
+    setSettingsOpen(false);
+    setAuthUser(null);
+    setMessages([]);
+    setFriends([]);
+    setIncomingRequests([]);
+    setOutgoingRequests([]);
+    setChannels([]);
+    setChannelCode('');
+    setTargetUserId('');
+    setMobilePane('inbox');
+    return { ok: true };
+  };
+
   const handleLogout = async () => {
     if (isRecordingRef.current) {
       await stopAndSendRecording(true);
@@ -4241,6 +4277,7 @@ export default function App() {
           void handleUpdateProfile(nextName, nextBio, nextColor);
         }}
         onLogout={() => void handleLogout()}
+        onDeleteAccount={handleDeleteAccount}
         onSubscribeWebPush={subscribePush}
         onOpenPermissionWizard={() => {
           setSettingsOpen(false);

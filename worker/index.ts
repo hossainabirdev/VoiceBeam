@@ -2188,6 +2188,68 @@ export class VoiceRelayDO extends DurableObject<Env> {
       );
     }
 
+    // Account + data deletion (Play / GDPR requirement). Password-confirmed,
+    // irreversible. Deletes the account and all data tied to it; channels the
+    // user created are deleted with their messages. Abuse reports filed
+    // ABOUT the user are retained for safety review (disclosed in Privacy).
+    if (pathname === '/api/auth/delete-account' && request.method === 'POST') {
+      const acc = await this.getAuthAccount(request);
+      if (!acc) return Response.json({ error: 'Not signed in' }, { status: 401 });
+      const body = (await request.json().catch(() => ({}))) as { password?: string };
+      if (typeof body.password !== 'string' || body.password.length > 128) {
+        return Response.json({ error: 'Enter your password to confirm deletion.' }, { status: 400 });
+      }
+      const delKey = `delete-account:${this.clientIp(request)}:${acc.user_id}`;
+      if (this.rateLimitExceeded(delKey, 5, 15 * 60 * 1000)) return this.tooMany();
+      if (!(await verifyPassword(body.password, acc.password_hash))) {
+        this.checkRateLimit(delKey, 5, 15 * 60 * 1000);
+        return Response.json({ error: 'Incorrect password.' }, { status: 401 });
+      }
+      const uid = acc.user_id;
+      const ownedChannels = this.sql
+        .exec<{ code: string }>('SELECT code FROM channels WHERE creator_id = ?', uid)
+        .toArray().map((r) => r.code);
+      // Voice clips + messages: sent by, sent to, or in channels they created.
+      this.sql.exec(
+        `DELETE FROM audio_clips WHERE id IN (
+           SELECT id FROM messages WHERE sender_id = ? OR target_user_id = ?
+           OR channel_code IN (SELECT code FROM channels WHERE creator_id = ?))`,
+        uid, uid, uid
+      );
+      this.sql.exec(
+        `DELETE FROM messages WHERE sender_id = ? OR target_user_id = ?
+         OR channel_code IN (SELECT code FROM channels WHERE creator_id = ?)`,
+        uid, uid, uid
+      );
+      for (const code of ownedChannels) {
+        this.sql.exec('DELETE FROM channel_members WHERE channel_code = ?', code);
+        this.sql.exec('DELETE FROM channel_requests WHERE channel_code = ?', code);
+        this.sql.exec('DELETE FROM channels WHERE code = ?', code);
+      }
+      this.sql.exec('DELETE FROM channel_members WHERE user_id = ?', uid);
+      this.sql.exec('DELETE FROM channel_requests WHERE user_id = ? OR invited_by = ?', uid, uid);
+      this.sql.exec('DELETE FROM friendships WHERE from_id = ? OR to_id = ?', uid, uid);
+      this.sql.exec('DELETE FROM mutes WHERE user_id = ? OR muted_id = ?', uid, uid);
+      this.sql.exec('DELETE FROM blocks WHERE blocker_id = ? OR blocked_id = ?', uid, uid);
+      this.sql.exec('DELETE FROM emergency_contacts WHERE user_id = ? OR contact_id = ?', uid, uid);
+      this.sql.exec('DELETE FROM emergency_settings WHERE user_id = ?', uid);
+      this.sql.exec('DELETE FROM quiet_hours WHERE user_id = ?', uid);
+      this.sql.exec('DELETE FROM busy_mode WHERE user_id = ?', uid);
+      this.sql.exec('DELETE FROM push_tokens WHERE user_id = ?', uid);
+      this.sql.exec('DELETE FROM subscriptions WHERE user_id = ?', uid);
+      this.sql.exec('DELETE FROM sent_dedupe WHERE user_id = ?', uid);
+      this.sql.exec('DELETE FROM reports WHERE reporter_id = ?', uid);
+      this.sql.exec('DELETE FROM rate_limits WHERE key LIKE ?', `%:${uid}`);
+      this.sql.exec('DELETE FROM accounts WHERE user_id = ?', uid);
+      for (const ws of this.ctx.getWebSockets(uid)) {
+        try { ws.close(1000, 'Account deleted'); } catch { /* already closed */ }
+      }
+      return Response.json(
+        { ok: true },
+        { headers: { 'Set-Cookie': this.buildSessionCookieHeader(request, '', 0) } }
+      );
+    }
+
     if (pathname.startsWith('/api/audio/') && request.method === 'GET') {
       const filename = pathname.slice('/api/audio/'.length);
       if (!/^[a-zA-Z0-9_-]+\.wav$/.test(filename)) {

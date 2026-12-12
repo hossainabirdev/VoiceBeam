@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_open_short">Open</string>
+    <string name="shortcut_open_long">Open VoiceBeam</string>
+    <string name="shortcut_settings_short">Settings</string>
+    <string name="shortcut_settings_long">VoiceBeam Settings</string>
+</resources>

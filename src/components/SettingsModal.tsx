@@ -78,6 +78,7 @@ interface SettingsModalProps {
   avatarColor?: string;
   onSaveProfile: (displayName: string, bio?: string, avatarColor?: string) => void;
   onLogout: () => void;
+  onDeleteAccount: (password: string) => Promise<{ ok: boolean; error?: string }>;
   onSubscribeWebPush?: () => Promise<boolean>;
   onOpenPermissionWizard?: () => void;
   quietHours: QuietHoursSettings;
@@ -149,6 +150,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   avatarColor = '',
   onSaveProfile,
   onLogout,
+  onDeleteAccount,
   onSubscribeWebPush,
   onOpenPermissionWizard,
   quietHours,
@@ -181,6 +183,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [emergencySaving, setEmergencySaving] = useState(false);
   const [emergencyError, setEmergencyError] = useState<string | null>(null);
   const [emergencySaved, setEmergencySaved] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const isNative = isNativeCapacitor();
 
@@ -975,6 +981,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Hold for Emergency alerts only these chosen friends (max 5) —
                 even if they muted you or it is quiet hours.
               </p>
+                <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+                  Emergency alerts go to your chosen friends only — this is not an
+                  emergency service and delivery is not guaranteed. In a real
+                  emergency, call 999 (Bangladesh) or your local emergency number.
+                </p>
               {friends.length === 0 ? (
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
                   Add an accepted friend first, then choose them here.
@@ -1124,6 +1135,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300 space-y-1.5">
                   <p>VoiceBeam lets accepted friends speak or ring directly out of your phone speaker — like a speaker box in the room. No call screen for voice or ring; it plays once, loudly, then stops.</p>
                   <p>Every user gets equal treatment: the same features, limits, and rules apply to all accounts, with no special privileges for anyone.</p>
+                  <p>Open-source components: Lucide icons (ISC License), React, Vite, Tailwind CSS, and Capacitor (MIT License); fonts DM Sans, Plus Jakarta Sans, and JetBrains Mono (SIL Open Font License). VoiceBeam itself is proprietary — see Terms.</p>
                 </div>
               )}
               {aboutOpen === 'privacy' && (
@@ -1133,7 +1145,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <p><strong>Encryption:</strong> traffic is encrypted in transit (HTTPS/WSS). VoiceBeam is not end-to-end encrypted — clips pass through the server briefly so closed-app push delivery works.</p>
                   <p><strong>Push:</strong> closed-app alerts use Google Firebase Cloud Messaging (Android) or Web Push. Only alert data is sent, never your password.</p>
                   <p><strong>No ads, no tracking, no selling data.</strong> Block and report tools are built in; reports are stored for safety review.</p>
-                  <p><strong>Your control:</strong> mute, busy mode, quiet hours, and blocking decide who can reach your speaker. To delete your account and data, contact the developer via GitHub.</p>
+                  <p><strong>Hosting &amp; processors:</strong> VoiceBeam runs on Cloudflare (hosting and storage). Closed-app alerts use Google Firebase Cloud Messaging or Web Push. Fonts load from Google Fonts. These providers process data only to deliver the service.</p>
+                  <p><strong>What we never collect:</strong> no location, no contacts list, no microphone access except when you record or speak live, no advertising ID, no analytics or tracking cookies. Your password is stored only as a secure hash.</p>
+                  <p><strong>Retention:</strong> voice auto-deletes as above. Account, friend, channel, and settings data stays until you delete your account. Abuse reports about an account may be kept for safety review even after that account is deleted.</p>
+                  <p><strong>Your control:</strong> mute, busy mode, quiet hours, and blocking decide who can reach your speaker.</p>
+                  <p><strong>Delete your account:</strong> Settings → Delete Account permanently deletes your account, voice clips, friends, channels you created, settings, and push tokens. This cannot be undone.</p>
+                  <p><strong>Age:</strong> VoiceBeam is for users aged 13 or older (16 or older where local law requires it). It is not directed at children.</p>
+                  <p><strong>Contact:</strong> privacy or legal questions — developer Abir Hossain via GitHub (github.com/hossainabirdev).</p>
                 </div>
               )}
               {aboutOpen === 'terms' && (
@@ -1142,7 +1160,80 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <p>Limits apply equally to everyone: up to 12 voice messages per minute (personal and channel), ring and emergency rate limits, and a maximum of 5 emergency contacts.</p>
                   <p>Emergency alerts are for real emergencies only. Misuse may lead to account restriction.</p>
                   <p>Voice auto-deletes after listening (direct) or 24 hours (all). Do not rely on VoiceBeam as your only emergency communication channel.</p>
+                  <p><strong>Emergency disclaimer:</strong> the Emergency button alerts your chosen friends only. It is not a substitute for emergency services, and delivery is never guaranteed (internet, battery, and phone settings can delay or block alerts). In a real emergency call 999 (Bangladesh) or your local emergency number.</p>
+                  <p><strong>Voice &amp; consent:</strong> only send voice or ring to people who have agreed to receive it. You are responsible for following recording and privacy laws where you live, and for the content you send. Do not send illegal, threatening, or non-consensual content.</p>
+                  <p><strong>Age:</strong> you must be at least 13 years old (16 where local law requires it) to use VoiceBeam.</p>
+                  <p><strong>Copyright:</strong> VoiceBeam, its name, logo, tones, and design are © 2026 Abir Hossain, all rights reserved. Personal, non-commercial use only; no copying, redistribution, or commercial use without written permission.</p>
+                  <p><strong>No warranty:</strong> VoiceBeam is provided "as is" without warranties. To the extent allowed by law, the developer is not liable for missed, delayed, or loud alerts or any resulting loss. Keep your volume and settings appropriate for your surroundings.</p>
+                  <p><strong>Law:</strong> these terms are governed by the laws of Bangladesh. Accounts that break these rules may be restricted or removed.</p>
                 </div>
+              )}
+            </div>
+          </section>
+
+          {/* Section: Delete Account */}
+          <section className="space-y-3">
+            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+              <ShieldAlert className="w-3.5 h-3.5 text-red-500 shrink-0" />
+              <span>Delete Account</span>
+            </h3>
+            <div className="rounded-2xl border border-red-200 dark:border-red-900/50 bg-red-50/60 dark:bg-red-950/20 p-3.5 sm:p-4 space-y-2.5">
+              {!deleteOpen ? (
+                <>
+                  <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
+                    Permanently delete your account and data: voice clips, friends,
+                    channels you created, settings, and push tokens. This cannot be undone.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => { setDeleteOpen(true); setDeleteError(null); }}
+                    className="min-h-[38px] px-3 rounded-xl border border-red-300 dark:border-red-800 bg-white dark:bg-zinc-900 text-xs font-bold text-red-700 dark:text-red-300 cursor-pointer active:scale-[0.97] transition-all"
+                  >
+                    Delete my account…
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="text-xs leading-relaxed text-red-700 dark:text-red-300 font-semibold">
+                    This permanently deletes @{userId} and all its data. Enter your
+                    password to confirm.
+                  </p>
+                  <input
+                    type="password"
+                    value={deletePassword}
+                    onChange={(e) => setDeletePassword(e.target.value)}
+                    placeholder="Your password"
+                    autoComplete="current-password"
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-red-300 dark:border-red-800 bg-white dark:bg-zinc-900 text-sm text-zinc-900 dark:text-zinc-100 outline-none focus:ring-2 focus:ring-red-400"
+                  />
+                  {deleteError && (
+                    <p className="text-xs font-semibold text-red-600 dark:text-red-400">{deleteError}</p>
+                  )}
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={deleteBusy || !deletePassword}
+                      onClick={async () => {
+                        setDeleteBusy(true);
+                        setDeleteError(null);
+                        const res = await onDeleteAccount(deletePassword);
+                        setDeleteBusy(false);
+                        if (!res.ok) setDeleteError(res.error || 'Could not delete account.');
+                      }}
+                      className="flex-1 min-h-[42px] rounded-xl bg-red-600 text-sm font-bold text-white cursor-pointer active:scale-[0.98] transition-all disabled:opacity-50"
+                    >
+                      {deleteBusy ? 'Deleting…' : 'Permanently delete'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleteBusy}
+                      onClick={() => { setDeleteOpen(false); setDeletePassword(''); setDeleteError(null); }}
+                      className="min-h-[42px] px-4 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm font-semibold text-zinc-800 dark:text-zinc-200 cursor-pointer disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </>
               )}
             </div>
           </section>
