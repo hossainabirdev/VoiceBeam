@@ -681,8 +681,11 @@ export default function App() {
         }
       },
       onPlayLiveChunk: (pcm: Int16Array, seq: number, sampleRate: number) => {
+        const sid = liveRxRef.current?.senderId;
+        if (sid && (isSenderMuted(sid) || isQuietNow() || busyModeRef.current)) return;
         voiceEngine.playLivePcm(pcm, seq, sampleRate);
       },
+      onPreemptClip: () => { voiceEngine.stopAudioPlayback(); setPlayingId(null); setPlayProgress(0); },
       onEndLive: (session: QueuedLiveTask) => {
         if (liveRxRef.current?.sessionId === session.sessionId || liveRxRef.current?.senderId === session.senderId) {
           liveRxRef.current = null;
@@ -1180,6 +1183,9 @@ export default function App() {
         attempt = 0;
         lastWsActivityRef.current = Date.now();
         setWsStatus('connected');
+        if (isRecordingRef.current && txModeRef.current === 'live' && liveSessionIdRef.current) {
+          ws.send(JSON.stringify({ type: 'ptt:start', mode: 'live', liveSessionId: liveSessionIdRef.current, targetType: targetTypeRef.current, targetUserId: targetUserIdRef.current, channelCode: channelCodeRef.current, sampleRate: VOICE_SAMPLE_RATE }));
+        }
 
         if (pingTimerRef.current) window.clearInterval(pingTimerRef.current);
         pingTimerRef.current = window.setInterval(() => {
@@ -1204,7 +1210,11 @@ export default function App() {
           const rxSenderId = matchedSession?.senderId || liveRxRef.current?.senderId;
           const rxSessionId = matchedSession?.sessionId || liveRxRef.current?.sessionId;
           const rxHash = matchedSession?.hash ?? liveRxRef.current?.hash;
-          if (!frame || rxHash === undefined || frame.sessionHash !== rxHash || !rxSenderId) return;
+          if (!frame) return;
+          if (rxHash === undefined || frame.sessionHash !== rxHash || !rxSenderId) {
+            trafficRef.current?.bufferUnknownLiveChunk(frame.sessionHash, frame.pcm, frame.seq);
+            return;
+          }
           if (
             rxSenderId !== authUserId &&
             !isSenderMuted(rxSenderId) &&
@@ -1528,6 +1538,7 @@ export default function App() {
             ) {
               return;
             }
+            void voiceEngine.unlockContext().catch(() => {});
             trafficRef.current?.startLive({
               sessionId: String(data.liveSessionId || `${data.senderId}-${data.startedAt || Date.now()}`),
               senderId: String(data.senderId || ''),
@@ -2140,26 +2151,13 @@ export default function App() {
     stoppingRef.current = false;
 
     const currentMode = txModeRef.current;
-    const isStreamingMode = currentMode === 'ptt' || currentMode === 'live';
+    const isStreamingMode = currentMode === 'live'; // Hold Speak records a clip like Voice Rec
     const desiredModeKey: 'duplex' | 'halfduplex' = currentMode === 'live' ? 'duplex' : 'halfduplex';
     liveSessionIdRef.current = isStreamingMode
       ? typeof crypto !== 'undefined' && crypto.randomUUID
         ? crypto.randomUUID()
         : `live-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
       : '';
-    if (isStreamingMode && wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(
-        JSON.stringify({
-          type: 'ptt:start',
-          mode: currentMode === 'ptt' ? 'ptt' : 'live',
-          liveSessionId: liveSessionIdRef.current,
-          targetType: targetTypeRef.current,
-          targetUserId: targetUserIdRef.current,
-          channelCode: channelCodeRef.current,
-          sampleRate: VOICE_SAMPLE_RATE,
-        })
-      );
-    }
 
     try {
       // Wait cleanly for tx-start cue (~115ms) before attaching capture source
@@ -2244,6 +2242,17 @@ export default function App() {
       }
       mediaStreamRef.current = stream;
       recordCtxRef.current = ctx;
+      // Direct Mic: mic is open first, only then announce live session
+      if (isStreamingMode && wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({
+          type: 'ptt:start', mode: 'live',
+          liveSessionId: liveSessionIdRef.current,
+          targetType: targetTypeRef.current,
+          targetUserId: targetUserIdRef.current,
+          channelCode: channelCodeRef.current,
+          sampleRate: VOICE_SAMPLE_RATE,
+        }));
+      }
 
       const source = ctx.createMediaStreamSource(stream);
       sourceNodeRef.current = source;
@@ -2265,9 +2274,9 @@ export default function App() {
 
       // Voice Rec: ChatBox-quality 48kHz Opus clips via MediaRecorder when supported,
       // paired with a lightweight AnalyserNode for genuine live meter + waveform bars.
-      const voiceMime = currentMode === 'note' ? pickVoiceMimeType() : '';
+      const voiceMime = currentMode === 'note' || currentMode === 'ptt' ? pickVoiceMimeType() : '';
       let usingMediaRecorder = false;
-      if (currentMode === 'note' && voiceMime && typeof MediaRecorder !== 'undefined') {
+      if ((currentMode === 'note' || currentMode === 'ptt') && voiceMime && typeof MediaRecorder !== 'undefined') {
         try {
           const rec = new MediaRecorder(stream, {
             mimeType: voiceMime,
@@ -2361,7 +2370,7 @@ export default function App() {
           pcmChunksRef.current.shift();
         }
 
-        if (txModeRef.current === 'ptt' || txModeRef.current === 'live') {
+        if (txModeRef.current === 'live') {
           liveBatchRef.current.push(downsampled);
           flushLiveChunks();
         }
@@ -2487,7 +2496,7 @@ export default function App() {
     const capturedPeaks = [...notePeaksRef.current];
     notePeaksRef.current = [];
 
-    if (modeAtStop === 'ptt' || modeAtStop === 'live') {
+    if (modeAtStop === 'live') {
       if (liveBatchRef.current.length > 0 && wsRef.current?.readyState === WebSocket.OPEN) {
         let batchSamples = 0;
         for (const b of liveBatchRef.current) batchSamples += b.length;
@@ -2527,7 +2536,7 @@ export default function App() {
     const hasOpus = Boolean(opusBlob && opusBlob.size >= 64);
     if (cancel || elapsedMs < 260 || (!hasOpus && capturedChunks.length === 0)) {
       if (!cancel && elapsedMs < 260 && modeAtStop === 'ptt') {
-        setMicError('Hold a little longer to speak live.');
+        setMicError('Hold a little longer to speak.');
         window.setTimeout(() => setMicError(null), 1800);
       }
       return;
@@ -2572,8 +2581,8 @@ export default function App() {
       durationMs: clipDurationMs,
       audioBase64,
       audioMime,
-      kind: modeAtStop === 'note' ? 'voice' : 'live-archive',
-      liveSessionId: modeAtStop === 'note' ? undefined : liveSessionIdRef.current || undefined,
+      kind: modeAtStop === 'live' ? 'live-archive' : 'voice',
+      liveSessionId: modeAtStop === 'live' ? liveSessionIdRef.current || undefined : undefined,
       waveform,
     };
     const queueThisVoice = async () => {

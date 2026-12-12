@@ -19,10 +19,7 @@ test('stuck clip watchdog frees queued live voice', () => {
   c.enqueueClip({ id: 'c1', message: { id: 'c1' } as never, cue: 'alert', clearAfter: false });
   c.startLive({ sessionId: 's1', senderId: 'u1', senderName: 'U', mode: 'live', targetType: 'direct', sampleRate: 24000, startedAt: Date.now() });
   c.pushLiveChunk(new Int16Array([100, 200]), 1, { sessionId: 's1' });
-  assert.equal(liveStarted, false);
-  const watchdog = timers.find((t) => t.ms === 20000);
-  assert.ok(watchdog, 'clip watchdog scheduled');
-  watchdog.fn();
+  assert.equal(liveStarted, true); // live preempts clip
   assert.equal(liveStarted, true);
   assert.deepEqual(played, [1]);
 });

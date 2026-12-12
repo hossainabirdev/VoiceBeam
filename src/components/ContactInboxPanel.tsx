@@ -1042,7 +1042,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                       className="flex-1 min-w-0 flex items-start gap-2.5 text-left cursor-pointer rounded-xl p-0.5 -m-0.5 hover:bg-zinc-100/70 dark:hover:bg-zinc-900/60 active:scale-[0.99] transition-all"
                     >
                       <div
-                        className={`w-10 h-10 rounded-xl border font-display text-xs font-extrabold flex items-center justify-center shrink-0 ${
+                        className={`relative w-10 h-10 rounded-xl border font-display text-xs font-extrabold flex items-center justify-center shrink-0 ${
                           u.isTalking
                             ? 'bg-orange-500 text-zinc-950 border-orange-400'
                             : u.avatarColor && AVATAR_BG[u.avatarColor]
@@ -1053,6 +1053,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                         }`}
                       >
                         {getInitials(u.displayName, u.userId)}
+                        {(u.online || u.isTalking) && (<span aria-label="Active now" title="Active now" className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-green-500 border-2 border-white dark:border-zinc-950" />)}
                       </div>
 
                       <div className="min-w-0 flex-1">
@@ -1514,8 +1515,9 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                       className="flex-1 min-w-0 flex items-center justify-between gap-2.5 text-left cursor-pointer rounded-xl p-0.5 -m-0.5 hover:bg-zinc-100/70 dark:hover:bg-zinc-900/60 active:scale-[0.99] transition-all"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-10 h-10 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 flex items-center justify-center shrink-0">
+                        <div className="relative w-10 h-10 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 flex items-center justify-center shrink-0">
                           <Hash className="w-4 h-4 text-orange-500" />
+                          {ch.members?.some((m) => friends.some((f) => f.userId === m.userId && (f.online || f.isTalking))) && (<span aria-label="Members active now" title="Members active now" className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-green-500 border-2 border-white dark:border-zinc-950" />)}
                         </div>
                         <div className="min-w-0">
                           <p className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-100 truncate flex items-center gap-1.5">

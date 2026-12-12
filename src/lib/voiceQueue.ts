@@ -36,6 +36,7 @@ export interface VoiceTrafficCallbacks {
   onStartLive: (session: QueuedLiveTask) => void;
   onPlayLiveChunk: (pcm: Int16Array, seq: number, sampleRate: number) => void;
   onEndLive: (session: QueuedLiveTask) => void;
+  onPreemptClip?: (task: QueuedClipTask) => void;
   getLiveRemainingMs: () => number;
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (handle: ReturnType<typeof setTimeout>) => void;
@@ -54,6 +55,7 @@ export class VoiceTrafficCoordinator {
   private queue: VoiceQueueEntry[] = [];
   private active: VoiceQueueEntry | null = null;
   private manualActiveId: string | null = null;
+  private unknownChunks = new Map<number, Array<{pcm:Int16Array;seq:number}>>();
   private finishTimer: ReturnType<typeof setTimeout> | null = null;
   private stallTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
@@ -168,6 +170,12 @@ export class VoiceTrafficCoordinator {
       return existing;
     }
 
+    // Live preempts queued/active clips: real-time voice first
+    if (this.active?.kind === 'clip') {
+      const preempted = this.active; this.clearTimers(); this.active = null;
+      this.callbacks.onPreemptClip?.(preempted);
+      this.queue.unshift(preempted);
+    }
     const session: QueuedLiveTask = {
       ...info,
       kind: 'live',
@@ -176,11 +184,19 @@ export class VoiceTrafficCoordinator {
       lastSeq: 0,
       chunks: [],
     };
-    this.queue.push(session);
+    const early = this.unknownChunks.get(hash);
+    if (early?.length) { session.chunks.push(...early); session.lastSeq = early[early.length-1].seq; this.unknownChunks.delete(hash); }
+    this.queue.unshift(session);
     this.pump();
     return session;
   }
 
+  public bufferUnknownLiveChunk(hash:number, pcm:Int16Array, seq:number): void {
+    const arr = this.unknownChunks.get(hash) ?? [];
+    if (arr.length < 100) arr.push({pcm, seq});
+    this.unknownChunks.set(hash, arr);
+    if (this.unknownChunks.size > 8) { const k=this.unknownChunks.keys().next().value; if(k!==undefined) this.unknownChunks.delete(k); }
+  }
   public pushLiveChunk(
     pcm: Int16Array,
     seq: number,
