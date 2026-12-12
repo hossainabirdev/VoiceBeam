@@ -3158,8 +3158,8 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className="min-h-dvh w-full flex flex-col items-center justify-center bg-zinc-50 dark:bg-zinc-950 acoustic-grill text-zinc-950 dark:text-zinc-100 gap-3 pt-safe pb-safe">
-        <VoiceBeamMark className="w-9 h-9" />
+      <div className="min-h-dvh w-full flex flex-col items-center justify-center bg-zinc-50 dark:bg-zinc-950 acoustic-grill text-zinc-950 dark:text-zinc-100 gap-3 pt-safe pb-safe animate-app-open">
+        <VoiceBeamMark className="w-9 h-9 animate-pulse" />
         <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
           Checking account session...
         </p>
@@ -3211,7 +3211,7 @@ export default function App() {
   const formattedRecSec = (recordingMs / 1000).toFixed(1);
 
   return (
-    <div className="h-dvh w-full flex flex-col bg-zinc-50 dark:bg-zinc-950 text-zinc-950 dark:text-zinc-100 overflow-hidden">
+    <div className="h-dvh w-full flex flex-col bg-zinc-50 dark:bg-zinc-950 text-zinc-950 dark:text-zinc-100 overflow-hidden animate-app-open">
       <OfflineIndicator />
 
       <AppHeader

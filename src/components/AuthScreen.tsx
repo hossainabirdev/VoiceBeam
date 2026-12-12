@@ -80,7 +80,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   return (
-    <div className="h-dvh w-full flex flex-col bg-zinc-50 dark:bg-zinc-950 acoustic-grill text-zinc-950 dark:text-zinc-100 overflow-hidden">
+    <div className="h-dvh w-full flex flex-col bg-zinc-50 dark:bg-zinc-950 acoustic-grill text-zinc-950 dark:text-zinc-100 overflow-hidden animate-app-open">
       <header className="shrink-0 pt-safe border-b border-zinc-200 dark:border-zinc-800/80 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md px-3 sm:px-6">
         <div className="min-h-14 py-1.5 max-w-5xl w-full mx-auto flex items-center justify-between gap-2">
           <div className="font-display text-base sm:text-lg font-extrabold tracking-tight text-zinc-950 dark:text-zinc-100 flex items-center gap-2 whitespace-nowrap shrink-0">

@@ -134,10 +134,10 @@ interface VapidKeyPair {
   privateJwk: JsonWebKey;
 }
 
-// Latest published APK version. BUMP THIS ONE LINE on every release —
-// /api/version serves it to the in-app update banner, and apply-native.mjs
-// stamps it into the APK as versionName/versionCode at build time.
-const LATEST_APK_VERSION = '0.1.8';
+// Latest published APK fallback version. If GitHub API is unreachable,
+// this fallback constant is used. Otherwise worker automatically reads
+// the latest GitHub release tag (cached for 30 minutes).
+const LATEST_APK_VERSION = '0.1.9';
 
 const SESSION_COOKIE_NAME = 'voxbeam_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30;
@@ -811,6 +811,39 @@ export class VoiceRelayDO extends DurableObject<Env> {
     toneLabel: string;
     createdAt: number;
   }> = [];
+
+  private cachedLatestVersion: string | null = null;
+  private cachedVersionTime = 0;
+
+  private async getLatestApkVersion(): Promise<string> {
+    const now = Date.now();
+    if (this.cachedLatestVersion && now - this.cachedVersionTime < 1800000) {
+      return this.cachedLatestVersion;
+    }
+    try {
+      const res = await fetch('https://api.github.com/repos/hossainabirdev/VoiceBeam/releases/latest', {
+        headers: {
+          'User-Agent': 'VoiceBeam-Worker',
+          'Accept': 'application/vnd.github+json',
+        },
+      });
+      if (res.ok) {
+        const data = (await res.json().catch(() => null)) as { tag_name?: string } | null;
+        const tag = data?.tag_name?.trim();
+        if (tag) {
+          const clean = tag.replace(/^v/, '');
+          if (/^\d+\.\d+\.\d+$/.test(clean)) {
+            this.cachedLatestVersion = clean;
+            this.cachedVersionTime = now;
+            return clean;
+          }
+        }
+      }
+    } catch {
+      // GitHub unreachable or rate limited — fall back to constant
+    }
+    return this.cachedLatestVersion || LATEST_APK_VERSION;
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -2338,8 +2371,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
     }
 
     if (pathname === '/api/version' && request.method === 'GET') {
+      const latestVersion = await this.getLatestApkVersion();
       return Response.json({
-        latestVersion: LATEST_APK_VERSION,
+        latestVersion,
         downloadUrl:
           'https://github.com/hossainabirdev/VoiceBeam/releases/latest/download/VoiceBeam.apk',
       });
