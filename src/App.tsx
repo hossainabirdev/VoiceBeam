@@ -1,34 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ArrowLeft,
-  Bell,
-  BellOff,
-  BellRing,
-  Clock,
-  Download,
-  Ear,
-  Hash,
-  Mic,
-  MicOff,
-  Moon,
-  Radio,
-  Send,
-  Settings,
-  Share2,
-  Siren,
-  Sun,
-  Trash2,
-  User,
-  Volume2,
-  VolumeX,
-  X,
-} from 'lucide-react';
-import { AcousticMeter, VoiceBeamMark } from './components/AcousticVisuals';
-import { ToggleSwitch } from './components/ToggleSwitch';
+import { Mic } from 'lucide-react';
+import { VoiceBeamMark } from './components/AcousticVisuals';
+import { AppHeader } from './components/AppHeader';
 import { AuthScreen } from './components/AuthScreen';
 import { ContactInboxPanel } from './components/ContactInboxPanel';
+import { InvitePrompt } from './components/InvitePrompt';
+import { MessageFeed } from './components/MessageFeed';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { PWAInstallButton } from './components/PWAInstallButton';
+import { ThreadBanners } from './components/ThreadBanners';
+import { ThreadHeader } from './components/ThreadHeader';
+import { VoiceControls } from './components/VoiceControls';
 import type { LastFcmSendStatus } from './components/SettingsModal';
 
 const PermissionWizard = React.lazy(() =>
@@ -37,14 +18,8 @@ const PermissionWizard = React.lazy(() =>
 const SettingsModal = React.lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 );
-import { VoiceMessageRow, senderColor } from './components/VoiceMessageRow';
-import {
-  QUEUE_TTL_MS,
-  queueList,
-  queuePut,
-  queueRemove,
-  type QueuedSend,
-} from './lib/offlineQueue';
+import { useOfflineQueue } from './hooks/useOfflineQueue';
+import { useSocialActions } from './hooks/useSocialActions';
 import { useTheme } from './hooks/useTheme';
 import { useWebPush } from './hooks/useWebPush';
 import { apiFetch, apiFetchRetry } from './lib/api';
@@ -56,6 +31,13 @@ import {
 } from './lib/nativeBridge';
 import { hasCompletedInitialPermissions } from './lib/permissions';
 import {
+  clearPendingInviteStorage,
+  getUrlChannelParam,
+  getUrlDirectParam,
+  readPendingInvite,
+  type PendingInvite,
+} from './lib/urlParams';
+import {
   CAPTURE_WORKLET_SOURCE,
   CaptureProcessor,
   RING_TONES,
@@ -63,7 +45,6 @@ import {
   encodeLiveChunkFrame,
   liveSessionHash,
   computeWaveformBars,
-  createTestVoiceWavBase64,
   encodeWavBase64,
   encodeAdpcmWavBase64,
   normalizeClipChunks,
@@ -79,78 +60,9 @@ import type {
   QuietHoursSettings,
   RingToneId,
   UserDirectoryEntry,
-  UserLookupResult,
   VoiceMessage,
   VoiceTargetType,
 } from './types';
-
-function getUrlChannelParam(): string {
-  const params = new URLSearchParams(window.location.search);
-  const urlChannel = params.get('channel');
-  if (!urlChannel) return '';
-  return urlChannel
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9-]/g, '')
-    .slice(0, 24);
-}
-
-function getUrlDirectParam(): string {
-  const params = new URLSearchParams(window.location.search);
-  const directId = params.get('to') || params.get('call');
-  if (!directId) return '';
-  return directId
-    .trim()
-    .toUpperCase()
-    .replace(/^@+/, '')
-    .replace(/[^A-Z0-9_-]/g, '')
-    .slice(0, 20);
-}
-
-type PendingInvite =
-  | { kind: 'friend'; code: string }
-  | { kind: 'channel'; code: string };
-
-const PENDING_INVITE_KEY = 'voicebeam_pending_invite';
-
-function readPendingInvite(): PendingInvite | null {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const invite = params.get('invite');
-    if (invite && invite.length <= 512) {
-      const pending: PendingInvite = { kind: 'friend', code: invite };
-      localStorage.setItem(PENDING_INVITE_KEY, JSON.stringify(pending));
-      return pending;
-    }
-    const channel = getUrlChannelParam();
-    if (channel) {
-      const pending: PendingInvite = { kind: 'channel', code: channel };
-      localStorage.setItem(PENDING_INVITE_KEY, JSON.stringify(pending));
-      return pending;
-    }
-    const raw = localStorage.getItem(PENDING_INVITE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as PendingInvite;
-      if (
-        (parsed.kind === 'friend' && typeof parsed.code === 'string' && parsed.code) ||
-        (parsed.kind === 'channel' && typeof parsed.code === 'string' && parsed.code)
-      ) {
-        return parsed;
-      }
-    }
-  } catch {
-    // storage unavailable: invite simply will not persist across login
-  }
-  return null;
-}
-
-function clearPendingInviteStorage() {
-  try {
-    localStorage.removeItem(PENDING_INVITE_KEY);
-  } catch {
-    // ignore
-  }
-}
 
 export default function App() {
   const { theme, setTheme, toggleTheme } = useTheme();
@@ -280,7 +192,6 @@ export default function App() {
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const [wakeLockError, setWakeLockError] = useState<string | null>(null);
   const [lastFcmSend, setLastFcmSend] = useState<LastFcmSendStatus | null>(null);
-  const [queuedSends, setQueuedSends] = useState<QueuedSend[]>([]);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [playProgress, setPlayProgress] = useState(0);
   const [pendingPlayId, setPendingPlayId] = useState<string | null>(() => {
@@ -408,109 +319,16 @@ export default function App() {
   const currentDisplayName = authUser?.displayName || '';
 
   // ---- Offline send queue -------------------------------------------
-  // Voice/ring/panic pressed offline are stored on-device and flushed
-  // automatically when connection returns. Panic goes first.
-  const queueFlushRef = useRef(false);
-  const refreshQueue = useCallback(async () => {
-    const uid = authUserRef.current?.userId;
-    if (!uid) { setQueuedSends([]); return []; }
-    const items = await queueList(uid);
-    setQueuedSends(items);
-    return items;
-  }, []);
-
-  const enqueueSend = useCallback(async (item: Omit<QueuedSend, 'ownerId'|'createdAt'|'expiresAt'|'attempts'|'nextAttemptAt'>) => {
-    const uid = authUserRef.current?.userId;
-    if (!uid) return false;
-    const now = Date.now();
-    await queuePut({ ...item, ownerId: uid, createdAt: now, expiresAt: now + QUEUE_TTL_MS, attempts: 0, nextAttemptAt: now });
-    await refreshQueue();
-    return true;
-  }, [refreshQueue]);
-
-  const cancelQueuedSend = useCallback(async (id: string) => {
-    await queueRemove(id);
-    await refreshQueue();
-  }, [refreshQueue]);
-
-  const flushQueue = useCallback(async () => {
-    if (queueFlushRef.current) return;
-    const uid = authUserRef.current?.userId;
-    if (!uid || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
-    queueFlushRef.current = true;
-    try {
-      let items = await queueList(uid);
-      const now = Date.now();
-      for (const item of items) {
-        if (item.expiresAt <= now) {
-          await queueRemove(item.id);
-          setMicError(item.kind === 'panic'
-            ? 'Queued emergency alert expired after 24 hours and was removed.'
-            : `Queued ${item.kind} to ${item.targetLabel} expired after 24 hours and was removed.`);
-        }
-      }
-      items = (await queueList(uid))
-        .filter((i) => i.nextAttemptAt <= Date.now())
-        .sort((a, b) => (a.kind === 'panic' ? 0 : 1) - (b.kind === 'panic' ? 0 : 1) || a.createdAt - b.createdAt);
-      for (const item of items) {
-        if (authUserRef.current?.userId !== uid) break;
-        const endpoint = item.kind === 'voice' ? '/api/voice/send' : item.kind === 'ring' ? '/api/voice/ping' : '/api/voice/panic';
-        try {
-          const res = await apiFetch(endpoint, { method: 'POST', body: JSON.stringify(item.payload) });
-          const data = (await res.json().catch(() => ({}))) as { message?: VoiceMessage; error?: string; recipients?: number; pushSent?: number; fcmSent?: number };
-          if (res.status === 401) { setAuthUser(null); break; }
-          if (res.ok) {
-            await queueRemove(item.id);
-            if (item.kind === 'voice' && data.message && !autoClearRef.current) {
-              setMessages((prev) => prev.some((m) => m.id === data.message!.id) ? prev : [...prev, data.message!].slice(-50));
-            }
-            setRingSentNotice(item.kind === 'panic'
-              ? `Emergency alert sent to ${data.recipients ?? 0} emergency contacts`
-              : item.kind === 'ring' ? `Rang ${item.targetLabel}` : `Voice sent to ${item.targetLabel}`);
-            window.setTimeout(() => setRingSentNotice(null), 3500);
-            continue;
-          }
-          if (res.status === 429) {
-            // Rate limit applies at actual send time: wait, keep queued.
-            await queuePut({ ...item, attempts: item.attempts + 1, nextAttemptAt: Date.now() + 60_000 });
-            continue;
-          }
-          if (res.status >= 500) throw new Error('server');
-          // Permanent refusal (blocked / not friends / listen-only / no
-          // emergency contacts): drop with a clear note, never retry-loop.
-          await queueRemove(item.id);
-          setMicError(data.error || `Queued ${item.kind} to ${item.targetLabel} could not be sent.`);
-        } catch {
-          const attempts = item.attempts + 1;
-          const backoff = Math.min(5 * 60_000, 5_000 * 2 ** Math.min(attempts, 6));
-          await queuePut({ ...item, attempts, nextAttemptAt: Date.now() + backoff });
-          break; // connection still bad: stop, retry on next trigger
-        }
-      }
-    } finally {
-      queueFlushRef.current = false;
-      void refreshQueue();
-    }
-  }, [refreshQueue]);
-
-  useEffect(() => {
-    if (!authUserId) { setQueuedSends([]); return; }
-    void refreshQueue().then(() => flushQueue());
-    const onOnline = () => void flushQueue();
-    const onVisible = () => { if (document.visibilityState === 'visible') void flushQueue(); };
-    window.addEventListener('online', onOnline);
-    document.addEventListener('visibilitychange', onVisible);
-    const timer = window.setInterval(() => void flushQueue(), 15_000);
-    return () => {
-      window.removeEventListener('online', onOnline);
-      document.removeEventListener('visibilitychange', onVisible);
-      window.clearInterval(timer);
-    };
-  }, [authUserId, refreshQueue, flushQueue]);
-
-  useEffect(() => {
-    if (wsStatus === 'connected') void flushQueue();
-  }, [wsStatus, flushQueue]);
+  const { queuedSends, enqueueSend, cancelQueuedSend, flushQueue } = useOfflineQueue({
+    authUserId,
+    wsStatus,
+    authUserRef,
+    autoClearRef,
+    setAuthUser,
+    setMessages,
+    setMicError,
+    setRingSentNotice,
+  });
 
   const {
     isSupported: pushSupported,
@@ -2463,572 +2281,67 @@ export default function App() {
     setMobilePane('inbox');
   };
 
-  const handleLookupUser = useCallback(
-    async (uid: string): Promise<{ user?: UserLookupResult; error?: string }> => {
-      try {
-        const res = await apiFetch(`/api/users/lookup?id=${encodeURIComponent(uid)}`);
-        const data = (await res.json()) as { user?: UserLookupResult; error?: string };
-        if (!res.ok || !data.user) {
-          return { error: data.error || `No account exists with exact username @${uid}.` };
-        }
-        return { user: data.user };
-      } catch {
-        return { error: 'Network error while searching username.' };
-      }
-    },
-    []
-  );
-
-  const applyFriendsPayload = (data: {
-    friends?: UserDirectoryEntry[];
-    incoming?: FriendRequestEntry[];
-    outgoing?: FriendRequestEntry[];
-  }) => {
-    if (Array.isArray(data.friends)) setFriends(data.friends);
-    if (Array.isArray(data.incoming)) setIncomingRequests(data.incoming);
-    if (Array.isArray(data.outgoing)) setOutgoingRequests(data.outgoing);
-  };
-
-  const handleSendFriendRequest = async (
-    uid: string
-  ): Promise<{ ok: boolean; status?: string; error?: string }> => {
-    try {
-      const res = await apiFetch('/api/friends/request', {
-        method: 'POST',
-        body: JSON.stringify({ userId: uid }),
-      });
-      const data = (await res.json()) as {
-        status?: string;
-        friends?: UserDirectoryEntry[];
-        incoming?: FriendRequestEntry[];
-        outgoing?: FriendRequestEntry[];
-        error?: string;
-      };
-      if (!res.ok) {
-        return { ok: false, error: data.error || 'Could not send friend request.' };
-      }
-      applyFriendsPayload(data);
-      return { ok: true, status: data.status };
-    } catch {
-      return { ok: false, error: 'Network error while sending friend request.' };
-    }
-  };
-
-  const handleAcceptFriendRequest = async (
-    uid: string
-  ): Promise<{ ok: boolean; error?: string }> => {
-    try {
-      const res = await apiFetch('/api/friends/accept', {
-        method: 'POST',
-        body: JSON.stringify({ userId: uid }),
-      });
-      const data = (await res.json()) as {
-        friends?: UserDirectoryEntry[];
-        incoming?: FriendRequestEntry[];
-        outgoing?: FriendRequestEntry[];
-        error?: string;
-      };
-      if (!res.ok) {
-        return { ok: false, error: data.error || 'Could not accept friend request.' };
-      }
-      applyFriendsPayload(data);
-      return { ok: true };
-    } catch {
-      return { ok: false, error: 'Network error while accepting friend request.' };
-    }
-  };
-
-  const handleSendTestVoiceClip = async () => {
-    if (!authUser || isUploading) return;
-    setMicError(null);
-
-    if (!isTargetAuthorized()) {
-      setMobilePane('inbox');
-      setMicError(
-        targetTypeRef.current === 'direct'
-          ? 'Find an exact username and get your friend request accepted first.'
-          : 'Create or join a private channel by exact name first.'
-      );
-      return;
-    }
-
-    if (!audioArmedRef.current) {
-      const armed = await voiceEngine.enableBackgroundSession(`@${authUser.userId}`, lockStandbyRef.current);
-      if (armed) setAudioArmed(true);
-    }
-
-    setIsUploading(true);
-    try {
-      void voiceEngine.playCue('tx-end');
-      const audioBase64 = createTestVoiceWavBase64(16000);
-      const waveform = [0.3, 0.7, 0.9, 0.8, 0.6, 0.9, 0.7, 0.5, 0.8, 0.9, 0.6, 0.4];
-      const msgId = crypto.randomUUID ? crypto.randomUUID() : `msg-${Date.now()}`;
-
-      const res = await apiFetchRetry('/api/voice/send', {
-        method: 'POST',
-        body: JSON.stringify({
-          id: msgId,
-          channelCode,
-          targetType,
-          targetUserId: targetType === 'direct' ? targetUserId : undefined,
-          durationMs: 1200,
-          audioBase64,
-          kind: 'voice',
-          waveform,
-        }),
-      });
-
-      if (res.status === 401) {
-        setAuthUser(null);
-        return;
-      }
-      const data = (await res.json().catch(() => ({}))) as {
-        message?: VoiceMessage;
-        pushSent?: number;
-        fcmSent?: number;
-        error?: string;
-      };
-      if (!res.ok) {
-        setMicError(data.error || 'Test voice could not be sent.');
-        return;
-      }
-      setLastFcmSend({
-        fcmSent: Number(data.fcmSent ?? 0),
-        pushSent: Number(data.pushSent ?? 0),
-        targetLabel: targetType === 'direct' ? `@${targetUserId}` : `#${channelCode}`,
-        kind: 'voice',
-        at: Date.now(),
-      });
-      if (data.message && !autoClearRef.current) {
-        setMessages((prev) => {
-          if (prev.some((m) => m.id === data.message!.id)) return prev;
-          return [...prev, data.message!].slice(-50);
-        });
-      }
-      setRingSentNotice('Sent test voice clip successfully!');
-      window.setTimeout(() => setRingSentNotice(null), 3000);
-    } catch {
-      setMicError('Could not deliver test voice clip.');
-    } finally {
-      setIsUploading(false);
-    }
-  };
-
-  const handleDeclineFriendRequest = async (uid: string) => {
-    try {
-      const res = await apiFetch('/api/friends/decline', {
-        method: 'POST',
-        body: JSON.stringify({ userId: uid }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          friends?: UserDirectoryEntry[];
-          incoming?: FriendRequestEntry[];
-          outgoing?: FriendRequestEntry[];
-        };
-        applyFriendsPayload(data);
-      }
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleRemoveFriend = async (uid: string) => {
-    try {
-      const res = await apiFetch(`/api/friends/${encodeURIComponent(uid)}`, {
-        method: 'DELETE',
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          friends?: UserDirectoryEntry[];
-          incoming?: FriendRequestEntry[];
-          outgoing?: FriendRequestEntry[];
-        };
-        applyFriendsPayload(data);
-        if (targetType === 'direct' && targetUserId === uid) {
-          setTargetUserId('');
-          setMobilePane('inbox');
-        }
-      }
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleMuteFriend = async (
-    uid: string,
-    hours: number
-  ): Promise<{ ok: boolean; error?: string }> => {
-    try {
-      const res = await apiFetch('/api/friends/mute', {
-        method: 'POST',
-        body: JSON.stringify({ userId: uid, hours }),
-      });
-      const data = (await res.json()) as {
-        friends?: UserDirectoryEntry[];
-        incoming?: FriendRequestEntry[];
-        outgoing?: FriendRequestEntry[];
-        error?: string;
-      };
-      if (!res.ok) return { ok: false, error: data.error || 'Could not mute.' };
-      applyFriendsPayload(data);
-      return { ok: true };
-    } catch {
-      return { ok: false, error: 'Network error while muting.' };
-    }
-  };
-
-  const handleUnmuteFriend = async (
-    uid: string
-  ): Promise<{ ok: boolean; error?: string }> => {
-    try {
-      const res = await apiFetch('/api/friends/unmute', {
-        method: 'POST',
-        body: JSON.stringify({ userId: uid }),
-      });
-      const data = (await res.json()) as {
-        friends?: UserDirectoryEntry[];
-        incoming?: FriendRequestEntry[];
-        outgoing?: FriendRequestEntry[];
-        error?: string;
-      };
-      if (!res.ok) return { ok: false, error: data.error || 'Could not unmute.' };
-      applyFriendsPayload(data);
-      return { ok: true };
-    } catch {
-      return { ok: false, error: 'Network error while unmuting.' };
-    }
-  };
-
-  const handleBlockUser = async (
-    uid: string
-  ): Promise<{ ok: boolean; error?: string }> => {
-    try {
-      const res = await apiFetch('/api/users/block', {
-        method: 'POST',
-        body: JSON.stringify({ userId: uid }),
-      });
-      const data = (await res.json()) as {
-        friends?: UserDirectoryEntry[];
-        incoming?: FriendRequestEntry[];
-        outgoing?: FriendRequestEntry[];
-        error?: string;
-      };
-      if (!res.ok) return { ok: false, error: data.error || 'Could not block.' };
-      applyFriendsPayload(data);
-      setMessages((prev) => prev.filter((m) => m.senderId !== uid));
-      if (targetTypeRef.current === 'direct' && targetUserIdRef.current === uid) {
-        setTargetUserId('');
-        setMobilePane('inbox');
-      }
-      return { ok: true };
-    } catch {
-      return { ok: false, error: 'Network error while blocking.' };
-    }
-  };
-
-  const handleReportUser = async (
-    uid: string,
-    reason: string
-  ): Promise<{ ok: boolean; error?: string }> => {
-    try {
-      const res = await apiFetch('/api/users/report', {
-        method: 'POST',
-        body: JSON.stringify({ userId: uid, reason }),
-      });
-      const data = (await res.json()) as { error?: string };
-      if (!res.ok) return { ok: false, error: data.error || 'Could not report.' };
-      return { ok: true };
-    } catch {
-      return { ok: false, error: 'Network error while reporting.' };
-    }
-  };
-
-  const handlePanic = async (): Promise<{ ok: boolean; error?: string }> => {
-    const panicClientId =
-      typeof crypto !== 'undefined' && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `panic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const queuePanic = async () => {
-      await enqueueSend({
-        id: panicClientId,
-        kind: 'panic',
-        payload: { id: panicClientId },
-        targetLabel: 'Emergency contacts',
-        targetType: 'direct',
-      });
-      setRingSentNotice('No connection — emergency alert queued, will send first when net returns.');
-      window.setTimeout(() => setRingSentNotice(null), 5000);
-      return { ok: true };
-    };
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      return queuePanic();
-    }
-    try {
-      const res = await apiFetch('/api/voice/panic', {
-        method: 'POST',
-        body: JSON.stringify({ id: panicClientId }),
-      });
-      const data = (await res.json()) as {
-        recipients?: number;
-        onlineDelivered?: number;
-        pushSent?: number;
-        fcmSent?: number;
-        error?: string;
-        code?: string;
-      };
-      if (!res.ok) {
-        if (res.status >= 500) return queuePanic();
-        if (data.code === 'no_emergency_contacts') setSettingsOpen(true);
-        setMicError(data.error || 'Emergency alert could not be sent.');
-        return { ok: false, error: data.error };
-      }
-      setRingSentNotice(
-        `Emergency alert sent to ${data.recipients ?? 0} emergency contact${data.recipients === 1 ? '' : 's'}`
-      );
-      window.setTimeout(() => setRingSentNotice(null), 4000);
-      return { ok: true };
-    } catch {
-      return queuePanic();
-    }
-  };
-
-  const handleToggleEmergencyEnabled = async (enabled: boolean) => {
-    setEmergencyEnabled(enabled);
-    try {
-      const res = await apiFetch('/api/settings/emergency-button', {
-        method: 'POST',
-        body: JSON.stringify({ enabled }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        emergencyEnabled?: boolean;
-      };
-      if (res.ok && typeof data.emergencyEnabled === 'boolean') {
-        setEmergencyEnabled(data.emergencyEnabled);
-      }
-    } catch {
-      // Keep optimistic state; next session:init re-syncs from server.
-    }
-  };
-
-  const handleSaveEmergencyContacts = async (
-    contactIds: string[]
-  ): Promise<{ ok: boolean; error?: string }> => {
-    try {
-      const res = await apiFetch('/api/settings/emergency-contacts', {
-        method: 'POST',
-        body: JSON.stringify({ contactIds: contactIds.slice(0, 5) }),
-      });
-      const data = (await res.json()) as {
-        emergencyContacts?: string[];
-        error?: string;
-      };
-      if (!res.ok) return { ok: false, error: data.error || 'Could not save.' };
-      if (Array.isArray(data.emergencyContacts)) {
-        setEmergencyContacts(data.emergencyContacts);
-      }
-      return { ok: true };
-    } catch {
-      return { ok: false, error: 'Network error while saving.' };
-    }
-  };
-
-  const handleQuietHoursChange = async (next: QuietHoursSettings) => {
-    const withTz = { ...next, tzOffsetMin: -new Date().getTimezoneOffset() };
-    setQuietHours(withTz);
-    try {
-      const res = await apiFetch('/api/settings/quiet-hours', {
-        method: 'POST',
-        body: JSON.stringify(withTz),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { quietHours?: QuietHoursSettings };
-        if (data.quietHours) setQuietHours(data.quietHours);
-      }
-    } catch {
-      // local state stays; server copy updates on next change
-    }
-  };
-
-  const handleToggleBusyMode = async (enabled: boolean) => {
-    setBusyMode(enabled);
-    try {
-      const res = await apiFetch('/api/settings/busy-mode', {
-        method: 'POST',
-        body: JSON.stringify({ enabled }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { busyMode?: boolean };
-        if (typeof data.busyMode === 'boolean') setBusyMode(data.busyMode);
-      }
-    } catch {
-      // local state stays; server copy updates on next toggle
-    }
-  };
-
-  const handleCreateChannel = async (
-    code: string
-  ): Promise<{ ok: boolean; channelCode?: string; error?: string }> => {
-    try {
-      const res = await apiFetch('/api/channels/create', {
-        method: 'POST',
-        body: JSON.stringify({ code }),
-      });
-      const data = (await res.json()) as {
-        channelCode?: string;
-        channels?: ChannelSummary[];
-        myInvites?: ChannelInvite[];
-        error?: string;
-      };
-      if (!res.ok || !data.channelCode) {
-        return { ok: false, error: data.error || 'Could not create channel.' };
-      }
-      if (Array.isArray(data.channels)) setChannels(data.channels);
-      if (Array.isArray(data.myInvites)) setMyChannelInvites(data.myInvites);
-      setChannelCode(data.channelCode);
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: 'join', channelCode: data.channelCode }));
-      }
-      return { ok: true, channelCode: data.channelCode };
-    } catch {
-      return { ok: false, error: 'Network error while creating channel.' };
-    }
-  };
-
-  const handleJoinChannel = async (
-    code: string
-  ): Promise<{ ok: boolean; channelCode?: string; pending?: boolean; error?: string }> => {
-    try {
-      const res = await apiFetch('/api/channels/join', {
-        method: 'POST',
-        body: JSON.stringify({ code }),
-      });
-      const data = (await res.json()) as {
-        channelCode?: string;
-        pending?: boolean;
-        channels?: ChannelSummary[];
-        myInvites?: ChannelInvite[];
-        error?: string;
-      };
-      if (!res.ok) {
-        return { ok: false, error: data.error || 'No channel exists with that exact name.' };
-      }
-      if (Array.isArray(data.channels)) setChannels(data.channels);
-      if (Array.isArray(data.myInvites)) setMyChannelInvites(data.myInvites);
-      if (data.pending) {
-        return { ok: true, pending: true };
-      }
-      if (!data.channelCode) {
-        return { ok: false, error: data.error || 'No channel exists with that exact name.' };
-      }
-      setChannelCode(data.channelCode);
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: 'join', channelCode: data.channelCode }));
-      }
-      return { ok: true, channelCode: data.channelCode };
-    } catch {
-      return { ok: false, error: 'Network error while joining channel.' };
-    }
-  };
-
-  const handleLeaveChannel = async (code: string) => {
-    try {
-      const res = await apiFetch('/api/channels/leave', {
-        method: 'POST',
-        body: JSON.stringify({ code }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          channelCode?: string;
-          channels?: ChannelSummary[];
-          myInvites?: ChannelInvite[];
-        };
-        if (Array.isArray(data.myInvites)) setMyChannelInvites(data.myInvites);
-        const remaining = Array.isArray(data.channels) ? data.channels : [];
-        const nextCode = typeof data.channelCode === 'string' ? data.channelCode : '';
-        setChannels(remaining);
-        setChannelCode(nextCode);
-        setMessages((prev) =>
-          prev.filter((m) => !(m.targetType === 'channel' && m.channelCode === code))
-        );
-        if (targetType === 'channel' && channelCode === code) {
-          setTargetType('direct');
-          setTargetUserId('');
-          setMobilePane('inbox');
-        }
-        if (wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ type: 'join', channelCode: nextCode }));
-        }
-      }
-    } catch {
-      // ignore
-    }
-  };
-
-  const applyChannelsState = (data: {
-    channels?: ChannelSummary[];
-    myInvites?: ChannelInvite[];
-  }) => {
-    if (Array.isArray(data.channels)) setChannels(data.channels);
-    if (Array.isArray(data.myInvites)) setMyChannelInvites(data.myInvites);
-  };
-
-  const handleRefreshChannels = async () => {
-    try {
-      const res = await apiFetch('/api/channels');
-      if (res.ok) {
-        applyChannelsState(
-          (await res.json()) as { channels?: ChannelSummary[]; myInvites?: ChannelInvite[] }
-        );
-      }
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleChannelAdminAction = async (
-    action: 'kick' | 'role' | 'invite' | 'respond' | 'mode' | 'speakmode' | 'delete',
-    payload: Record<string, string>
-  ): Promise<{ ok: boolean; channelCode?: string; error?: string }> => {
-    try {
-      const res = await apiFetch(`/api/channels/${action}`, {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      const data = (await res.json()) as {
-        channelCode?: string;
-        channels?: ChannelSummary[];
-        myInvites?: ChannelInvite[];
-        error?: string;
-      };
-      if (!res.ok) {
-        return { ok: false, error: data.error || 'Channel action failed.' };
-      }
-      applyChannelsState(data);
-      // Accepting an invite / deleting the open channel changes the active room.
-      if (
-        (action === 'delete' || (action === 'respond' && payload.kind === 'invite')) &&
-        typeof data.channelCode === 'string'
-      ) {
-        const nextCode = data.channelCode;
-        setChannelCode(nextCode);
-        if (nextCode) {
-          setTargetType('channel');
-          setTargetUserId('');
-        } else if (targetType === 'channel') {
-          setTargetType('direct');
-          setTargetUserId('');
-          setMobilePane('inbox');
-        }
-        if (wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ type: 'join', channelCode: nextCode }));
-        }
-      }
-      return { ok: true, channelCode: data.channelCode };
-    } catch {
-      return { ok: false, error: 'Network error during channel action.' };
-    }
-  };
+  const {
+    handleLookupUser,
+    handleSendFriendRequest,
+    handleAcceptFriendRequest,
+    handleSendTestVoiceClip,
+    handleDeclineFriendRequest,
+    handleRemoveFriend,
+    handleMuteFriend,
+    handleUnmuteFriend,
+    handleBlockUser,
+    handleReportUser,
+    handlePanic,
+    handleToggleEmergencyEnabled,
+    handleSaveEmergencyContacts,
+    handleQuietHoursChange,
+    handleToggleBusyMode,
+    handleCreateChannel,
+    handleJoinChannel,
+    handleLeaveChannel,
+    handleRefreshChannels,
+    handleChannelAdminAction,
+  } = useSocialActions({
+    authUser,
+    channelCode,
+    emergencyContacts,
+    emergencyEnabled,
+    enqueueSend,
+    isTargetAuthorized,
+    isUploading,
+    quietHours,
+    busyMode,
+    targetType,
+    targetUserId,
+    audioArmedRef,
+    autoClearRef,
+    lockStandbyRef,
+    targetTypeRef,
+    targetUserIdRef,
+    wsRef,
+    setAudioArmed,
+    setAuthUser,
+    setBusyMode,
+    setChannelCode,
+    setChannels,
+    setEmergencyContacts,
+    setEmergencyEnabled,
+    setFriends,
+    setIncomingRequests,
+    setIsUploading,
+    setLastFcmSend,
+    setMessages,
+    setMicError,
+    setMobilePane,
+    setMyChannelInvites,
+    setOutgoingRequests,
+    setQuietHours,
+    setRingSentNotice,
+    setSettingsOpen,
+    setTargetType,
+    setTargetUserId,
+  });
 
   const handleClearCurrentThread = async () => {
     try {
@@ -3376,66 +2689,14 @@ export default function App() {
     <div className="h-dvh w-full flex flex-col bg-zinc-50 dark:bg-zinc-950 text-zinc-950 dark:text-zinc-100 overflow-hidden">
       <OfflineIndicator />
 
-      <header className="shrink-0 pt-safe border-b border-zinc-200 dark:border-zinc-800/80 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md z-30">
-        <div className="max-w-6xl mx-auto min-h-14 py-1.5 px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-2">
-          <a
-            href={channelCode ? `/?channel=${encodeURIComponent(channelCode)}` : '/'}
-            className="font-display text-base sm:text-lg font-extrabold tracking-tight text-zinc-950 dark:text-zinc-100 whitespace-nowrap shrink-0 flex items-center gap-1.5 sm:gap-2 active:opacity-80 transition-opacity"
-          >
-            <VoiceBeamMark className="w-6 h-6 shrink-0" />
-            <span>VoiceBeam</span>
-            {queuedSends.length > 0 && (
-              <span
-                title="Waiting for connection — will send automatically"
-                className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/40 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300"
-              >
-                <Clock className="w-3 h-3" />
-                {queuedSends.length} waiting
-              </span>
-            )}
-          </a>
-
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <PWAInstallButton />
-
-            {!isNativeCapacitor() && (
-              <a
-                href="https://github.com/hossainabirdev/VoiceBeam/releases/latest/download/VoiceBeam.apk"
-                target="_blank"
-                rel="noreferrer"
-                aria-label="Download Android APK"
-                title="Download Android APK"
-                className="min-h-[38px] min-w-[38px] sm:min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-                <span className="hidden sm:inline">Download Android APK</span>
-              </a>
-            )}
-
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="min-h-[38px] min-w-[38px] sm:min-h-[42px] sm:min-w-[42px] flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all cursor-pointer shrink-0"
-            >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              aria-label="Open Settings"
-              className="min-h-[38px] min-w-[38px] sm:min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <User className="w-3.5 h-3.5 text-orange-500 shrink-0 hidden sm:inline" />
-              <span className="font-mono font-semibold text-orange-600 dark:text-orange-400 hidden min-[420px]:inline">
-                @{currentUserId}
-              </span>
-              <Settings className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
-            </button>
-          </div>
-        </div>
-      </header>
+      <AppHeader
+        channelCode={channelCode}
+        queuedSends={queuedSends}
+        theme={theme}
+        toggleTheme={toggleTheme}
+        currentUserId={currentUserId}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
 
       <main className="flex-1 min-h-0 max-w-6xl w-full mx-auto flex flex-col lg:grid lg:grid-cols-12 lg:gap-6 lg:px-6 lg:py-5 overflow-hidden">
         {/* Left Sidebar on Desktop / Mobile Inbox View */}
@@ -3515,896 +2776,112 @@ export default function App() {
             mobilePane === 'thread' ? 'flex' : 'hidden lg:flex'
           } flex-1 min-h-0 flex-col lg:col-span-7 lg:rounded-3xl lg:border border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/40 overflow-hidden shadow-xs dark:shadow-none`}
         >
-          {/* Thread Header */}
-          <div className="shrink-0 px-3 sm:px-5 py-2.5 sm:py-3 border-b border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between gap-2 bg-white dark:bg-zinc-950/40">
-            <div className="min-w-0 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setMobilePane('inbox')}
-                aria-label="Back to friends & channels"
-                className="lg:hidden min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all cursor-pointer shrink-0"
-              >
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  {targetType === 'channel' && selectedChannel && (
-                    <Hash className="w-4 h-4 text-orange-500 shrink-0" />
-                  )}
-                  <h1 className="font-display text-sm sm:text-base font-bold text-zinc-950 dark:text-zinc-100 truncate">
-                    {targetType === 'direct'
-                      ? selectedFriend
-                        ? selectedFriend.displayName
-                        : 'Private Voice Inbox'
-                      : selectedChannel
-                        ? `Room ${selectedChannel.code}`
-                        : 'Private Channels'}
-                  </h1>
-                  {targetType === 'direct' && selectedFriend && (
-                    <span className="font-mono text-xs text-orange-600 dark:text-orange-400 shrink-0">
-                      @{selectedFriend.userId}
-                    </span>
-                  )}
-                  {targetType === 'channel' &&
-                    selectedChannel?.speakMode === 'listen_only' && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-[10px] font-bold text-zinc-600 dark:text-zinc-300 shrink-0">
-                        <Ear className="w-3 h-3" />
-                        Listen-only
-                      </span>
-                    )}
-                </div>
-                <p className="text-[11px] leading-[15px] h-[15px] text-zinc-500 dark:text-zinc-400 truncate">
-                  {displayWsStatus === 'connected'
-                    ? targetType === 'direct' && selectedFriend
-                      ? selectedFriend.isTalking
-                        ? 'Speaking live now'
-                        : selectedFriend.online
-                          ? 'Online · Loud speaker relay ready'
-                          : selectedFriend.hasPush
-                            ? 'Offline · Push alerts ready'
-                            : 'Offline'
-                      : audioArmed
-                        ? 'Loud speaker ready'
-                        : 'Tap anywhere to arm speaker'
-                    : displayWsStatus === 'connecting'
-                      ? 'Connecting...'
-                      : 'Reconnecting...'}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1 shrink-0">
-              {scopedMessages.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => void handleClearCurrentThread()}
-                  aria-label="Clear conversation clips"
-                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-zinc-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Closed-App Push Wake-Up Opt-In Banner (Web/PWA only; APK uses native FCM) */}
-          {!isNativeCapacitor() && pushSupported && !pushSubscribed && pushPermission !== 'denied' && !dismissedPushBanner && (
-            <div className="shrink-0 mx-3 sm:mx-4 mt-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/90 dark:bg-zinc-900/80 px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="w-7 h-7 rounded-lg bg-orange-500/15 border border-orange-500/30 flex items-center justify-center shrink-0">
-                  <Bell className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
-                </div>
-                <p className="text-xs text-zinc-700 dark:text-zinc-300 truncate">
-                  Web Push alerts wake your phone for incoming rings &amp; voice when closed.
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <ToggleSwitch
-                  checked={false}
-                  disabled={pushLoading}
-                  onClick={() => void subscribePush()}
-                  ariaLabel="Closed-app alerts off — tap to turn on"
-                />
-                <button
-                  type="button"
-                  onClick={() => setDismissedPushBanner(true)}
-                  aria-label="Dismiss closed-app alerts prompt"
-                  className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-200 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* New version banner (PWA update) */}
-          {updateAvailable && (
-            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-orange-500/50 bg-orange-50 dark:bg-orange-500/15 px-4 py-3 flex items-center justify-between gap-3" role="status">
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-orange-950 dark:text-orange-100 truncate">
-                  New VoiceBeam version available
-                </p>
-                <p className="text-xs text-orange-700 dark:text-orange-300/90">
-                  Reload when you are ready — nothing is lost
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const fn = (window as unknown as { __vbUpdateSW?: () => Promise<void> }).__vbUpdateSW;
-                    if (fn) void fn();
-                    else window.location.reload();
-                  }}
-                  className="min-h-[36px] rounded-xl bg-orange-500 px-3.5 text-xs font-bold text-white hover:bg-orange-600 active:scale-[0.97] transition-all cursor-pointer"
-                >
-                  Reload
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setUpdateAvailable(false)}
-                  aria-label="Dismiss update notice"
-                  className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-200 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Busy auto-reply banner */}
-          {busyReply && (
-            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-amber-500/50 bg-amber-50 dark:bg-amber-500/15 px-4 py-3 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-amber-950 dark:text-amber-100 truncate">
-                  {busyReply.senderName} (@{busyReply.senderId}) is busy
-                </p>
-                <p className="text-xs text-amber-700 dark:text-amber-300/90">
-                  Your voice is in their inbox — they will hear it later
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setBusyReply(null)}
-                aria-label="Dismiss busy reply"
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-amber-700 dark:text-amber-200 hover:bg-amber-500/20 cursor-pointer shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-
-          {/* Emergency Panic Banner — overrides mute + quiet hours */}
-          {incomingPanic && (
-            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-red-500/60 bg-red-50 dark:bg-red-500/15 px-4 py-3 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-red-500/20 border border-red-500/40 flex items-center justify-center shrink-0">
-                  <Siren className="w-4 h-4 text-red-600 dark:text-red-400" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-red-950 dark:text-red-100 truncate">
-                    Emergency from {incomingPanic.senderName}
-                    {incomingPanic.senderId ? ` (@${incomingPanic.senderId})` : ''}
-                  </p>
-                  <p className="text-xs text-red-700 dark:text-red-300/90">
-                    They pressed the emergency button — check on them now
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {incomingPanic.senderId &&
-                  friends.some((f) => f.userId === incomingPanic.senderId) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTargetType('direct');
-                        setTargetUserId(incomingPanic.senderId);
-                        setMobilePane('thread');
-                        setIncomingPanic(null);
-                      }}
-                      className="min-h-[40px] rounded-xl bg-red-600 px-3 text-xs font-bold text-white whitespace-nowrap cursor-pointer"
-                    >
-                      Open
-                    </button>
-                  )}
-                <button
-                  type="button"
-                  onClick={() => setIncomingPanic(null)}
-                  aria-label="Dismiss emergency alert"
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-red-700 dark:text-red-200 hover:bg-red-500/20 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Live Incoming Speaker Banner */}
-          {liveSpeaker && liveSpeaker.senderId !== currentUserId && (
-            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-orange-500/50 bg-orange-50 dark:bg-orange-500/15 px-4 py-3 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-orange-500/20 border border-orange-500/40 flex items-center justify-center shrink-0">
-                  <Radio className="w-4 h-4 text-orange-600 dark:text-orange-400" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-orange-950 dark:text-orange-100 truncate">
-                    {liveSpeaker.senderName} (@{liveSpeaker.senderId}) ·{' '}
-                    {liveSpeaker.mode === 'ptt' ? 'Hold Speak' : 'Direct Mic'} ·{' '}
-                    {liveSpeaker.targetType === 'direct'
-                      ? 'Direct to you'
-                      : `Room ${liveSpeaker.channelCode || channelCode}`}
-                  </p>
-                  <p className="text-xs text-orange-700 dark:text-orange-300/90">
-                    {audioArmed
-                      ? 'Playing loudly on your speaker'
-                      : 'Tap Unmute to hear voice now'}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {liveSpeaker.targetType === 'direct' &&
-                  (targetType !== 'direct' || targetUserId !== liveSpeaker.senderId) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTargetType('direct');
-                        setTargetUserId(liveSpeaker.senderId);
-                        setMobilePane('thread');
-                      }}
-                      className="min-h-[38px] rounded-xl border border-orange-500/40 bg-white dark:bg-zinc-900 px-3 text-xs font-semibold text-orange-700 dark:text-orange-300 whitespace-nowrap cursor-pointer"
-                    >
-                      Open Inbox
-                    </button>
-                  )}
-                {!audioArmed && (
-                  <button
-                    type="button"
-                    onClick={() => void toggleArmSpeaker()}
-                    className="min-h-[38px] rounded-xl bg-orange-500 px-3 text-xs font-semibold text-zinc-950 whitespace-nowrap cursor-pointer"
-                  >
-                    Unmute
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Incoming Voice Rec Banner */}
-          {incomingAlert && (
-            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-orange-500/50 bg-orange-50 dark:bg-orange-500/15 px-4 py-3 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-orange-500/20 border border-orange-500/40 flex items-center justify-center shrink-0">
-                  <Bell className="w-4 h-4 text-orange-600 dark:text-orange-400" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-orange-950 dark:text-orange-100 truncate">
-                    Voice Rec from {incomingAlert.senderName} (@{incomingAlert.senderId})
-                  </p>
-                  <p className="text-xs text-orange-700 dark:text-orange-300/90">
-                    {playingId === incomingAlert.id
-                      ? 'Playing loudly on your speaker...'
-                      : `${Math.max(1, Math.round(incomingAlert.durationMs / 1000))}s urgent voice clip — Tap Play Loudly`}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (incomingAlert.targetType === 'channel' && incomingAlert.channelCode) {
-                      setChannelCode(incomingAlert.channelCode);
-                      setTargetType('channel');
-                      setTargetUserId('');
-                    } else {
-                      setTargetType('direct');
-                      setTargetUserId(incomingAlert.senderId);
-                    }
-                    setMobilePane('thread');
-                    if (playingId === incomingAlert.id) {
-                      voiceEngine.stopAudioPlayback();
-                      setPlayingId(null);
-                      setPlayProgress(0);
-                    } else {
-                      void voiceEngine
-                        .enableBackgroundSession(`@${currentUserId}`, lockStandbyRef.current)
-                        .then((ok) => {
-                          if (ok) setAudioArmed(true);
-                          void handlePlayMessage(incomingAlert, true).then(() => {
-                            setIncomingAlert((curr) => (curr?.id === incomingAlert.id ? null : curr));
-                          });
-                        });
-                    }
-                  }}
-                  className="min-h-[38px] rounded-xl bg-orange-500 px-3 text-xs font-semibold text-zinc-950 whitespace-nowrap cursor-pointer"
-                >
-                  {playingId === incomingAlert.id ? 'Stop' : 'Play Loudly'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIncomingAlert(null)}
-                  aria-label="Dismiss voice rec"
-                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-orange-700 dark:text-orange-200 hover:bg-orange-500/20 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Incoming Ring Banner */}
-          {incomingRing && (
-            <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-amber-500/50 bg-amber-50 dark:bg-amber-500/15 px-4 py-3 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center shrink-0">
-                  <BellRing className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-amber-950 dark:text-amber-100 truncate">
-                    {incomingRing.senderName}
-                    {incomingRing.senderId ? ` (@${incomingRing.senderId})` : ''} sent{' '}
-                    {incomingRing.toneLabel || 'a ring alert'}
-                  </p>
-                  <p className="text-xs text-amber-700 dark:text-amber-300/90">
-                    Tap Reply Live to talk back right away
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {incomingRing.senderId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (incomingRing.targetType === 'channel' && incomingRing.channelCode) {
-                        setChannelCode(incomingRing.channelCode);
-                        setTargetType('channel');
-                        setTargetUserId('');
-                        if (wsRef.current?.readyState === WebSocket.OPEN) {
-                          wsRef.current.send(
-                            JSON.stringify({ type: 'join', channelCode: incomingRing.channelCode })
-                          );
-                        }
-                      } else {
-                        setTargetType('direct');
-                        setTargetUserId(incomingRing.senderId);
-                      }
-                      setMobilePane('thread');
-                      setTxMode('live');
-                      setIncomingRing(null);
-                      voiceEngine.stopAudioPlayback();
-                      if (isNativeCapacitor()) {
-                        void VoiceBeamNative.stopIncomingAlert().catch(() => {});
-                      }
-                      if (!audioArmedRef.current) {
-                        void toggleArmSpeaker();
-                      }
-                    }}
-                    className="min-h-[38px] rounded-xl bg-amber-500 px-3 text-xs font-semibold text-zinc-950 whitespace-nowrap cursor-pointer"
-                  >
-                    Reply Live
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIncomingRing(null);
-                    voiceEngine.stopAudioPlayback();
-                    if (isNativeCapacitor()) {
-                      void VoiceBeamNative.stopIncomingAlert().catch(() => {});
-                    }
-                  }}
-                  aria-label="Dismiss ring alert"
-                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-amber-700 dark:text-amber-200 hover:bg-amber-500/20 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Scoped Voice Inbox Messages */}
-          <div className="flex-1 min-h-0 overflow-y-auto px-2.5 sm:px-5 py-2.5 sm:py-4 space-y-1.5 sm:space-y-2.5 bg-zinc-50/70 dark:bg-transparent">
-            {queuedSends.length > 0 && (
-              <div className="space-y-1.5 pb-1">
-                {queuedSends.map((q) => {
-                  const accent = q.kind === 'panic' ? '#ef4444' : senderColor(currentUserId);
-                  return (
-                    <div
-                      key={q.id}
-                      className={`flex items-center gap-2.5 rounded-xl border px-2.5 py-1.5 ${
-                        q.kind === 'panic'
-                          ? 'bg-red-50 dark:bg-red-950/40'
-                          : 'bg-amber-50/70 dark:bg-zinc-900/80'
-                      }`}
-                      style={{ borderColor: `${accent}66`, borderLeftWidth: 3, borderLeftColor: accent }}
-                    >
-                      {q.kind === 'panic' ? (
-                        <Siren className="w-4 h-4 text-red-500 shrink-0" />
-                      ) : (
-                        <Clock className="w-4 h-4 text-amber-500 shrink-0" />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                          {q.kind === 'panic'
-                            ? 'Emergency alert'
-                            : q.kind === 'ring'
-                              ? `Ring to ${q.targetLabel}`
-                              : `Voice to ${q.targetLabel}`}
-                          {q.durationMs ? ` · ${Math.max(1, Math.round(q.durationMs / 1000))}s` : ''}
-                        </p>
-                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-                          Waiting for connection… will send automatically
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void cancelQueuedSend(q.id)}
-                        aria-label="Cancel queued send"
-                        title="Cancel"
-                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-95 transition-all cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            {scopedMessages.length > 0 && (
-              <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 pb-1">
-                <span>Recent Voice Clips</span>
-                <button
-                  type="button"
-                  onClick={() => setAutoClearPlayed((v) => !v)}
-                  className="text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:text-orange-500 transition-colors cursor-pointer"
-                >
-                  {autoClearPlayed ? 'Auto-clear after play: On' : 'Auto-clear after play: Off'}
-                </button>
-              </div>
-            )}
-
-            {!hasSelectedTarget ? (
-              <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center px-6 py-6">
-                <div className="w-12 h-12 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex items-center justify-center mb-3.5">
-                  <Radio className="w-5 h-5 text-orange-500" />
-                </div>
-                <h2 className="font-display text-lg font-bold text-zinc-950 dark:text-zinc-100">
-                  No open voice room selected
-                </h2>
-                <p className="mt-1.5 max-w-sm text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                  Search a friend&apos;s exact real <span className="font-mono">@username</span> to send a friend request, or create/join a private channel by its exact name.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setMobilePane('inbox')}
-                  className="lg:hidden mt-4 min-h-[44px] rounded-xl bg-orange-500 px-4 py-2 text-xs font-bold text-zinc-950 cursor-pointer"
-                >
-                  Open Friends &amp; Channels
-                </button>
-              </div>
-            ) : scopedMessages.length === 0 ? (
-              <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center px-6 py-6">
-                <div className="w-12 h-12 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex items-center justify-center mb-3.5">
-                  <Mic className="w-5 h-5 text-orange-500" />
-                </div>
-                <h2 className="font-display text-base font-bold text-zinc-950 dark:text-zinc-100">
-                  {targetType === 'direct' && selectedFriend
-                    ? `Private thread with @${selectedFriend.userId}`
-                    : `Room #${selectedChannel?.code}`}
-                </h2>
-                <p className="mt-1.5 max-w-sm text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                  Speak live or send a voice rec below—clips play straight out of their speaker and auto-clear after listening once.
-                </p>
-              </div>
-            ) : (
-              scopedMessages.map((msg) => (
-                <VoiceMessageRow
-                  key={msg.id}
-                  message={msg}
-                  currentUserId={currentUserId}
-                  isPlaying={playingId === msg.id}
-                  progress={playingId === msg.id ? playProgress : 0}
-                  onTogglePlay={(m) => void handlePlayMessage(m, true)}
-                />
-              ))
-            )}
-            <div ref={feedBottomRef} />
-          </div>
-
-          {/* Bottom Transceiver Deck */}
-          <div className="shrink-0 border-t border-zinc-200 dark:border-zinc-800/90 bg-zinc-100/95 dark:bg-zinc-900/95 acoustic-grill px-3 sm:px-4 pt-2.5 sm:pt-3 pb-safe">
-            {targetType === 'channel' &&
-              selectedChannel?.speakMode === 'listen_only' &&
-              selectedChannel.canSpeak === false && (
-                <div className="mb-2.5 flex items-center gap-2 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-950/90 px-3 py-2 text-xs text-zinc-600 dark:text-zinc-300">
-                  <Ear className="w-4 h-4 text-orange-500 shrink-0" />
-                  <span className="min-w-0">
-                    Listen-only channel — only admins can speak or ring here.
-                  </span>
-                </div>
-              )}
-
-            {/* Compact Speaker / Boost / Push Quick Controls */}
-            <div className="mb-2.5 flex items-center gap-1.5 sm:gap-2">
-              <div className="flex-1 min-w-0 min-h-[40px] flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-950/90 px-2.5 sm:px-3 py-1.5 text-xs">
-                <span className="text-zinc-500 dark:text-zinc-400 shrink-0">To:</span>
-                <span className="font-semibold text-orange-600 dark:text-orange-400 truncate flex-1">
-                  {targetSummary}
-                </span>
-              </div>
-
-              <button
-                type="button"
-                onClick={cycleReceivedVolume}
-                title="Received voice volume — tap to change"
-                className="min-h-[40px] px-2.5 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-950/90 text-xs font-mono font-semibold text-orange-600 dark:text-orange-400 hover:bg-zinc-50 dark:hover:bg-zinc-800 active:scale-[0.96] transition-all cursor-pointer whitespace-nowrap shrink-0"
-              >
-                {receivedVolume}%
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void toggleArmSpeaker()}
-                aria-label={audioArmed ? 'Speaker armed' : 'Arm speaker'}
-                className={`min-h-[40px] min-w-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold active:scale-[0.96] transition-all cursor-pointer shrink-0 ${
-                  audioArmed
-                    ? 'border-orange-500/60 bg-orange-500/15 text-orange-700 dark:text-orange-300'
-                    : 'border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
-                }`}
-              >
-                {audioArmed ? (
-                  <Volume2 className="w-4 h-4 text-orange-500" />
-                ) : (
-                  <VolumeX className="w-4 h-4 text-zinc-400" />
-                )}
-                <span className="hidden sm:inline">{audioArmed ? 'Loud On' : 'Muted'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void toggleLockStandby()}
-                title="Keep audio awake when phone screen sleeps or locks"
-                aria-label={lockStandby ? 'Sleep standby active' : 'Enable sleep standby'}
-                className={`min-h-[40px] min-w-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold active:scale-[0.96] transition-all cursor-pointer shrink-0 ${
-                  lockStandby
-                    ? 'border-orange-500/60 bg-orange-500/15 text-orange-700 dark:text-orange-300'
-                    : 'border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
-                }`}
-              >
-                <Radio className={`w-4 h-4 ${lockStandby ? 'text-orange-500' : 'text-zinc-400'}`} />
-                <span className="hidden sm:inline">{lockStandby ? 'Sleep On' : 'Sleep'}</span>
-              </button>
-
-              {!isNativeCapacitor() && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (pushSubscribed) {
-                      void unsubscribePush();
-                    } else {
-                      void subscribePush();
-                    }
-                  }}
-                  disabled={pushLoading}
-                  aria-label="Toggle closed-app push notifications"
-                  className={`min-h-[40px] min-w-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold active:scale-[0.96] transition-all cursor-pointer shrink-0 ${
-                    pushSubscribed
-                      ? 'border-orange-500/40 bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-400'
-                      : 'border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
-                  }`}
-                >
-                  {pushSubscribed ? (
-                    <Bell className="w-4 h-4" />
-                  ) : (
-                    <BellOff className="w-4 h-4 text-zinc-400" />
-                  )}
-                  <span className="hidden sm:inline">{pushSubscribed ? 'Push On' : 'Push'}</span>
-                </button>
-              )}
-            </div>
-
-            {/* 4-Mode Transmission Switcher */}
-            <div className="space-y-1.5 mb-2.5">
-              <div className="grid grid-cols-4 gap-0.5 rounded-xl bg-zinc-200/80 dark:bg-zinc-950 p-1 border border-zinc-300/70 dark:border-zinc-800">
-                {(
-                  [
-                    { id: 'live', label: 'Direct Mic' },
-                    { id: 'ptt', label: 'Hold Speak' },
-                    { id: 'note', label: 'Voice Rec' },
-                    { id: 'ring', label: 'Ring Ping' },
-                  ] as const
-                ).map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    disabled={isRecording && txMode !== m.id}
-                    onClick={() => {
-                      if (!isRecording) {
-                        setMicError(null);
-                        setTxMode(m.id);
-                      }
-                    }}
-                    className={`min-h-[36px] px-1 sm:px-2.5 rounded-lg text-[10.5px] min-[360px]:text-[11px] sm:text-xs font-semibold active:scale-[0.97] transition-all whitespace-nowrap truncate ${
-                      txMode === m.id
-                        ? 'bg-white dark:bg-zinc-800 text-orange-600 dark:text-orange-300 shadow-xs cursor-pointer'
-                        : isRecording
-                          ? 'text-zinc-400 dark:text-zinc-600 cursor-not-allowed'
-                          : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200 cursor-pointer'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {(micError || (!isNativeCapacitor() && pushError)) && (
-              <p className="mb-2 text-xs text-amber-700 dark:text-amber-400 text-center">
-                {micError || pushError}
-              </p>
-            )}
-
-            {txMode !== 'ring' && hasSelectedTarget && (
-              <div className="mb-2 flex items-center justify-center">
-                <button
-                  type="button"
-                  onClick={() => void handleSendTestVoiceClip()}
-                  disabled={isUploading}
-                  className="max-w-full px-3 py-1.5 rounded-xl border border-orange-500/40 bg-orange-500/10 text-xs font-bold text-orange-600 dark:text-orange-400 hover:bg-orange-500/25 active:scale-[0.98] transition-all cursor-pointer flex items-center gap-1.5 shadow-xs disabled:opacity-60"
-                >
-                  <Send className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{isUploading ? 'Sending...' : '⚡ Send Test Voice (No Mic Needed)'}</span>
-                </button>
-              </div>
-            )}
-
-            {/* Primary Focal Anchor */}
-            {!hasSelectedTarget ? (
-              <div className="py-3 text-center space-y-1">
-                <p className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                  Voice locked until you select an accepted friend or join a private channel
-                </p>
-                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                  Use exact <span className="font-mono">@username</span> search or Channel Join / Create on the left.
-                </p>
-              </div>
-            ) : txMode === 'live' ? (
-              <div className="flex flex-col items-center py-1.5">
-                <div className="mb-2 h-6 flex items-center justify-center gap-3">
-                  <AcousticMeter level={micLevel} active={isRecording} />
-                  {isRecording && (
-                    <span className="font-mono text-xs font-semibold text-orange-600 dark:text-orange-400">
-                      {formattedRecSec}s
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  disabled={listenOnlyBlocked && !isRecording}
-                  onClick={() => {
-                    if (isRecording) {
-                      void stopAndSendRecording();
-                    } else {
-                      void startRecording();
-                    }
-                  }}
-                  className={`w-full max-w-xs min-h-[54px] rounded-2xl px-5 text-sm font-bold transition-all flex items-center justify-center gap-3 cursor-pointer shadow-lg ${
-                    isRecording
-                      ? 'bg-red-500 text-white hover:bg-red-400 shadow-red-500/20'
-                      : 'bg-orange-500 text-zinc-950 hover:bg-orange-400 active:scale-[0.98] shadow-orange-500/20'
-                  } disabled:opacity-50 disabled:cursor-not-allowed`}
-                >
-                  {isRecording ? (
-                    <>
-                      <MicOff className="w-5 h-5" />
-                      <span>Mute Direct Mic ({formattedRecSec}s)</span>
-                    </>
-                  ) : (
-                    <>
-                      <Mic className="w-5 h-5" />
-                      <span>{listenOnlyBlocked ? 'Listen-only — admins only' : 'Open Direct Mic'}</span>
-                    </>
-                  )}
-                </button>
-                <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 text-center">
-                  {isUploading
-                    ? 'Saving & sending offline push...'
-                    : isRecording
-                      ? `Live open mic to ${targetSummary} — tap again to stop`
-                      : 'Hands-free open mic: streams live as you speak & saves a clip on stop'}
-                </p>
-              </div>
-            ) : txMode === 'ptt' ? (
-              <div className="flex flex-col items-center py-1">
-                <div className="relative flex items-center justify-center">
-                  {isRecording && (
-                    <span
-                      className="absolute inset-0 rounded-full bg-orange-500/25 pointer-events-none transition-transform duration-75"
-                      style={{
-                        transform: `scale(${1 + micLevel * 0.45})`,
-                      }}
-                    />
-                  )}
-                  <button
-                    type="button"
-                    disabled={listenOnlyBlocked && !isRecording}
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                      void startRecording();
-                    }}
-                    onPointerUp={() => {
-                      void stopAndSendRecording();
-                    }}
-                    onPointerCancel={() => {
-                      void stopAndSendRecording();
-                    }}
-                    onLostPointerCapture={() => {
-                      void stopAndSendRecording();
-                    }}
-                    onContextMenu={(e) => e.preventDefault()}
-                    style={{ touchAction: 'none' }}
-                    aria-label="Hold to speak live"
-                    className={`relative z-10 h-20 w-20 sm:h-22 sm:w-22 rounded-full flex flex-col items-center justify-center select-none transition-all cursor-pointer ${
-                      isRecording
-                        ? 'bg-orange-500 text-zinc-950 scale-95 shadow-lg shadow-orange-500/30'
-                        : 'bg-zinc-900 dark:bg-zinc-800 hover:bg-zinc-800 dark:hover:bg-zinc-700 text-white dark:text-zinc-100 border border-zinc-700 shadow-lg'
-                    }`}
-                  >
-                    <Mic className="w-6 h-6" />
-                    <span className="mt-1 text-[11px] font-bold tracking-tight">
-                      {isRecording ? `${formattedRecSec}s` : listenOnlyBlocked ? 'OFF' : 'HOLD'}
-                    </span>
-                  </button>
-                </div>
-                <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400 text-center">
-                  {isUploading
-                    ? 'Sending push wake-up...'
-                    : isRecording
-                      ? `Walkie-talkie live to ${targetSummary} — release to send`
-                      : 'Walkie-talkie PTT: hold button (or Spacebar) to talk live, release to end'}
-                </p>
-              </div>
-            ) : txMode === 'note' ? (
-              <div className="flex flex-col items-center py-1.5">
-                <div className="mb-2 h-6 flex items-center justify-center gap-3">
-                  <AcousticMeter level={micLevel} active={isRecording} />
-                  {isRecording && (
-                    <span className="font-mono text-xs font-semibold text-orange-600 dark:text-orange-400">
-                      {formattedRecSec}s
-                    </span>
-                  )}
-                </div>
-                <div className="w-full flex items-center justify-center gap-3">
-                  {isRecording ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => void stopAndSendRecording(true)}
-                        aria-label="Cancel recording"
-                        className="min-h-[48px] min-w-[48px] h-13 w-13 rounded-2xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-700 flex items-center justify-center cursor-pointer"
-                      >
-                        <X className="w-5 h-5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void stopAndSendRecording(false)}
-                        className="flex-1 max-w-xs min-h-[54px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer"
-                      >
-                        <Send className="w-4 h-4" />
-                        <span>Send Voice Rec ({formattedRecSec}s)</span>
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => void startRecording()}
-                      disabled={isUploading || listenOnlyBlocked}
-                      className="w-full max-w-xs min-h-[54px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
-                    >
-                      <Mic className="w-5 h-5" />
-                      <span>{listenOnlyBlocked ? 'Listen-only — admins only' : isUploading ? 'Delivering...' : 'Record Voice Rec'}</span>
-                    </button>
-                  )}
-                </div>
-                <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 text-center">
-                  {isRecording
-                    ? 'Recording privately — tap Send to chime, wake & auto-play loudly (or X to cancel)'
-                    : 'Record first (cancelable), then send an urgent alert that auto-plays loudly'}
-                </p>
-              </div>
-            ) : (
-              <div className="flex flex-col items-center py-1.5 space-y-2.5">
-                <div className="w-full max-w-md space-y-1.5">
-                  <div className="flex items-center justify-between px-0.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                    <span>Alert tone (tap to preview)</span>
-                    <span className="font-mono text-amber-600 dark:text-amber-400">
-                      {RING_TONES.find((t) => t.id === selectedRingTone)?.label}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 min-[360px]:grid-cols-3 gap-1.5 max-h-[126px] overflow-y-auto pr-1 [scrollbar-width:thin]">
-                    {RING_TONES.map((tone) => {
-                      const active = selectedRingTone === tone.id;
-                      return (
-                        <button
-                          key={tone.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedRingTone(tone.id);
-                            try {
-                              localStorage.setItem('voicebeam_ring_tone', tone.id);
-                            } catch {
-                              // ignore storage failures
-                            }
-                            if (!audioArmedRef.current && authUser) {
-                              void voiceEngine
-                                .enableBackgroundSession(`@${authUser.userId}`, lockStandbyRef.current)
-                                .then((ok) => {
-                                  if (ok) setAudioArmed(true);
-                                });
-                            }
-                            void voiceEngine.playRingBell(tone.id);
-                          }}
-                          className={`min-h-[36px] px-2 py-1.5 rounded-xl border text-left active:scale-[0.97] transition-all cursor-pointer flex items-center justify-between gap-1 ${
-                            active
-                              ? 'border-amber-500 bg-amber-500/15 text-amber-900 dark:text-amber-200'
-                              : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950/80 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800'
-                          }`}
-                        >
-                          <span className="text-[11px] font-semibold truncate">{tone.label}</span>
-                          <Volume2
-                            className={`w-3 h-3 shrink-0 ${
-                              active ? 'text-amber-500' : 'text-zinc-400 dark:text-zinc-500'
-                            }`}
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="w-full max-w-md flex flex-wrap min-[380px]:flex-nowrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleSendRing()}
-                    disabled={isUploading || listenOnlyBlocked}
-                    className="flex-1 min-w-[160px] min-h-[50px] rounded-2xl bg-amber-500 px-3.5 sm:px-4 text-sm font-bold text-zinc-950 hover:bg-amber-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-amber-500/20 disabled:opacity-60"
-                  >
-                    <BellRing className="w-4 h-4 shrink-0" />
-                    <span className="truncate">
-                      {isUploading
-                        ? 'Ringing...'
-                        : ringSentNotice
-                          ? ringSentNotice
-                          : `Send ${RING_TONES.find((t) => t.id === selectedRingTone)?.label || 'Ring'} Alert`}
-                    </span>
-                  </button>
-                  {activeSentRing && (
-                    <button
-                      type="button"
-                      onClick={() => void handleCancelRing()}
-                      title="Stop ringing on receiver device"
-                      className="min-h-[50px] px-3 rounded-2xl border border-red-500/60 bg-red-500/15 text-xs font-bold text-red-700 dark:text-red-300 hover:bg-red-500/25 active:scale-[0.97] transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                      <span>Stop Ring</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={listenOnlyBlocked}
-                    onClick={() => setTxMode('live')}
-                    title="Switch to Direct Mic to talk right after ringing"
-                    className="min-h-[50px] px-3 sm:px-3.5 rounded-2xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 active:scale-[0.97] transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"
-                  >
-                    <Mic className="w-3.5 h-3.5 text-orange-500" />
-                    <span>Talk Live</span>
-                  </button>
-                </div>
-
-              </div>
-            )}
-          </div>
+          <ThreadHeader
+            targetType={targetType}
+            selectedFriend={selectedFriend}
+            selectedChannel={selectedChannel}
+            displayWsStatus={displayWsStatus}
+            audioArmed={audioArmed}
+            scopedMessageCount={scopedMessages.length}
+            onBack={() => setMobilePane('inbox')}
+            onClearThread={handleClearCurrentThread}
+          />
+          <ThreadBanners
+            pushSupported={pushSupported}
+            pushSubscribed={pushSubscribed}
+            pushPermission={pushPermission}
+            pushLoading={pushLoading}
+            subscribePush={subscribePush}
+            dismissedPushBanner={dismissedPushBanner}
+            setDismissedPushBanner={setDismissedPushBanner}
+            updateAvailable={updateAvailable}
+            setUpdateAvailable={setUpdateAvailable}
+            busyReply={busyReply}
+            setBusyReply={setBusyReply}
+            incomingPanic={incomingPanic}
+            setIncomingPanic={setIncomingPanic}
+            friends={friends}
+            liveSpeaker={liveSpeaker}
+            currentUserId={currentUserId}
+            channelCode={channelCode}
+            audioArmed={audioArmed}
+            targetType={targetType}
+            targetUserId={targetUserId}
+            toggleArmSpeaker={toggleArmSpeaker}
+            incomingAlert={incomingAlert}
+            setIncomingAlert={setIncomingAlert}
+            playingId={playingId}
+            setPlayingId={setPlayingId}
+            setPlayProgress={setPlayProgress}
+            setAudioArmed={setAudioArmed}
+            handlePlayMessage={handlePlayMessage}
+            lockStandbyRef={lockStandbyRef}
+            incomingRing={incomingRing}
+            setIncomingRing={setIncomingRing}
+            setChannelCode={setChannelCode}
+            setTargetType={setTargetType}
+            setTargetUserId={setTargetUserId}
+            setMobilePane={setMobilePane}
+            setTxMode={setTxMode}
+            wsRef={wsRef}
+            audioArmedRef={audioArmedRef}
+          />
+          <MessageFeed
+            queuedSends={queuedSends}
+            currentUserId={currentUserId}
+            cancelQueuedSend={cancelQueuedSend}
+            scopedMessages={scopedMessages}
+            autoClearPlayed={autoClearPlayed}
+            setAutoClearPlayed={setAutoClearPlayed}
+            hasSelectedTarget={hasSelectedTarget}
+            targetType={targetType}
+            selectedFriend={selectedFriend}
+            selectedChannel={selectedChannel}
+            setMobilePane={setMobilePane}
+            playingId={playingId}
+            playProgress={playProgress}
+            handlePlayMessage={handlePlayMessage}
+            feedBottomRef={feedBottomRef}
+          />
+          <VoiceControls
+            targetType={targetType}
+            selectedChannel={selectedChannel}
+            targetSummary={targetSummary}
+            cycleReceivedVolume={cycleReceivedVolume}
+            receivedVolume={receivedVolume}
+            toggleArmSpeaker={toggleArmSpeaker}
+            audioArmed={audioArmed}
+            toggleLockStandby={toggleLockStandby}
+            lockStandby={lockStandby}
+            pushSubscribed={pushSubscribed}
+            pushLoading={pushLoading}
+            pushError={pushError}
+            subscribePush={subscribePush}
+            unsubscribePush={unsubscribePush}
+            isRecording={isRecording}
+            txMode={txMode}
+            setTxMode={setTxMode}
+            setMicError={setMicError}
+            micError={micError}
+            hasSelectedTarget={hasSelectedTarget}
+            handleSendTestVoiceClip={handleSendTestVoiceClip}
+            isUploading={isUploading}
+            listenOnlyBlocked={listenOnlyBlocked}
+            authUser={authUser}
+            audioArmedRef={audioArmedRef}
+            lockStandbyRef={lockStandbyRef}
+            setAudioArmed={setAudioArmed}
+            micLevel={micLevel}
+            formattedRecSec={formattedRecSec}
+            startRecording={startRecording}
+            stopAndSendRecording={stopAndSendRecording}
+            selectedRingTone={selectedRingTone}
+            setSelectedRingTone={setSelectedRingTone}
+            activeSentRing={activeSentRing}
+            ringSentNotice={ringSentNotice}
+            handleSendRing={handleSendRing}
+            handleCancelRing={handleCancelRing}
+          />
         </section>
       </main>
 
@@ -4481,77 +2958,15 @@ export default function App() {
         </React.Suspense>
       )}
 
-      {/* Invite link prompt (friend / channel) */}
-      {pendingInvite &&
-        sessionLoaded &&
-        (pendingInvite.kind === 'channel' ||
-          invitePreview ||
-          invitePromptError) && (
-          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-sm p-0 sm:p-4">
-            <div className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl text-zinc-950 dark:text-zinc-100 p-5 space-y-4 pb-safe">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-2xl bg-orange-500/15 border border-orange-500/30 flex items-center justify-center shrink-0">
-                  {pendingInvite.kind === 'channel' ? (
-                    <Hash className="w-5 h-5 text-orange-500" />
-                  ) : (
-                    <Share2 className="w-5 h-5 text-orange-500" />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <h2 className="font-display text-base font-bold truncate">
-                    {pendingInvite.kind === 'channel'
-                      ? `Join #${pendingInvite.code}?`
-                      : invitePreview
-                        ? `Add @${invitePreview.userId}?`
-                        : 'Invite link'}
-                  </h2>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    {pendingInvite.kind === 'channel'
-                      ? 'You opened a channel invite link.'
-                      : invitePreview
-                        ? `${invitePreview.displayName} invited you to connect on VoiceBeam.`
-                        : 'This invite could not be used.'}
-                  </p>
-                </div>
-              </div>
-              {invitePromptError && (
-                <p className="text-xs text-amber-700 dark:text-amber-300">{invitePromptError}</p>
-              )}
-              {invitePreview?.relationStatus === 'blocked' && (
-                <p className="text-xs text-amber-700 dark:text-amber-300">
-                  You blocked this user. Unblock them in Settings first.
-                </p>
-              )}
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={dismissPendingInvite}
-                  className="min-h-[44px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer"
-                >
-                  Not now
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    inviteBusy ||
-                    Boolean(invitePromptError) ||
-                    invitePreview?.relationStatus === 'blocked'
-                  }
-                  onClick={() => void acceptPendingInvite()}
-                  className="min-h-[44px] rounded-xl bg-orange-500 text-sm font-bold text-zinc-950 hover:bg-orange-400 cursor-pointer disabled:opacity-60"
-                >
-                  {inviteBusy
-                    ? 'Working...'
-                    : pendingInvite.kind === 'channel'
-                      ? 'Join Channel'
-                      : invitePreview?.relationStatus === 'incoming_pending'
-                        ? 'Accept Friend'
-                        : 'Add Friend'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+      <InvitePrompt
+        pendingInvite={pendingInvite}
+        sessionLoaded={sessionLoaded}
+        invitePreview={invitePreview}
+        invitePromptError={invitePromptError}
+        inviteBusy={inviteBusy}
+        dismissPendingInvite={dismissPendingInvite}
+        acceptPendingInvite={acceptPendingInvite}
+      />
     </div>
   );
 }
