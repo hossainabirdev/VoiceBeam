@@ -11,3 +11,7 @@ coverage/
 .dev.vars
 
 
+
+# Signing secrets - never commit
+*.keystore
+keystore-base64.txt
