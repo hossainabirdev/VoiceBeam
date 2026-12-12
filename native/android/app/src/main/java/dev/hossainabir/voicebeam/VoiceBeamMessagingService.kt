@@ -9,7 +9,6 @@ import android.content.Intent
 import android.os.Build
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
-import androidx.core.app.Person
 import androidx.core.content.ContextCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -117,15 +116,8 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
         acquireShortWakeLock()
 
         val isVoiceClip = (type == "voice" || type == "voice:push") && audioUrl.isNotBlank()
-        // Panic reuses the ring auto-pass path with the emergency tone:
-        // loud sound out of the speaker, no call screen. Server already
-        // applied block rules; mute/quiet hours are overridden by design.
-        val isLiveCall = type == "live:push" || type == "live"
-
-        // 1) Start foreground service immediately so the selected tone / voice
-        //    clip auto-plays loudly through the speaker, even with screen off.
-        //    Auto-pass design: ring and voice are sounds, not calls — no
-        //    call screen, no answer/dismiss UI, app stays in its place.
+        // Auto-pass design: ring, panic, live, and voice clips auto-play
+        // directly through the speaker with zero incoming call screen.
         val svcIntent = Intent(this, VoicePlaybackForegroundService::class.java).apply {
             action = if (isVoiceClip) {
                 VoicePlaybackForegroundService.ACTION_PLAY_VOICE_CLIP
@@ -142,7 +134,6 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
                 VoicePlaybackForegroundService.EXTRA_TONE_ID,
                 if (type == "panic") "emergency" else toneId
             )
-            putExtra(VoicePlaybackForegroundService.EXTRA_IS_LIVE_CALL, isLiveCall)
         }
         try {
             // High-priority FCM data message grants a temporary exemption
@@ -155,113 +146,6 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
             // tappable notification so the voice is still heard.
             showFallbackNotification(senderName, senderId, isVoiceClip)
         }
-
-        // 2) CallStyle full-screen incoming UI is ONLY for live calls.
-        //    Ring and voice clips auto-pass as sound with no call UI.
-        if (isLiveCall) {
-            showCallStyleNotification(
-                msgId = msgId,
-                senderId = senderId,
-                senderName = senderName,
-                targetType = targetType,
-                channelCode = channelCode,
-                audioUrl = audioUrl,
-                toneId = toneId,
-                isVoiceClip = isVoiceClip
-            )
-        }
-    }
-
-    private fun showCallStyleNotification(
-        msgId: String,
-        senderId: String,
-        senderName: String,
-        targetType: String,
-        channelCode: String,
-        audioUrl: String,
-        toneId: String,
-        isVoiceClip: Boolean
-    ) {
-        val fullScreenIntent = Intent(this, IncomingVoiceActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(VoicePlaybackForegroundService.EXTRA_MSG_ID, msgId)
-            putExtra(VoicePlaybackForegroundService.EXTRA_SENDER_ID, senderId)
-            putExtra(VoicePlaybackForegroundService.EXTRA_SENDER_NAME, senderName)
-            putExtra(VoicePlaybackForegroundService.EXTRA_TARGET_TYPE, targetType)
-            putExtra(VoicePlaybackForegroundService.EXTRA_CHANNEL_CODE, channelCode)
-            putExtra(VoicePlaybackForegroundService.EXTRA_AUDIO_URL, audioUrl)
-            putExtra(VoicePlaybackForegroundService.EXTRA_TONE_ID, toneId)
-            putExtra(VoicePlaybackForegroundService.EXTRA_IS_VOICE_CLIP, isVoiceClip)
-        }
-        val fullScreenPendingIntent = PendingIntent.getActivity(
-            this,
-            101,
-            fullScreenIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val replyIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(VoicePlaybackForegroundService.EXTRA_ACTION_TYPE, "reply_live")
-            putExtra(VoicePlaybackForegroundService.EXTRA_MSG_ID, msgId)
-            putExtra(VoicePlaybackForegroundService.EXTRA_SENDER_ID, senderId)
-            putExtra(VoicePlaybackForegroundService.EXTRA_SENDER_NAME, senderName)
-            putExtra(VoicePlaybackForegroundService.EXTRA_TARGET_TYPE, targetType)
-            putExtra(VoicePlaybackForegroundService.EXTRA_CHANNEL_CODE, channelCode)
-            putExtra(VoicePlaybackForegroundService.EXTRA_AUDIO_URL, audioUrl)
-            putExtra(VoicePlaybackForegroundService.EXTRA_TONE_ID, toneId)
-        }
-        val replyPendingIntent = PendingIntent.getActivity(
-            this,
-            102,
-            replyIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val dismissIntent = Intent(this, VoicePlaybackForegroundService::class.java).apply {
-            action = VoicePlaybackForegroundService.ACTION_STOP_ALL
-        }
-        val dismissPendingIntent = PendingIntent.getService(
-            this,
-            103,
-            dismissIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val caller = Person.Builder()
-            .setName(senderName)
-            .setImportant(true)
-            .build()
-
-        val contentText = if (isVoiceClip) {
-            "Incoming loud voice message (@$senderId)"
-        } else {
-            "Incoming VoiceBeam Ring (@$senderId)"
-        }
-
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_voicebeam)
-                .setColor(0xFFF97316.toInt())
-            .setContentTitle(senderName)
-            .setContentText(contentText)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setSilent(true)
-            .setOngoing(true)
-            .setAutoCancel(false)
-            .setFullScreenIntent(fullScreenPendingIntent, true)
-            .setContentIntent(fullScreenPendingIntent)
-            .setStyle(
-                NotificationCompat.CallStyle.forIncomingCall(
-                    caller,
-                    dismissPendingIntent,
-                    replyPendingIntent
-                )
-            )
-
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIFICATION_ID, builder.build())
     }
 
     private fun showFallbackNotification(senderName: String, senderId: String, isVoiceClip: Boolean) {
@@ -306,7 +190,6 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
 
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(NOTIFICATION_ID)
-        sendBroadcast(Intent(IncomingVoiceActivity.ACTION_CLOSE_INCOMING_UI).setPackage(packageName))
     }
 
     private fun acquireShortWakeLock() {

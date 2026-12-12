@@ -1,3 +1,4 @@
+import React from 'react';
 import {
   Bell,
   BellOff,
@@ -66,8 +67,8 @@ export interface VoiceControlsProps {
   handleCancelRing: () => Promise<void>;
 }
 
-export function VoiceControls(props: VoiceControlsProps) {
-  const { targetType, selectedChannel, targetSummary, cycleReceivedVolume, receivedVolume, toggleArmSpeaker, audioArmed, toggleLockStandby, lockStandby, pushSubscribed, pushLoading, pushError, subscribePush, unsubscribePush, isRecording, txMode, setTxMode, setMicError, micError, hasSelectedTarget, handleSendTestVoiceClip, isUploading, listenOnlyBlocked, authUser, audioArmedRef, lockStandbyRef, setAudioArmed, micLevel, formattedRecSec, startRecording, stopAndSendRecording, selectedRingTone, setSelectedRingTone, activeSentRing, ringSentNotice, handleSendRing, handleCancelRing } = props;
+export const VoiceControls = React.memo(function VoiceControls(props: VoiceControlsProps) {
+  const { targetType, selectedChannel, targetSummary, cycleReceivedVolume, receivedVolume, toggleArmSpeaker, audioArmed, toggleLockStandby, lockStandby, pushSubscribed, pushLoading, pushError, subscribePush, unsubscribePush, isRecording, txMode, setTxMode, setMicError, micError, hasSelectedTarget, isUploading, listenOnlyBlocked, authUser, audioArmedRef, lockStandbyRef, setAudioArmed, micLevel, formattedRecSec, startRecording, stopAndSendRecording, selectedRingTone, setSelectedRingTone, activeSentRing, ringSentNotice, handleSendRing, handleCancelRing } = props;
   return (
     <div className="shrink-0 border-t border-zinc-200 dark:border-zinc-800/90 bg-zinc-100/95 dark:bg-zinc-900/95 acoustic-grill px-3 sm:px-4 pt-2.5 sm:pt-3 pb-safe">
       {targetType === 'channel' &&
@@ -274,11 +275,23 @@ export function VoiceControls(props: VoiceControlsProps) {
               type="button"
               disabled={listenOnlyBlocked && !isRecording}
               onPointerDown={(e) => {
+                if (e.button && e.button !== 0) return;
                 e.preventDefault();
-                e.currentTarget.setPointerCapture(e.pointerId);
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // pointer capture optional on some browsers
+                }
                 void startRecording();
               }}
-              onPointerUp={() => {
+              onPointerUp={(e) => {
+                try {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // ignore
+                }
                 void stopAndSendRecording();
               }}
               onPointerCancel={() => {
@@ -290,7 +303,7 @@ export function VoiceControls(props: VoiceControlsProps) {
               onContextMenu={(e) => e.preventDefault()}
               style={{ touchAction: 'none' }}
               aria-label="Hold to speak live"
-              className={`relative z-10 h-20 w-20 sm:h-22 sm:w-22 rounded-full flex flex-col items-center justify-center select-none transition-all cursor-pointer ${
+              className={`relative z-10 h-20 w-20 sm:h-22 sm:w-22 rounded-full flex flex-col items-center justify-center select-none transition-transform duration-100 cursor-pointer ${
                 isRecording
                   ? 'bg-orange-500 text-zinc-950 scale-95 shadow-lg shadow-orange-500/30'
                   : 'bg-zinc-900 dark:bg-zinc-800 hover:bg-zinc-800 dark:hover:bg-zinc-700 text-white dark:text-zinc-100 border border-zinc-700 shadow-lg'
@@ -451,4 +464,4 @@ export function VoiceControls(props: VoiceControlsProps) {
       )}
     </div>
   );
-}
+});

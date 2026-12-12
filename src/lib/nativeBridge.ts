@@ -303,7 +303,7 @@ export async function ensureNativeNotificationChannel(): Promise<void> {
     await PushNotifications.createChannel({
       id: INCOMING_VOICE_CHANNEL_ID,
       name: 'Incoming Voice & Rings',
-      description: 'Urgent full-screen incoming voice clips and rings that bypass silent/DND.',
+      description: 'Incoming voice clips and rings that auto-play loudly through the speaker.',
       importance: 5,
       visibility: 1,
       sound: 'default',

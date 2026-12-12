@@ -156,7 +156,7 @@ function formatMuteRemaining(untilTs: number, nowMs: number): string {
   return `${h}h ${m}m left`;
 }
 
-export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
+export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
   currentUserId,
   channelCode,
   friends,
@@ -1927,4 +1927,4 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Mic } from 'lucide-react';
 import { VoiceBeamMark } from './components/AcousticVisuals';
 import { AppHeader } from './components/AppHeader';
@@ -43,14 +43,13 @@ import {
   CaptureProcessor,
   RING_TONES,
   decodeLiveChunkFrame,
+  encodeAdpcmWavBase64,
   encodeLiveChunkFrame,
   liveSessionHash,
   computeWaveformBars,
   encodeWavBase64,
   normalizeClipChunks,
   normalizeRingToneId,
-  pickVoiceMimeType,
-  blobToBase64,
   VOICE_SAMPLE_RATE,
   voiceEngine,
 } from './lib/audioEngine';
@@ -302,8 +301,6 @@ export default function App() {
   const warmMicRef = useRef<{ stream: MediaStream; ctx: AudioContext; timer: number } | null>(null);
   const stoppingRef = useRef(false);
   const pcmChunksRef = useRef<Int16Array[]>([]);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const recordedPartsRef = useRef<Blob[]>([]);
   const liveBatchRef = useRef<Int16Array[]>([]);
   const liveSeqRef = useRef(0);
   const recordStartRef = useRef(0);
@@ -1288,16 +1285,22 @@ export default function App() {
               sessionId: String(data.liveSessionId || ''),
               hash: liveSessionHash(String(data.liveSessionId || '')),
               senderId: String(data.senderId || ''),
-              sampleRate: Number(data.sampleRate) || 16000,
+              sampleRate: Number(data.sampleRate) || VOICE_SAMPLE_RATE,
             };
             if (data.senderId !== authUserId) {
+              setFriends((prev) =>
+                prev.some((f) => f.userId === data.senderId && !f.isTalking)
+                  ? prev.map((f) =>
+                      f.userId === data.senderId ? { ...f, online: true, isTalking: true } : f
+                    )
+                  : prev
+              );
               if (!isSenderMuted(data.senderId) && !isQuietNow() && !busyModeRef.current) {
                 navigator.vibrate?.([140, 60, 140]);
                 if (audioArmedRef.current) {
                   void voiceEngine.playCue('rx-start');
                 }
               }
-              void refreshFriends();
             }
             return;
           }
@@ -1330,7 +1333,11 @@ export default function App() {
                   if (oldest) heardLiveSessionsRef.current.delete(oldest);
                 }
               }
-              void voiceEngine.playLivePcmChunk(data.pcmBase64, data.sampleRate || 16000, Number(data.seq) || 0);
+              void voiceEngine.playLivePcmChunk(
+                data.pcmBase64,
+                Number(data.sampleRate) || VOICE_SAMPLE_RATE,
+                Number(data.seq) || 0
+              );
             }
             return;
           }
@@ -1338,6 +1345,13 @@ export default function App() {
           if (data.type === 'live:stop') {
             if (liveRxRef.current?.senderId === data.senderId) liveRxRef.current = null;
             setLiveSpeaker((curr) => (curr?.senderId === data.senderId ? null : curr));
+            if (data.senderId && data.senderId !== authUserId) {
+              setFriends((prev) =>
+                prev.some((f) => f.userId === data.senderId && f.isTalking)
+                  ? prev.map((f) => (f.userId === data.senderId ? { ...f, isTalking: false } : f))
+                  : prev
+              );
+            }
             if (
               audioArmedRef.current &&
               data.senderId !== authUserId &&
@@ -1387,7 +1401,6 @@ export default function App() {
                 toneLabel: typeof data.toneLabel === 'string' ? data.toneLabel : undefined,
               });
               if (!isQuietNow() && !nativeWillPlay()) void voiceEngine.playRingBell(toneId);
-              void refreshFriends();
             }
             return;
           }
@@ -1539,8 +1552,14 @@ export default function App() {
     };
   }, [authUserId, refreshFriends, markClipCleared, deleteHeardDirectClip, isSenderMuted, isQuietNow]);
 
+  const lastScrolledThreadRef = useRef('');
   useEffect(() => {
-    feedBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const threadKey = `${targetType}:${targetUserId}:${channelCode}`;
+    const switchedThread = lastScrolledThreadRef.current !== threadKey;
+    lastScrolledThreadRef.current = threadKey;
+    feedBottomRef.current?.scrollIntoView({
+      behavior: switchedThread ? 'auto' : 'smooth',
+    });
   }, [messages.length, targetType, targetUserId, channelCode]);
 
   // Invite link prompt: works logged-in, and after login when the link was
@@ -1864,6 +1883,11 @@ export default function App() {
     }
 
     try {
+      // Play tx-start cue immediately BEFORE opening/attaching capture nodes so
+      // hardware echo-cancellation never ducks the user's opening syllables.
+      if (isStreamingMode && audioArmedRef.current) {
+        void voiceEngine.playCue('tx-start');
+      }
       if (!audioArmedRef.current) {
         const armed = await voiceEngine.enableBackgroundSession(
           `@${authUser.userId}`,
@@ -1871,22 +1895,28 @@ export default function App() {
         );
         if (armed) setAudioArmed(true);
       }
-      if (!recordingIntentRef.current) return;
+      if (!recordingIntentRef.current) {
+        if (isStreamingMode && wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({
+              type: 'ptt:stop',
+              liveSessionId: liveSessionIdRef.current,
+              targetType: targetTypeRef.current,
+              targetUserId: targetUserIdRef.current,
+              channelCode: channelCodeRef.current,
+            })
+          );
+        }
+        return;
+      }
 
-      // FRESH stream + context for EVERY recording. Warm-mic reuse
-      // made consecutive voices degrade (first perfect, next dull /
-      // slow): stale AEC/NS state and leftover graph nodes carried
-      // over. ChatBox opens a fresh stream per voice message too.
+      // Fresh stream + AudioContext per recording so browser AEC/NS/AGC starts
+      // clean and consecutive voices keep identical clarity and speed.
       stopWarmMic();
-      let stream: MediaStream;
-      let ctx: AudioContext;
-      stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
-          // Browser AGC ON (ChatBox-proven): the custom AGC/DSP stack
-          // squashed consecutive voices. Browser processing is tuned
-          // per-device (PC and phone) by the platform itself.
           autoGainControl: true,
           channelCount: 1,
         },
@@ -1894,11 +1924,22 @@ export default function App() {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      ctx = new AudioCtx({ latencyHint: 'interactive' });
+      const ctx = new AudioCtx({ latencyHint: 'interactive' });
       if (ctx.state === 'suspended') await ctx.resume();
       if (!recordingIntentRef.current) {
         stream.getTracks().forEach((t) => t.stop());
         void ctx.close().catch(() => {});
+        if (isStreamingMode && wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({
+              type: 'ptt:stop',
+              liveSessionId: liveSessionIdRef.current,
+              targetType: targetTypeRef.current,
+              targetUserId: targetUserIdRef.current,
+              channelCode: channelCodeRef.current,
+            })
+          );
+        }
         return;
       }
       mediaStreamRef.current = stream;
@@ -1906,18 +1947,6 @@ export default function App() {
 
       const source = ctx.createMediaStreamSource(stream);
       sourceNodeRef.current = source;
-      // Parallel MediaRecorder (Opus/WebM 48kHz, ChatBox-standard)
-      // captures the clip at full quality; PCM path feeds live chunks
-      // + waveform. Fallback to PCM WAV if recorder unavailable.
-      recordedPartsRef.current = [];
-      mediaRecorderRef.current = null;
-      try {
-        const mime = pickVoiceMimeType();
-        const rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 64000 } : { audioBitsPerSecond: 64000 });
-        rec.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) recordedPartsRef.current.push(ev.data); };
-        rec.start(250);
-        mediaRecorderRef.current = rec;
-      } catch { mediaRecorderRef.current = null; }
       const captureSession = ++captureSessionRef.current;
       const capture = new CaptureProcessor(ctx.sampleRate);
 
@@ -1930,12 +1959,8 @@ export default function App() {
       setIsRecording(true);
       setRecordingMs(0);
       setMicLevel(0.1);
-      if (isStreamingMode) void voiceEngine.playCue('tx-start');
 
       const handleInput = (input: Float32Array) => {
-        // Only the CURRENT capture session may feed the recording.
-        // A leftover node from a warm-mic reuse must never duplicate
-        // chunks (that doubled duration = slow, trembling voice).
         if (!isRecordingRef.current || captureSession !== captureSessionRef.current) return;
 
         const now = performance.now();
@@ -1952,7 +1977,7 @@ export default function App() {
         const downsampled = capture.process(input, sentGainRef.current);
 
         pcmChunksRef.current.push(downsampled);
-        if (txModeRef.current === 'live' && pcmChunksRef.current.length > 1400) {
+        if (txModeRef.current === 'live' && pcmChunksRef.current.length > 2800) {
           pcmChunksRef.current.shift();
         }
 
@@ -1961,9 +1986,7 @@ export default function App() {
           let batchSamples = 0;
           for (const b of liveBatchRef.current) batchSamples += b.length;
 
-          // 480 samples = 20ms live chunks at 24kHz, binary WS frame (no
-          // base64/JSON): lower packetization latency, ~30% fewer
-          // bytes than the old 30ms base64 JSON chunks.
+          // 480 samples = 20ms live chunks at 24kHz, binary WS frame.
           if (batchSamples >= 480 && wsRef.current?.readyState === WebSocket.OPEN) {
             const merged = new Int16Array(batchSamples);
             let offset = 0;
@@ -1978,9 +2001,7 @@ export default function App() {
         }
       };
 
-      // Capture on the audio thread via AudioWorklet (ScriptProcessor
-      // ran on the main thread — UI jank punched gaps into voice).
-      // Fallback to ScriptProcessor where worklets are unavailable.
+      // Capture on the audio thread via AudioWorklet with ScriptProcessor fallback.
       let wired = false;
       try {
         const ctxAny = ctx as AudioContext & { __vbWorklet?: boolean };
@@ -1998,8 +2019,6 @@ export default function App() {
           const node = new AudioWorkletNode(ctx, 'voicebeam-capture');
           node.port.onmessage = (ev: MessageEvent<Float32Array>) => handleInput(ev.data);
           source.connect(node);
-          // Pull the graph at full rate via a silent gain (some
-          // WebViews render unconnected worklets sparsely = slow voice).
           const pullGain = ctx.createGain();
           pullGain.gain.value = 0;
           node.connect(pullGain);
@@ -2054,10 +2073,10 @@ export default function App() {
     recordingIntentRef.current = false;
     if (!isRecordingRef.current || stoppingRef.current) return;
     stoppingRef.current = true;
-    // Release tail (Hold Speak): keep capturing 120ms after release so
-    // the last syllable is not clipped off mid-word.
+    // Release tail (Hold Speak): keep capturing 140ms after release so
+    // the last word is never clipped off mid-syllable.
     if (!cancel && txModeRef.current === 'ptt') {
-      await new Promise((r) => window.setTimeout(r, 120));
+      await new Promise((r) => window.setTimeout(r, 140));
     }
     isRecordingRef.current = false;
 
@@ -2095,46 +2114,35 @@ export default function App() {
       void voiceEngine.playCue('tx-end');
     }
 
-    // Keep the mic warm 30s for an instant next press (not on cancel).
     cleanupRecordingGraph(false);
     setIsRecording(false);
     setMicLevel(0);
     setRecordingMs(0);
 
-    if (cancel || elapsedMs < 350 || capturedChunks.length === 0) {
-      if (!cancel && elapsedMs < 350 && modeAtStop === 'ptt') {
+    if (cancel || elapsedMs < 260 || capturedChunks.length === 0) {
+      if (!cancel && elapsedMs < 260 && modeAtStop === 'ptt') {
         setMicError('Hold a little longer to speak live.');
         window.setTimeout(() => setMicError(null), 1800);
       }
       return;
     }
 
-    // Loudness-normalize + trim dead air so every clip arrives at the
-    // same perceived level and starts speaking immediately.
+    // Unified capture pipeline: 70Hz HP + user sentGain + loudness normalization
+    // + dead-air trim encoded as lossless 24kHz PCM WAV (or 24kHz ADPCM for >175s
+    // ultra-long clips so size stays within server limits). Every mode and device
+    // (open web, closed-app Android, PC <-> phone) receives the same crisp clarity.
     const normalizedChunks = normalizeClipChunks(capturedChunks);
-    // Full-quality Opus clip from MediaRecorder (ChatBox-standard);
-    // PCM WAV 24kHz fallback where MediaRecorder is unavailable.
-    let audioBase64 = '';
-    let audioMime = '';
-    const rec = mediaRecorderRef.current;
-    mediaRecorderRef.current = null;
-    if (rec && rec.state !== 'inactive') {
-      const stopped = new Promise<void>((resolve) => { rec.onstop = () => resolve(); });
-      try { rec.stop(); } catch { /* already stopped */ }
-      await Promise.race([stopped, new Promise((r) => window.setTimeout(r, 800))]);
-    }
-    if (recordedPartsRef.current.length > 0) {
-      const blob = new Blob(recordedPartsRef.current, { type: rec?.mimeType || 'audio/webm' });
-      recordedPartsRef.current = [];
-      if (blob.size > 200) {
-        audioBase64 = await blobToBase64(blob);
-        audioMime = blob.type;
-      }
-    }
-    if (!audioBase64) {
-      audioBase64 = encodeWavBase64(normalizedChunks, VOICE_SAMPLE_RATE);
-      audioMime = 'audio/wav';
-    }
+    let normalizedSamples = 0;
+    for (const c of normalizedChunks) normalizedSamples += c.length;
+    const clipDurationMs = Math.max(
+      260,
+      Math.round((normalizedSamples / VOICE_SAMPLE_RATE) * 1000) || elapsedMs
+    );
+    const useCompactAdpcm = normalizedSamples > VOICE_SAMPLE_RATE * 175;
+    const audioBase64 = useCompactAdpcm
+      ? encodeAdpcmWavBase64(normalizedChunks, VOICE_SAMPLE_RATE)
+      : encodeWavBase64(normalizedChunks, VOICE_SAMPLE_RATE);
+    const audioMime = 'audio/wav';
     const waveform = computeWaveformBars(normalizedChunks, 28);
     const msgId =
       typeof crypto !== 'undefined' && crypto.randomUUID
@@ -2146,7 +2154,7 @@ export default function App() {
       channelCode: routeChannel,
       targetType: routeType,
       targetUserId: routeTargetId,
-      durationMs: elapsedMs,
+      durationMs: clipDurationMs,
       audioBase64,
       audioMime,
       kind: modeAtStop === 'note' ? 'voice' : 'live-archive',
@@ -2162,7 +2170,7 @@ export default function App() {
         targetType: routeType,
         targetUserId: routeType === 'direct' ? routeTargetId : undefined,
         channelCode: routeType === 'channel' ? routeChannel : undefined,
-        durationMs: elapsedMs,
+        durationMs: clipDurationMs,
       });
       if (queued) {
         setRingSentNotice('No connection — voice saved, will send automatically when net returns.');
@@ -2672,6 +2680,70 @@ export default function App() {
     void voiceEngine.playLoudTestTone();
   };
 
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const backToInbox = useCallback(() => setMobilePane('inbox'), []);
+  const handleSelectTarget = useCallback((t: VoiceTargetType, targetId: string) => {
+    if (
+      isRecordingRef.current &&
+      (t !== targetTypeRef.current ||
+        (t === 'direct'
+          ? targetId !== targetUserIdRef.current
+          : targetId !== channelCodeRef.current))
+    ) {
+      void stopAndSendRecording(false);
+    }
+    if (t === 'channel') {
+      setChannelCode(targetId);
+      setTargetType('channel');
+      setTargetUserId('');
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'join', channelCode: targetId }));
+      }
+    } else {
+      setTargetType('direct');
+      setTargetUserId(targetId);
+    }
+    setMicError(null);
+    setMobilePane('thread');
+  }, []);
+
+  const activeFriends = useMemo(
+    () => friends.filter((u) => u.userId !== currentUserId),
+    [friends, currentUserId]
+  );
+  const selectedFriend = useMemo(
+    () => activeFriends.find((u) => u.userId === targetUserId),
+    [activeFriends, targetUserId]
+  );
+  const selectedChannel = useMemo(
+    () => channels.find((c) => c.code === channelCode),
+    [channels, channelCode]
+  );
+  const listenOnlyBlocked =
+    targetType === 'channel' &&
+    selectedChannel?.speakMode === 'listen_only' &&
+    selectedChannel.canSpeak === false;
+  const hasSelectedTarget =
+    (targetType === 'direct' && Boolean(selectedFriend)) ||
+    (targetType === 'channel' && Boolean(selectedChannel));
+
+  const scopedMessages = useMemo(
+    () =>
+      messages.filter((m) => {
+        if (targetType === 'direct') {
+          if (!selectedFriend) return false;
+          return (
+            m.targetType === 'direct' &&
+            ((m.senderId === currentUserId && m.targetUserId === selectedFriend.userId) ||
+              (m.senderId === selectedFriend.userId && m.targetUserId === currentUserId))
+          );
+        }
+        if (!selectedChannel) return false;
+        return m.targetType === 'channel' && m.channelCode === selectedChannel.code;
+      }),
+    [messages, targetType, selectedFriend, selectedChannel, currentUserId]
+  );
+
   if (authChecking) {
     return (
       <div className="min-h-dvh w-full flex flex-col items-center justify-center bg-zinc-50 dark:bg-zinc-950 acoustic-grill text-zinc-950 dark:text-zinc-100 gap-3 pt-safe pb-safe">
@@ -2716,30 +2788,6 @@ export default function App() {
     );
   }
 
-  const activeFriends = friends.filter((u) => u.userId !== currentUserId);
-  const selectedFriend = activeFriends.find((u) => u.userId === targetUserId);
-  const selectedChannel = channels.find((c) => c.code === channelCode);
-  const listenOnlyBlocked =
-    targetType === 'channel' &&
-    selectedChannel?.speakMode === 'listen_only' &&
-    selectedChannel.canSpeak === false;
-  const hasSelectedTarget =
-    (targetType === 'direct' && Boolean(selectedFriend)) ||
-    (targetType === 'channel' && Boolean(selectedChannel));
-
-  const scopedMessages = messages.filter((m) => {
-    if (targetType === 'direct') {
-      if (!selectedFriend) return false;
-      return (
-        m.targetType === 'direct' &&
-        ((m.senderId === currentUserId && m.targetUserId === selectedFriend.userId) ||
-          (m.senderId === selectedFriend.userId && m.targetUserId === currentUserId))
-      );
-    }
-    if (!selectedChannel) return false;
-    return m.targetType === 'channel' && m.channelCode === selectedChannel.code;
-  });
-
   const targetSummary =
     targetType === 'direct'
       ? selectedFriend
@@ -2761,7 +2809,7 @@ export default function App() {
         theme={theme}
         toggleTheme={toggleTheme}
         currentUserId={currentUserId}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={openSettings}
       />
 
       <main className="flex-1 min-h-0 max-w-6xl w-full mx-auto flex flex-col lg:grid lg:grid-cols-12 lg:gap-6 lg:px-6 lg:py-5 overflow-hidden">
@@ -2787,33 +2835,10 @@ export default function App() {
             isUploading={isUploading}
             prefillLookupId={prefillLookupId}
             prefillChannelCode={prefillChannelCode}
-            onSelectTarget={(t, targetId) => {
-              if (
-                isRecordingRef.current &&
-                (t !== targetTypeRef.current ||
-                  (t === 'direct'
-                    ? targetId !== targetUserIdRef.current
-                    : targetId !== channelCodeRef.current))
-              ) {
-                void stopAndSendRecording(false);
-              }
-              if (t === 'channel') {
-                setChannelCode(targetId);
-                setTargetType('channel');
-                setTargetUserId('');
-                if (wsRef.current?.readyState === WebSocket.OPEN) {
-                  wsRef.current.send(JSON.stringify({ type: 'join', channelCode: targetId }));
-                }
-              } else {
-                setTargetType('direct');
-                setTargetUserId(targetId);
-              }
-              setMicError(null);
-              setMobilePane('thread');
-            }}
-            onQuickVoice={(userId) => void handleQuickVoice(userId)}
+            onSelectTarget={handleSelectTarget}
+            onQuickVoice={handleQuickVoice}
             onQuickRing={handleQuickRing}
-            onQuickLive={(userId) => void handleQuickLive(userId)}
+            onQuickLive={handleQuickLive}
             onLookupUser={handleLookupUser}
             onSendFriendRequest={handleSendFriendRequest}
             onAcceptFriendRequest={handleAcceptFriendRequest}
@@ -2826,7 +2851,7 @@ export default function App() {
             onPanic={handlePanic}
             emergencyContactIds={emergencyContacts}
             emergencyEnabled={emergencyEnabled}
-            onSetupEmergency={() => setSettingsOpen(true)}
+            onSetupEmergency={openSettings}
             onCreateChannel={handleCreateChannel}
             onJoinChannel={handleJoinChannel}
             onLeaveChannel={handleLeaveChannel}
@@ -2849,7 +2874,7 @@ export default function App() {
             displayWsStatus={displayWsStatus}
             audioArmed={audioArmed}
             scopedMessageCount={scopedMessages.length}
-            onBack={() => setMobilePane('inbox')}
+            onBack={backToInbox}
             onClearThread={handleClearCurrentThread}
           />
           <UpdateBanner voiceBusy={isRecording || !!playingId || !!liveSpeaker} />

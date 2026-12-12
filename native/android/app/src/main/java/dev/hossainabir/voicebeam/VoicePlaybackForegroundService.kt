@@ -83,8 +83,7 @@ class VoicePlaybackForegroundService : Service() {
 
         if (action == ACTION_START_RING) {
             val toneId = intent?.getStringExtra(EXTRA_TONE_ID) ?: "chime"
-            val isLiveCall = intent?.getBooleanExtra(EXTRA_IS_LIVE_CALL, false) == true
-            playSelectedToneOnce(toneId, loopForLiveCall = isLiveCall)
+            playSelectedToneOnce(toneId)
         } else if (action == ACTION_PLAY_VOICE_CLIP) {
             val audioUrl = intent?.getStringExtra(EXTRA_AUDIO_URL) ?: ""
             val toneId = intent?.getStringExtra(EXTRA_TONE_ID) ?: "chime"
@@ -163,10 +162,6 @@ class VoicePlaybackForegroundService : Service() {
                 FG_NOTIFICATION_ID, notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
             )
-        } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            }
-            startForeground(FG_NOTIFICATION_ID, notification, fgTypes)
         } else {
             startForeground(FG_NOTIFICATION_ID, notification)
         }
@@ -285,10 +280,9 @@ class VoicePlaybackForegroundService : Service() {
     /**
      * Auto-pass ring: play the SELECTED tone once, loudly, through the
      * speaker, then stop by itself. No default call ringtone, no looping,
-     * no call UI. Live calls are the only exception: the tone loops until
-     * the call is answered/dismissed (ACTION_STOP_ALL).
+     * no call UI.
      */
-    private fun playSelectedToneOnce(toneId: String, loopForLiveCall: Boolean = false) {
+    private fun playSelectedToneOnce(toneId: String) {
         val myGen = playbackGen.incrementAndGet()
         stopPlaybackOnly()
         val useAlarm = boostSpeakerAndAcquireFocus(useRingStream = true, isEmergency = toneId.lowercase() == "emergency")
@@ -301,11 +295,11 @@ class VoicePlaybackForegroundService : Service() {
                 setAudioAttributes(attrs)
                 setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
                 setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                isLooping = loopForLiveCall
+                isLooping = false
                 setVolume(1.0f, 1.0f)
                 setOnCompletionListener {
                     try { afd.close() } catch (_: Throwable) { }
-                    if (!loopForLiveCall && playbackGen.get() == myGen) {
+                    if (playbackGen.get() == myGen) {
                         stopAllAndFinish()
                     }
                 }
@@ -470,7 +464,7 @@ class VoicePlaybackForegroundService : Service() {
                         true
                     }
                     prepare()
-                        if (playbackGen.get() == myGen) {
+                    if (playbackGen.get() == myGen) {
                         start()
                     } else {
                         tmpFile.delete()
@@ -610,7 +604,6 @@ class VoicePlaybackForegroundService : Service() {
         releasePartialWakeLock()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(VoiceBeamMessagingService.NOTIFICATION_ID)
-        sendBroadcast(Intent(IncomingVoiceActivity.ACTION_CLOSE_INCOMING_UI).setPackage(packageName))
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

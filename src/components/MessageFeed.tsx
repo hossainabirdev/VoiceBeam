@@ -1,3 +1,4 @@
+import React, { useCallback } from 'react';
 import { Clock, Mic, Radio, Siren, Trash2 } from 'lucide-react';
 import { VoiceMessageRow, senderColor } from './VoiceMessageRow';
 import type { QueuedSend } from '../lib/offlineQueue';
@@ -28,8 +29,11 @@ export interface MessageFeedProps {
   feedBottomRef: React.RefObject<HTMLDivElement | null>;
 }
 
-export function MessageFeed(props: MessageFeedProps) {
+export const MessageFeed = React.memo(function MessageFeed(props: MessageFeedProps) {
   const { queuedSends, currentUserId, cancelQueuedSend, scopedMessages, autoClearPlayed, setAutoClearPlayed, hasSelectedTarget, targetType, selectedFriend, selectedChannel, setMobilePane, playingId, playProgress, handlePlayMessage, feedBottomRef } = props;
+  const onToggleRowPlay = useCallback((m: VoiceMessage) => {
+    void handlePlayMessage(m, true);
+  }, [handlePlayMessage]);
   return (
     <div className="flex-1 min-h-0 overflow-y-auto px-2.5 sm:px-5 py-2.5 sm:py-4 space-y-1.5 sm:space-y-2.5 bg-zinc-50/70 dark:bg-transparent">
       {queuedSends.length > 0 && (
@@ -132,11 +136,11 @@ export function MessageFeed(props: MessageFeedProps) {
             currentUserId={currentUserId}
             isPlaying={playingId === msg.id}
             progress={playingId === msg.id ? playProgress : 0}
-            onTogglePlay={(m) => void handlePlayMessage(m, true)}
+            onTogglePlay={onToggleRowPlay}
           />
         ))
       )}
       <div ref={feedBottomRef} />
     </div>
   );
-}
+});

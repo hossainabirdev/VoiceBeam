@@ -1,3 +1,4 @@
+import React from 'react';
 import { Clock, Download, Moon, Settings, Sun, User } from 'lucide-react';
 import { VoiceBeamMark } from './AcousticVisuals';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -14,7 +15,7 @@ export interface AppHeaderProps {
   onOpenSettings: () => void;
 }
 
-export function AppHeader(props: AppHeaderProps) {
+export const AppHeader = React.memo(function AppHeader(props: AppHeaderProps) {
   const { channelCode, queuedSends, theme, toggleTheme, currentUserId, onOpenSettings } = props;
   return (
     <header className="shrink-0 pt-safe border-b border-zinc-200 dark:border-zinc-800/80 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md z-30">
@@ -78,4 +79,4 @@ export function AppHeader(props: AppHeaderProps) {
       </div>
     </header>
   );
-}
+});

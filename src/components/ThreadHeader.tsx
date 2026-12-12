@@ -1,3 +1,4 @@
+import React from 'react';
 import { ArrowLeft, Ear, Hash, Trash2 } from 'lucide-react';
 import type { ChannelSummary, UserDirectoryEntry, VoiceTargetType } from '../types';
 
@@ -12,7 +13,7 @@ export interface ThreadHeaderProps {
   onClearThread: () => void;
 }
 
-export function ThreadHeader(props: ThreadHeaderProps) {
+export const ThreadHeader = React.memo(function ThreadHeader(props: ThreadHeaderProps) {
   const { targetType, selectedFriend, selectedChannel, displayWsStatus, audioArmed, scopedMessageCount, onBack, onClearThread } = props;
   return (
     <div className="shrink-0 px-3 sm:px-5 py-2.5 sm:py-3 border-b border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between gap-2 bg-white dark:bg-zinc-950/40">
@@ -87,4 +88,4 @@ export function ThreadHeader(props: ThreadHeaderProps) {
       </div>
     </div>
   );
-}
+});

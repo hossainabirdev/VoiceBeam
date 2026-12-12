@@ -2497,6 +2497,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
       }
 
       if (msg && msg.created_at < Date.now() - 24 * 60 * 60 * 1000) {
+        this.sql.exec('DELETE FROM messages WHERE id = ?', msgId);
+        this.sql.exec('DELETE FROM audio_clips WHERE id = ?', msgId);
         return new Response(null, { status: 404 });
       }
       const clip = this.sql
@@ -4718,23 +4720,43 @@ export class VoiceRelayDO extends DurableObject<Env> {
       };
       ws.serializeAttachment(att);
 
-      this.broadcastTargeted(
-        targetType,
-        activeChannel,
-        {
-          type: 'live:start',
-          mode: liveMode,
-          liveSessionId: typeof data.liveSessionId === 'string' ? data.liveSessionId.slice(0, 80) : '',
-          senderId: att.userId,
-          senderName: att.displayName,
-          targetType,
-          targetUserId,
-          channelCode: activeChannel,
-          startedAt: Date.now(),
-          sampleRate: att.live.sampleRate || 16000,
-        },
-        { targetUserId, senderId: att.userId, excludeWs: ws }
-      );
+      const liveStartTime = Date.now();
+      const liveSessionIdClean =
+        typeof data.liveSessionId === 'string' ? data.liveSessionId.slice(0, 80) : '';
+      const senderRate = att.live.sampleRate || 16000;
+      for (const other of this.ctx.getWebSockets()) {
+        if (other === ws) continue;
+        const oatt = other.deserializeAttachment() as WsAttachment | null;
+        if (!oatt) continue;
+        const allowed =
+          targetType === 'direct'
+            ? (oatt.userId === targetUserId || oatt.userId === att.userId) &&
+              Boolean(targetUserId && this.areFriends(att.userId, targetUserId)) &&
+              !this.isBlockedEither(att.userId, oatt.userId)
+            : Boolean(activeChannel && this.isChannelMember(oatt.userId, activeChannel)) &&
+              !this.isBlockedBy(oatt.userId, att.userId);
+        if (!allowed) continue;
+        const rxRate =
+          senderRate === 24000 && oatt.binaryLive && !oatt.liveRate24 ? 16000 : senderRate;
+        try {
+          other.send(
+            JSON.stringify({
+              type: 'live:start',
+              mode: liveMode,
+              liveSessionId: liveSessionIdClean,
+              senderId: att.userId,
+              senderName: att.displayName,
+              targetType,
+              targetUserId,
+              channelCode: activeChannel,
+              startedAt: liveStartTime,
+              sampleRate: rxRate,
+            })
+          );
+        } catch {
+          // ignore closed sockets
+        }
+      }
       const senderAcc = this.sql
         .exec<AccountRow>('SELECT * FROM accounts WHERE user_id = ?', att.userId)
         .toArray()[0];

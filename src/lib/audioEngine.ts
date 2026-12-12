@@ -377,14 +377,14 @@ export function normalizeClipChunks(chunks: Int16Array[]): Int16Array[] {
   }
   if (voicedCount === 0) return chunks;
   const voicedRms = Math.sqrt(voicedSq / voicedCount);
-  const targetRms = 0.126; // -18dBFS
+  const targetRms = 0.15; // ~-16.5dBFS crisp conversational speech target
   let gain = targetRms / voicedRms;
-  gain = Math.max(0.4, Math.min(4, gain));
-  // Peak ceiling -1dB: if gain would push peaks over, back off; the
-  // soft limiter below catches the rest smoothly.
-  if (peak * gain > 0.89) gain = Math.max(0.4, 0.89 / peak);
+  gain = Math.max(0.4, Math.min(4.5, gain));
+  // Allow softLimit() to absorb brief plosive spikes up to 1.35 before backing
+  // off gain, so a single mic pop never forces a quiet recording to stay faint.
+  if (peak * gain > 1.35) gain = Math.max(0.4, 1.35 / peak);
 
-  // Trim silence: first/last frame above -42dBFS, keep 120ms pad.
+  // Trim silence: first/last frame above -42dBFS, keep 120ms attack & 160ms tail pad.
   const thresh = 0.008;
   let first = 0;
   let last = total;
@@ -404,9 +404,10 @@ export function normalizeClipChunks(chunks: Int16Array[]): Int16Array[] {
       }
     }
   }
-  const pad = 2880; // 120ms at 24kHz
-  const start = Math.max(0, first - pad);
-  const end = Math.min(total, last + pad);
+  const padStart = 2880; // 120ms at 24kHz
+  const padEnd = 3840; // 160ms release tail so final consonants never clip
+  const start = Math.max(0, first - padStart);
+  const end = Math.min(total, last + padEnd);
 
   const out = new Int16Array(Math.max(1, end - start));
   for (let i = start; i < end; i++) {
@@ -835,6 +836,8 @@ export async function blobToBase64(blob: Blob): Promise<string> {
 export class VoiceAudioEngine {
   private ctx: AudioContext | null = null;
   private outputBoostNode: GainNode | null = null;
+  private liveMakeupNode: GainNode | null = null;
+  private liveMakeupGain = 1;
   private receivedVolumePercent = 85;
   private nextPlayTime = 0;
   private keepAliveAudio: HTMLAudioElement | null = null;
@@ -843,13 +846,21 @@ export class VoiceAudioEngine {
   private activePlaybackEl: HTMLAudioElement | null = null;
   private activeBufferSource: AudioBufferSourceNode | null = null;
   private progressTimer: number | null = null;
-  // Adaptive live jitter buffer: start low (90ms) for low latency,
-  // grow only when underruns prove the network needs it (max 240ms),
-  // decay back down when stable. Fixed 180ms was safe but laggy.
-  private jitterTargetSec = 0.08;
+  // Adaptive live jitter buffer: start low (75ms) for snappy response,
+  // grow only when real underruns prove the network needs it (max 240ms),
+  // decay back down when stable.
+  private jitterTargetSec = 0.075;
   private lastLiveSeq = 0;
   private stableChunks = 0;
   private lastLiveBuffer: AudioBuffer | null = null;
+  private liveSessionGen = 0;
+  private unlockInFlight: Promise<AudioContext> | null = null;
+  private pendingLiveChunks: Array<{
+    int16: Int16Array;
+    seq: number;
+    sampleRate: number;
+    gen: number;
+  }> = [];
 
   private cancelIdleSuspend(): void {
     if (this.idleSuspendTimer !== null) {
@@ -904,19 +915,37 @@ export class VoiceAudioEngine {
       const gain = this.ctx.createGain();
       gain.gain.value = this.volumeGain();
 
+      const liveMakeup = this.ctx.createGain();
+      liveMakeup.gain.value = 1;
+
       const compressor = this.ctx.createDynamicsCompressor();
-      compressor.threshold.value = -18;
-      compressor.knee.value = 16;
-      compressor.ratio.value = 3;
+      compressor.threshold.value = -16;
+      compressor.knee.value = 14;
+      compressor.ratio.value = 2.8;
       compressor.attack.value = 0.002;
-      compressor.release.value = 0.1;
+      compressor.release.value = 0.09;
 
       gain.connect(compressor);
+      liveMakeup.connect(gain);
       compressor.connect(this.ctx.destination);
       this.outputBoostNode = gain;
+      this.liveMakeupNode = liveMakeup;
     }
     if (this.ctx.state === 'suspended') {
-      await this.ctx.resume();
+      if (!this.unlockInFlight) {
+        this.unlockInFlight = this.ctx.resume().then(() => this.ctx!).finally(() => {
+          this.unlockInFlight = null;
+        });
+      }
+      await this.unlockInFlight;
+    }
+    if (this.ctx.state === 'running' && this.pendingLiveChunks.length > 0) {
+      const queued = this.pendingLiveChunks.splice(0, this.pendingLiveChunks.length);
+      for (const item of queued) {
+        if (item.gen === this.liveSessionGen) {
+          this.playLivePcm(item.int16, item.seq, item.sampleRate);
+        }
+      }
     }
     return this.ctx;
   }
@@ -1301,12 +1330,23 @@ export class VoiceAudioEngine {
    *   jitter target, so a stall does not add a long silence.
    */
   public playLivePcm(int16: Int16Array, seq = 0, sampleRate = TARGET_SAMPLE_RATE): void {
+    if (int16.length === 0) return;
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running') {
-      void this.unlockContext();
-      if (!ctx) return;
+      // Never schedule BufferSource nodes onto a suspended AudioContext where
+      // currentTime is frozen; queue briefly (max ~120ms) while resuming.
+      if (this.pendingLiveChunks.length >= 6) {
+        this.pendingLiveChunks.shift();
+      }
+      this.pendingLiveChunks.push({
+        int16,
+        seq,
+        sampleRate,
+        gen: this.liveSessionGen,
+      });
+      void this.unlockContext().catch(() => {});
+      return;
     }
-    if (int16.length === 0) return;
     // Drop duplicate/old chunks: a duplicated delivery (reconnect,
     // double socket) otherwise plays the same audio twice in a row,
     // stretching the voice into slow motion.
@@ -1314,12 +1354,19 @@ export class VoiceAudioEngine {
 
     const buffer = ctx.createBuffer(1, int16.length, sampleRate);
     const channelData = buffer.getChannelData(0);
+    let sumSq = 0;
+    let peak = 0;
     for (let i = 0; i < int16.length; i++) {
-      channelData[i] = int16[i] / 32768;
+      const f = int16[i] / 32768;
+      channelData[i] = f;
+      sumSq += f * f;
+      const a = Math.abs(f);
+      if (a > peak) peak = a;
     }
+    const rms = Math.sqrt(sumSq / int16.length);
 
     const now = ctx.currentTime;
-    if (this.nextPlayTime > now + 0.6) {
+    if (this.nextPlayTime > now + 0.45) {
       // Latency ran away (long stall then burst): drop to pull
       // playback back near real time instead of lagging seconds.
       this.lastLiveSeq = seq;
@@ -1327,55 +1374,70 @@ export class VoiceAudioEngine {
     }
 
     let discontinuity = false;
-    if (this.nextPlayTime < now + 0.005) {
-      // Underrun (or first chunk of the session).
+    if (this.nextPlayTime <= 0 || this.nextPlayTime < now - 0.008) {
+      // Session start or genuine underrun gap.
       discontinuity = true;
+      let plcAdvance = 0;
       if (this.nextPlayTime > 0 && this.lastLiveBuffer) {
         this.jitterTargetSec = Math.min(0.24, this.jitterTargetSec + 0.03);
-        // PLC: one faded repeat bridging into the restart.
-        this.schedulePlc(ctx, now, 0.5);
+        const plcDur = Math.min(this.lastLiveBuffer.duration, 0.02);
+        this.schedulePlc(ctx, now, 0.45);
+        plcAdvance = plcDur;
       }
       this.stableChunks = 0;
-      this.nextPlayTime = now + Math.min(this.jitterTargetSec, 0.04) +
-        (this.lastLiveBuffer && this.nextPlayTime > 0 ? Math.min(this.lastLiveBuffer.duration, 0.02) : 0);
+      this.nextPlayTime = now + Math.min(this.jitterTargetSec, 0.045) + plcAdvance;
+    } else if (this.nextPlayTime < now + 0.004) {
+      // Hairline tight buffer: pull slightly forward without overlapping PLC.
+      this.nextPlayTime = now + 0.004;
+      this.jitterTargetSec = Math.min(0.24, this.jitterTargetSec + 0.015);
+      this.stableChunks = 0;
     } else if (seq > 0 && this.lastLiveSeq > 0 && seq > this.lastLiveSeq + 1) {
-      // Packet loss: conceal the exact missing span (cap 3 chunks).
+      // Packet loss: conceal up to 2 missing frames smoothly without stalling.
       discontinuity = true;
-      const missing = Math.min(seq - this.lastLiveSeq - 1, 1);
+      const missing = Math.min(seq - this.lastLiveSeq - 1, 2);
       for (let m = 0; m < missing; m++) {
-        this.schedulePlc(ctx, this.nextPlayTime, 0.6 - m * 0.18);
+        this.schedulePlc(ctx, this.nextPlayTime, 0.52 - m * 0.22);
         this.nextPlayTime += buffer.duration;
       }
       this.jitterTargetSec = Math.min(0.24, this.jitterTargetSec + 0.02);
       this.stableChunks = 0;
     } else {
       this.stableChunks++;
-      if (this.stableChunks > 150) {
-        // ~3s stable at 20ms chunks: cautiously shrink toward 60ms.
+      if (this.stableChunks > 140) {
         this.jitterTargetSec = Math.max(0.06, this.jitterTargetSec - 0.01);
         this.stableChunks = 0;
       }
     }
     if (seq > 0) this.lastLiveSeq = seq;
 
+    const startAt = this.nextPlayTime;
+    // Adaptive speech-only makeup gain: raises quiet live speakers to match
+    // Voice Rec (-16.5dBFS) cleanly, frozen on silence so noise floor stays quiet.
+    if (rms > 0.008) {
+      let desired = Math.max(1.0, Math.min(2.6, 0.15 / rms));
+      if (peak * desired > 0.92) desired = Math.max(1.0, 0.92 / Math.max(peak, 0.01));
+      this.liveMakeupGain += (desired - this.liveMakeupGain) * 0.2;
+      if (this.liveMakeupNode) {
+        this.liveMakeupNode.gain.setTargetAtTime(this.liveMakeupGain, startAt, 0.035);
+      }
+    }
+
     const source = ctx.createBufferSource();
     source.buffer = buffer;
-    // Drift correction via inaudible rate trim.
+    // Drift correction via inaudible rate trim (never stretch below 1.0).
     const bufferedSec = this.nextPlayTime - now;
-    source.playbackRate.value =
-      bufferedSec > this.jitterTargetSec + 0.12 ? 1.02 :
-      1; // never stretch below 1.0 (slow-motion voice)
+    source.playbackRate.value = bufferedSec > this.jitterTargetSec + 0.09 ? 1.02 : 1;
 
-    const startAt = this.nextPlayTime;
+    const liveDest = this.liveMakeupNode || this.outputBoostNode || ctx.destination;
     if (discontinuity) {
       const fade = ctx.createGain();
       const fadeDur = Math.min(0.003, buffer.duration / 4);
       fade.gain.setValueAtTime(0, startAt);
       fade.gain.linearRampToValueAtTime(1, startAt + fadeDur);
       source.connect(fade);
-      fade.connect(this.outputBoostNode || ctx.destination);
+      fade.connect(liveDest);
     } else {
-      source.connect(this.outputBoostNode || ctx.destination);
+      source.connect(liveDest);
     }
     source.start(startAt);
     this.nextPlayTime += buffer.duration / source.playbackRate.value;
@@ -1391,21 +1453,28 @@ export class VoiceAudioEngine {
     gain.gain.setValueAtTime(Math.max(0, level), startAt);
     gain.gain.linearRampToValueAtTime(0, startAt + dur);
     plc.connect(gain);
-    gain.connect(this.outputBoostNode || ctx.destination);
+    gain.connect(this.liveMakeupNode || this.outputBoostNode || ctx.destination);
     plc.start(startAt);
   }
 
   public async playLivePcmChunk(pcmBase64: string, sampleRate = TARGET_SAMPLE_RATE, seq = 0): Promise<void> {
     await this.unlockContext();
+    if (!this.ctx || this.ctx.state !== 'running') return;
     this.playLivePcm(base64ToInt16(pcmBase64), seq, sampleRate);
   }
 
   public resetLiveBuffer(): void {
+    this.liveSessionGen++;
+    this.pendingLiveChunks = [];
     this.nextPlayTime = 0;
-    this.jitterTargetSec = 0.08;
+    this.jitterTargetSec = 0.075;
     this.stableChunks = 0;
     this.lastLiveBuffer = null;
     this.lastLiveSeq = 0;
+    this.liveMakeupGain = 1;
+    if (this.liveMakeupNode && this.ctx) {
+      this.liveMakeupNode.gain.setValueAtTime(1, this.ctx.currentTime);
+    }
     this.scheduleIdleSuspend();
   }
 

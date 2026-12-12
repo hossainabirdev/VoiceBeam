@@ -26,14 +26,28 @@ const SESSION_SECRET =
   process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_COOKIE_NAME = 'voxbeam_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
+const VOICE_TTL_MS = 24 * 60 * 60 * 1000; // strict 24h auto-delete
 
 type VoiceTargetType = 'channel' | 'direct';
+
+interface QuietHoursRecord {
+  enabled: boolean;
+  startMin: number;
+  endMin: number;
+  tzOffsetMin: number;
+}
 
 interface AccountRecord {
   userId: string;
   displayName: string;
   passwordHash: string;
   channelCode: string;
+  bio?: string;
+  avatarColor?: string;
+  quietHours?: QuietHoursRecord;
+  busyMode?: boolean;
+  emergencyEnabled?: boolean;
+  emergencyContacts?: string[];
   createdAt: number;
   lastSeenAt: number;
 }
@@ -64,7 +78,9 @@ interface VoiceMessageRecord {
   durationMs: number;
   createdAt: number;
   audioUrl: string;
+  fileExt?: string;
   kind: 'voice' | 'live-archive';
+  liveSessionId?: string;
   waveform: number[];
 }
 
@@ -82,6 +98,11 @@ interface ChannelRecord {
   creatorId: string;
   createdAt: number;
   members: string[];
+  roles?: Record<string, 'admin' | 'member'>;
+  joinMode?: 'open' | 'approval';
+  speakMode?: 'normal' | 'listen_only';
+  pendingRequests?: Array<{ userId: string; displayName: string; createdAt: number }>;
+  invites?: Array<{ userId: string; invitedBy: string; createdAt: number }>;
 }
 
 interface StoreData {
@@ -91,6 +112,9 @@ interface StoreData {
   messages: VoiceMessageRecord[];
   subscriptions: Record<string, PushSubRecord>;
   pushTokens: Record<string, PushTokenRecord>;
+  mutes?: Record<string, number>;
+  blocks?: Record<string, number>;
+  reports?: Array<{ id: string; reporterId: string; targetId: string; reason: string; details: string; createdAt: number }>;
 }
 
 function loadVapidKeys(): { publicKey: string; privateKey: string } {
@@ -133,6 +157,9 @@ function loadStore(): StoreData {
         messages: Array.isArray(parsed.messages) ? parsed.messages : [],
         subscriptions: parsed.subscriptions || {},
         pushTokens: parsed.pushTokens || {},
+        mutes: parsed.mutes || {},
+        blocks: parsed.blocks || {},
+        reports: Array.isArray(parsed.reports) ? parsed.reports : [],
       };
     } catch {
       // fallback to empty
@@ -145,6 +172,9 @@ function loadStore(): StoreData {
     messages: [],
     subscriptions: {},
     pushTokens: {},
+    mutes: {},
+    blocks: {},
+    reports: [],
   };
 }
 
@@ -302,6 +332,8 @@ function toPublicUser(acc: AccountRecord) {
     userId: acc.userId,
     displayName: acc.displayName,
     channelCode: acc.channelCode,
+    bio: acc.bio || '',
+    avatarColor: acc.avatarColor || '',
     createdAt: acc.createdAt,
     lastSeenAt: acc.lastSeenAt,
   };
@@ -351,6 +383,98 @@ function clearSessionCookie(req: Request, res: Response): void {
   res.setHeader('Set-Cookie', attrs.join('; '));
 }
 
+function sniffClipMime(bytes: Uint8Array): { mime: string; ext: string } {
+  if (bytes.length > 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    return { mime: 'audio/webm', ext: 'webm' };
+  }
+  if (bytes.length > 4 && bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) {
+    return { mime: 'audio/ogg', ext: 'ogg' };
+  }
+  if (bytes.length >= 8 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    return { mime: 'audio/mp4', ext: 'm4a' };
+  }
+  return { mime: 'audio/wav', ext: 'wav' };
+}
+
+const ADPCM_STEPS = [
+  7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+  50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
+  253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+  1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
+  3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442,
+  11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+const ADPCM_INDEX_ADJ = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+
+function isAdpcmWavBytes(b: Uint8Array): boolean {
+  return b.length > 60 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[20] === 0x11 && b[21] === 0x00;
+}
+
+function transcodeAdpcmToPcmWav(b: Uint8Array): Uint8Array | null {
+  if (!isAdpcmWavBytes(b)) return null;
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const sampleRate = view.getUint32(24, true) || 16000;
+  const blockAlign = view.getUint16(32, true) || 256;
+  const samplesPerBlock = view.getUint16(38, true) || (blockAlign - 4) * 2 + 1;
+  let dataOffset = -1;
+  let dataLen = 0;
+  for (let i = 12; i + 8 <= b.length; ) {
+    const id = String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]);
+    const sz = view.getUint32(i + 4, true);
+    if (id === 'data') {
+      dataOffset = i + 8;
+      dataLen = Math.min(sz, b.length - dataOffset);
+      break;
+    }
+    i += 8 + sz + (sz % 2);
+  }
+  if (dataOffset < 0) return null;
+  const blocks = Math.floor(dataLen / blockAlign);
+  const pcmLen = blocks * samplesPerBlock;
+  const out = new ArrayBuffer(44 + pcmLen * 2);
+  const ov = new DataView(out);
+  const ws = (o: number, s: string) => {
+    for (let i = 0; i < s.length; i++) ov.setUint8(o + i, s.charCodeAt(i));
+  };
+  ws(0, 'RIFF');
+  ov.setUint32(4, 36 + pcmLen * 2, true);
+  ws(8, 'WAVE');
+  ws(12, 'fmt ');
+  ov.setUint32(16, 16, true);
+  ov.setUint16(20, 1, true);
+  ov.setUint16(22, 1, true);
+  ov.setUint32(24, sampleRate, true);
+  ov.setUint32(28, sampleRate * 2, true);
+  ov.setUint16(32, 2, true);
+  ov.setUint16(34, 16, true);
+  ws(36, 'data');
+  ov.setUint32(40, pcmLen * 2, true);
+  let pos = 44;
+  const stepNibble = (n: number, st: { pred: number; idx: number }) => {
+    const step = ADPCM_STEPS[st.idx];
+    let diff = step >> 3;
+    if (n & 4) diff += step;
+    if (n & 2) diff += step >> 1;
+    if (n & 1) diff += step >> 2;
+    st.pred = Math.max(-32768, Math.min(32767, st.pred + (n & 8 ? -diff : diff)));
+    st.idx = Math.max(0, Math.min(88, st.idx + ADPCM_INDEX_ADJ[n]));
+    ov.setInt16(pos, st.pred, true);
+    pos += 2;
+  };
+  for (let bk = 0; bk < blocks; bk++) {
+    const base = dataOffset + bk * blockAlign;
+    const st = { pred: view.getInt16(base, true), idx: Math.min(88, b[base + 2]) };
+    ov.setInt16(pos, st.pred, true);
+    pos += 2;
+    for (let i = 4; i < blockAlign && pos + 2 <= out.byteLength; i++) {
+      const byte = b[base + i];
+      stepNibble(byte & 0x0f, st);
+      if (pos + 2 <= out.byteLength) stepNibble(byte >> 4, st);
+    }
+  }
+  return new Uint8Array(out, 0, pos);
+}
+
 function pruneAudioFiles(): void {
   try {
     const referencedIds = new Set<string>(store.messages.map((m) => m.id));
@@ -369,6 +493,169 @@ function pruneAudioFiles(): void {
   }
 }
 
+let lastVoiceCleanupAt = 0;
+function cleanupExpiredVoice(force = false): void {
+  const now = Date.now();
+  if (!force && now - lastVoiceCleanupAt < 60_000) return;
+  lastVoiceCleanupAt = now;
+  const cutoff = now - VOICE_TTL_MS;
+  const expired = store.messages.filter((m) => m.createdAt < cutoff);
+  if (expired.length === 0) return;
+  store.messages = store.messages.filter((m) => m.createdAt >= cutoff);
+  persistStore();
+  pruneAudioFiles();
+  for (const row of expired) {
+    if (row.targetType === 'direct') {
+      broadcastTargeted(
+        'direct',
+        '',
+        { type: 'voice:deleted', id: row.id },
+        { targetUserId: row.targetUserId, senderId: row.senderId }
+      );
+    } else if (row.channelCode) {
+      broadcastTargeted(
+        'channel',
+        row.channelCode,
+        { type: 'voice:deleted', id: row.id },
+        { senderId: row.senderId }
+      );
+    }
+  }
+}
+
+function getBlockKey(blocker: string, blocked: string): string {
+  return `${blocker}::${blocked}`;
+}
+function isBlockedBy(blocker: string, blocked: string): boolean {
+  return Boolean(store.blocks?.[getBlockKey(blocker, blocked)]);
+}
+function isBlockedEither(a: string, b: string): boolean {
+  return isBlockedBy(a, b) || isBlockedBy(b, a);
+}
+function getMuteKey(owner: string, target: string): string {
+  return `${owner}::${target}`;
+}
+function getMutedUntil(owner: string, target: string): number | null {
+  const until = store.mutes?.[getMuteKey(owner, target)];
+  if (!until || until <= Date.now()) return null;
+  return until;
+}
+
+function getQuietHoursForUser(acc: AccountRecord): QuietHoursRecord {
+  const q = acc.quietHours;
+  return q
+    ? {
+        enabled: Boolean(q.enabled),
+        startMin: Number.isFinite(q.startMin) ? q.startMin : 23 * 60,
+        endMin: Number.isFinite(q.endMin) ? q.endMin : 7 * 60,
+        tzOffsetMin: Number.isFinite(q.tzOffsetMin) ? q.tzOffsetMin : 0,
+      }
+    : { enabled: false, startMin: 23 * 60, endMin: 7 * 60, tzOffsetMin: 0 };
+}
+
+function isInQuietHours(userId: string, nowMs = Date.now()): boolean {
+  const acc = store.accounts[userId];
+  if (!acc) return false;
+  const q = getQuietHoursForUser(acc);
+  if (!q.enabled || q.startMin === q.endMin) return false;
+  const localMin = (((Math.floor(nowMs / 60000) + q.tzOffsetMin) % 1440) + 1440) % 1440;
+  if (q.startMin < q.endMin) {
+    return localMin >= q.startMin && localMin < q.endMin;
+  }
+  return localMin >= q.startMin || localMin < q.endMin;
+}
+
+function isBusyUser(userId: string): boolean {
+  return Boolean(store.accounts[userId]?.busyMode);
+}
+
+const busyReplyCooldown = new Map<string, number>();
+function maybeSendBusyReply(busyAcc: AccountRecord, senderId: string): void {
+  if (!senderId || senderId === busyAcc.userId) return;
+  if (!areFriends(senderId, busyAcc.userId)) return;
+  if (isBlockedEither(senderId, busyAcc.userId)) return;
+  const key = `${busyAcc.userId}->${senderId}`;
+  const now = Date.now();
+  const prev = busyReplyCooldown.get(key) || 0;
+  if (now - prev < 10 * 60 * 1000) return;
+  busyReplyCooldown.set(key, now);
+  broadcastTargeted(
+    'direct',
+    '',
+    {
+      type: 'busy:reply',
+      senderId: busyAcc.userId,
+      senderName: busyAcc.displayName,
+      createdAt: now,
+    },
+    { targetUserId: senderId, senderId: busyAcc.userId }
+  );
+}
+
+function getBlockedList(ownerId: string) {
+  const out: Array<{ userId: string; displayName: string; createdAt: number }> = [];
+  for (const [k, createdAt] of Object.entries(store.blocks || {})) {
+    const [blocker, blocked] = k.split('::');
+    if (blocker === ownerId && blocked) {
+      out.push({
+        userId: blocked,
+        displayName: store.accounts[blocked]?.displayName || blocked,
+        createdAt,
+      });
+    }
+  }
+  return out.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+function signInviteToken(userId: string, exp: number): string {
+  const payload = Buffer.from(JSON.stringify({ u: userId, exp }), 'utf-8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`invite:${payload}`)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyInviteToken(code: string): { userId: string; exp: number } | null {
+  const parts = String(code || '').split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return null;
+  const expected = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`invite:${payload}`)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8')) as {
+      u?: string;
+      exp?: number;
+    };
+    const userId = normalizeUserId(String(parsed.u || ''));
+    const exp = Number(parsed.exp) || 0;
+    if (!userId || Date.now() > exp) return null;
+    return { userId, exp };
+  } catch {
+    return null;
+  }
+}
+
+function getEmergencyContactsForUser(acc: AccountRecord): string[] {
+  const raw = Array.isArray(acc.emergencyContacts) ? acc.emergencyContacts : [];
+  return raw
+    .filter((id) => typeof id === 'string' && areFriends(acc.userId, id) && !isBlockedEither(acc.userId, id))
+    .slice(0, 5);
+}
+
+function isEmergencyEnabledForUser(acc: AccountRecord): boolean {
+  if (typeof acc.emergencyEnabled === 'boolean') return acc.emergencyEnabled;
+  return getEmergencyContactsForUser(acc).length > 0;
+}
+
 function getPairKey(a: string, b: string): string {
   return a < b ? `${a}::${b}` : `${b}::${a}`;
 }
@@ -379,7 +666,7 @@ function getFriendship(a: string, b: string): FriendshipRecord | undefined {
 }
 
 function areFriends(a: string, b: string): boolean {
-  return getFriendship(a, b)?.status === 'accepted';
+  return getFriendship(a, b)?.status === 'accepted' && !isBlockedEither(a, b);
 }
 
 function isChannelMember(userId: string, channelCode: string): boolean {
@@ -388,15 +675,74 @@ function isChannelMember(userId: string, channelCode: string): boolean {
   return Boolean(ch && ch.members.includes(userId));
 }
 
+function getChannelRole(userId: string, ch: ChannelRecord): 'owner' | 'admin' | 'member' | null {
+  if (!ch.members.includes(userId)) return null;
+  if (ch.creatorId === userId) return 'owner';
+  return ch.roles?.[userId] === 'admin' ? 'admin' : 'member';
+}
+
+function isChannelAdmin(userId: string, ch: ChannelRecord): boolean {
+  const role = getChannelRole(userId, ch);
+  return role === 'owner' || role === 'admin';
+}
+
+function canSpeakInChannel(userId: string, ch: ChannelRecord): boolean {
+  if (!isChannelMember(userId, ch.code)) return false;
+  if (ch.speakMode !== 'listen_only') return true;
+  return isChannelAdmin(userId, ch);
+}
+
 function getChannelsForUser(userId: string) {
   return Object.values(store.channels)
     .filter((ch) => ch.members.includes(userId))
-    .map((ch) => ({
-      code: ch.code,
-      memberCount: ch.members.length,
-      isCreator: ch.creatorId === userId,
-    }))
+    .map((ch) => {
+      const role = getChannelRole(userId, ch) || 'member';
+      const isAdmin = role === 'owner' || role === 'admin';
+      return {
+        code: ch.code,
+        memberCount: ch.members.length,
+        isCreator: ch.creatorId === userId,
+        myRole: role,
+        joinMode: ch.joinMode === 'approval' ? ('approval' as const) : ('open' as const),
+        speakMode: ch.speakMode === 'listen_only' ? ('listen_only' as const) : ('normal' as const),
+        canSpeak: ch.speakMode !== 'listen_only' || isAdmin,
+        members: ch.members.map((id) => ({
+          userId: id,
+          displayName: store.accounts[id]?.displayName || id,
+          role: getChannelRole(id, ch) || ('member' as const),
+        })),
+        pendingRequests: isAdmin ? ch.pendingRequests || [] : [],
+      };
+    })
     .sort((a, b) => a.code.localeCompare(b.code));
+}
+
+function getMyChannelInvites(userId: string) {
+  const out: Array<{ code: string; invitedBy: string; invitedByName: string; createdAt: number }> = [];
+  for (const ch of Object.values(store.channels)) {
+    for (const inv of ch.invites || []) {
+      if (inv.userId === userId) {
+        out.push({
+          code: ch.code,
+          invitedBy: inv.invitedBy,
+          invitedByName: store.accounts[inv.invitedBy]?.displayName || inv.invitedBy,
+          createdAt: inv.createdAt,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+interface LiveRelaySession {
+  targetType: VoiceTargetType;
+  targetUserId?: string;
+  channelCode: string;
+  sessionId: string;
+  mode: 'live' | 'ptt';
+  sampleRate: number;
+  seq: number;
+  recipientIds: string[];
 }
 
 interface ConnectedClient {
@@ -406,6 +752,9 @@ interface ConnectedClient {
   channelCode: string;
   isTalking: boolean;
   joinedAt: number;
+  binaryLive: boolean;
+  liveRate24: boolean;
+  live?: LiveRelaySession;
 }
 
 const clients = new Map<WebSocket, ConnectedClient>();
@@ -421,11 +770,14 @@ function buildFriendsStateForUser(ownerId: string) {
   const friends: Array<{
     userId: string;
     displayName: string;
+    bio?: string;
+    avatarColor?: string;
     online: boolean;
     isTalking: boolean;
     hasPush: boolean;
     channelCode: string;
     lastSeenAt: number;
+    mutedUntil: number | null;
   }> = [];
   const incoming: Array<{ userId: string; displayName: string; createdAt: number }> = [];
   const outgoing: Array<{ userId: string; displayName: string; createdAt: number }> = [];
@@ -433,6 +785,7 @@ function buildFriendsStateForUser(ownerId: string) {
   for (const f of Object.values(store.friendships)) {
     if (f.fromId !== ownerId && f.toId !== ownerId) continue;
     const otherId = f.fromId === ownerId ? f.toId : f.fromId;
+    if (isBlockedEither(ownerId, otherId)) continue;
     const acc = store.accounts[otherId];
     if (!acc) continue;
 
@@ -441,11 +794,14 @@ function buildFriendsStateForUser(ownerId: string) {
       friends.push({
         userId: acc.userId,
         displayName: active?.displayName || acc.displayName,
+        bio: acc.bio || '',
+        avatarColor: acc.avatarColor || '',
         online: Boolean(active),
         isTalking: Boolean(active?.isTalking),
         hasPush: hasAnyPushForUser(acc.userId),
         channelCode: '',
         lastSeenAt: active ? Date.now() : acc.lastSeenAt || 0,
+        mutedUntil: getMutedUntil(ownerId, acc.userId),
       });
     } else if (f.toId === ownerId) {
       incoming.push({
@@ -473,6 +829,8 @@ function buildFriendsStateForUser(ownerId: string) {
 }
 
 function getMessagesForUser(userId: string): VoiceMessageRecord[] {
+  cleanupExpiredVoice();
+  const cutoff = Date.now() - VOICE_TTL_MS;
   const joinedChannels = new Set(
     Object.values(store.channels)
       .filter((ch) => ch.members.includes(userId))
@@ -480,6 +838,8 @@ function getMessagesForUser(userId: string): VoiceMessageRecord[] {
   );
   return store.messages
     .filter((m) => {
+      if (m.createdAt < cutoff) return false;
+      if (m.senderId !== userId && isBlockedBy(userId, m.senderId)) return false;
       if (m.targetType === 'direct') {
         const peerId = m.senderId === userId ? m.targetUserId : m.senderId;
         return Boolean(
@@ -497,6 +857,8 @@ function canUserAccessMessage(
   user: AccountRecord,
   m: VoiceMessageRecord
 ): boolean {
+  if (m.createdAt < Date.now() - VOICE_TTL_MS) return false;
+  if (m.senderId !== user.userId && isBlockedBy(user.userId, m.senderId)) return false;
   if (m.targetType === 'direct') {
     const peerId = m.senderId === user.userId ? m.targetUserId : m.senderId;
     return Boolean(
@@ -516,14 +878,90 @@ function canClientReceive(
   senderId?: string
 ): boolean {
   if (client.ws.readyState !== WebSocket.OPEN) return false;
+  if (senderId && isBlockedBy(client.userId, senderId)) return false;
   if (targetType === 'direct') {
     if (!targetUserId || !senderId || !areFriends(senderId, targetUserId)) return false;
     return client.userId === targetUserId || client.userId === senderId;
   }
-  return (
-    Boolean(channelCode) &&
-    isChannelMember(client.userId, channelCode)
-  );
+  return Boolean(channelCode) && isChannelMember(client.userId, channelCode);
+}
+
+function liveRecipients(
+  senderId: string,
+  targetType: VoiceTargetType,
+  channelCode: string,
+  targetUserId?: string
+): string[] {
+  if (targetType === 'direct') {
+    if (!targetUserId || !areFriends(senderId, targetUserId)) return [];
+    return [targetUserId];
+  }
+  const ch = store.channels[channelCode];
+  if (!ch) return [];
+  return ch.members.filter((id) => id !== senderId && !isBlockedBy(id, senderId));
+}
+
+function relayLiveChunk(senderClient: ConnectedClient, pcm: Uint8Array, seq: number): void {
+  const live = senderClient.live;
+  if (!live || pcm.byteLength === 0 || pcm.byteLength > 8192) return;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < live.sessionId.length; i++) {
+    hash ^= live.sessionId.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  const senderRate = live.sampleRate || 24000;
+  const makeFrame = (bytes: Uint8Array) => {
+    const f = Buffer.allocUnsafe(9 + bytes.byteLength);
+    f.writeUInt8(0x01, 0);
+    f.writeUInt32LE(hash >>> 0, 1);
+    f.writeUInt32LE(seq >>> 0, 5);
+    Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).copy(f, 9);
+    return f;
+  };
+  const frame = makeFrame(pcm);
+  let frame16: Buffer | null = null;
+  if (senderRate === 24000) {
+    const src = new Int16Array(pcm.buffer, pcm.byteOffset, Math.floor(pcm.byteLength / 2));
+    const dst = new Int16Array(Math.floor((src.length * 2) / 3));
+    for (let i = 0; i < dst.length; i++) {
+      const pos = (i * 3) / 2;
+      const a = src[Math.floor(pos)] || 0;
+      const b = src[Math.min(src.length - 1, Math.floor(pos) + 1)] || 0;
+      dst[i] = Math.round((a + b) / 2);
+    }
+    frame16 = makeFrame(new Uint8Array(dst.buffer));
+  }
+
+  let legacyJson: string | null = null;
+  const recipientSet = new Set(live.recipientIds);
+  for (const other of clients.values()) {
+    if (other.ws === senderClient.ws || other.ws.readyState !== WebSocket.OPEN) continue;
+    if (!recipientSet.has(other.userId)) continue;
+    if (isBlockedBy(other.userId, senderClient.userId)) continue;
+    try {
+      if (other.binaryLive) {
+        other.ws.send(senderRate === 24000 && !other.liveRate24 && frame16 ? frame16 : frame);
+      } else {
+        if (!legacyJson) {
+          legacyJson = JSON.stringify({
+            type: 'live:chunk',
+            liveSessionId: live.sessionId,
+            senderId: senderClient.userId,
+            senderName: senderClient.displayName,
+            targetType: live.targetType,
+            targetUserId: live.targetUserId,
+            channelCode: live.channelCode,
+            pcmBase64: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64'),
+            sampleRate: senderRate,
+            seq,
+          });
+        }
+        other.ws.send(legacyJson);
+      }
+    } catch {
+      // ignore closed sockets
+    }
+  }
 }
 
 function broadcastFriendsForAffected(userIds?: string[]): void {
@@ -667,10 +1105,17 @@ function getTargetPushTokens(
   senderId: string,
   targetType: VoiceTargetType,
   channelCode: string,
-  targetUserId?: string
+  targetUserId?: string,
+  suppressMuted = false,
+  suppressQuiet = false,
+  suppressBusy = false
 ): PushTokenRecord[] {
   return Object.values(store.pushTokens).filter((row) => {
     if (row.userId === senderId) return false;
+    if (suppressMuted && getMutedUntil(row.userId, senderId)) return false;
+    if (suppressQuiet && isInQuietHours(row.userId)) return false;
+    if (suppressBusy && isBusyUser(row.userId)) return false;
+    if (isBlockedBy(row.userId, senderId)) return false;
     if (targetType === 'direct') {
       return row.userId === targetUserId && areFriends(senderId, row.userId);
     }
@@ -758,6 +1203,10 @@ async function dispatchFcmDataPush(
 async function dispatchWebPush(message: VoiceMessageRecord, signedRelUrl: string): Promise<number> {
   const targets = Object.entries(store.subscriptions).filter(([, sub]) => {
     if (sub.userId === message.senderId) return false;
+    if (getMutedUntil(sub.userId, message.senderId)) return false;
+    if (isInQuietHours(sub.userId)) return false;
+    if (isBusyUser(sub.userId)) return false;
+    if (isBlockedBy(sub.userId, message.senderId)) return false;
     if (message.targetType === 'direct') {
       return (
         sub.userId === message.targetUserId &&
@@ -778,6 +1227,7 @@ async function dispatchWebPush(message: VoiceMessageRecord, signedRelUrl: string
   const payload = JSON.stringify({
     type: 'voice:push',
     kind: message.kind,
+    liveSessionId: message.liveSessionId || '',
     msgId: message.id,
     channelCode: message.channelCode,
     targetType: message.targetType,
@@ -841,6 +1291,9 @@ function getRecentRingsForUser(userId: string): RecentRingRecord[] {
   recentRings = recentRings.filter((r) => r.createdAt >= cutoff);
   return recentRings.filter((r) => {
     if (r.senderId === userId) return false;
+    if (isBlockedBy(userId, r.senderId)) return false;
+    if (isInQuietHours(userId)) return false;
+    if (isBusyUser(userId)) return false;
     if (r.targetType === 'direct') {
       return r.targetUserId === userId && areFriends(r.senderId, userId);
     }
@@ -853,7 +1306,8 @@ async function dispatchLiveCallPush(
   mode: 'live' | 'ptt',
   targetType: VoiceTargetType,
   channelCode: string,
-  targetUserId?: string
+  targetUserId?: string,
+  liveSessionId?: string
 ): Promise<void> {
   const scopeKey = `${sender.userId}->${targetType}:${targetUserId || channelCode}`;
   const now = Date.now();
@@ -862,6 +1316,10 @@ async function dispatchLiveCallPush(
 
   const targets = Object.entries(store.subscriptions).filter(([, sub]) => {
     if (sub.userId === sender.userId) return false;
+    if (getMutedUntil(sub.userId, sender.userId)) return false;
+    if (isInQuietHours(sub.userId)) return false;
+    if (isBusyUser(sub.userId)) return false;
+    if (isBlockedBy(sub.userId, sender.userId)) return false;
     if (targetType === 'direct') {
       return sub.userId === targetUserId && areFriends(sender.userId, sub.userId);
     }
@@ -875,6 +1333,7 @@ async function dispatchLiveCallPush(
   const payload = JSON.stringify({
     type: 'live:push',
     mode,
+    liveSessionId: liveSessionId || '',
     msgId: `live-${now}`,
     channelCode,
     targetType,
@@ -967,6 +1426,14 @@ async function startServer() {
     });
   });
 
+  app.get('/api/version', (_req, res) => {
+    res.json({
+      latestVersion: '0.1.9',
+      downloadUrl:
+        'https://github.com/hossainabirdev/VoiceBeam/releases/latest/download/VoiceBeam.apk',
+    });
+  });
+
   app.get('/api/push/vapid-key', (_req, res) => {
     res.json({ publicKey: vapidKeys.publicKey });
   });
@@ -1051,12 +1518,85 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.post('/api/auth/delete-account', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const password = req.body?.password;
+    if (typeof password !== 'string' || password.length > 128) {
+      res.status(400).json({ error: 'Enter your password to confirm deletion.' });
+      return;
+    }
+    if (!verifyPassword(password, account.passwordHash)) {
+      res.status(401).json({ error: 'Incorrect password.' });
+      return;
+    }
+    const uid = account.userId;
+    const ownedCodes = Object.values(store.channels)
+      .filter((ch) => ch.creatorId === uid)
+      .map((ch) => ch.code);
+    for (const code of ownedCodes) {
+      delete store.channels[code];
+    }
+    for (const ch of Object.values(store.channels)) {
+      ch.members = ch.members.filter((m) => m !== uid);
+      if (ch.roles) delete ch.roles[uid];
+      if (ch.pendingRequests) ch.pendingRequests = ch.pendingRequests.filter((r) => r.userId !== uid);
+      if (ch.invites) ch.invites = ch.invites.filter((r) => r.userId !== uid && r.invitedBy !== uid);
+    }
+    for (const [k, f] of Object.entries(store.friendships)) {
+      if (f.fromId === uid || f.toId === uid) delete store.friendships[k];
+    }
+    if (store.mutes) {
+      for (const k of Object.keys(store.mutes)) {
+        if (k.startsWith(`${uid}::`) || k.endsWith(`::${uid}`)) delete store.mutes[k];
+      }
+    }
+    if (store.blocks) {
+      for (const k of Object.keys(store.blocks)) {
+        if (k.startsWith(`${uid}::`) || k.endsWith(`::${uid}`)) delete store.blocks[k];
+      }
+    }
+    for (const acc of Object.values(store.accounts)) {
+      if (Array.isArray(acc.emergencyContacts)) {
+        acc.emergencyContacts = acc.emergencyContacts.filter((id) => id !== uid);
+      }
+    }
+    store.messages = store.messages.filter(
+      (m) => m.senderId !== uid && m.targetUserId !== uid && !ownedCodes.includes(m.channelCode)
+    );
+    delete store.subscriptions[uid];
+    for (const [t, row] of Object.entries(store.pushTokens)) {
+      if (row.userId === uid) delete store.pushTokens[t];
+    }
+    delete store.accounts[uid];
+    persistStore();
+    pruneAudioFiles();
+    for (const client of clients.values()) {
+      if (client.userId === uid) {
+        try {
+          client.ws.close(1000, 'Account deleted');
+        } catch {
+          // ignore
+        }
+      }
+    }
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
   app.post('/api/auth/profile', requireAuth, (req: AuthedRequest, res) => {
     const account = req.authUser!;
-    const { displayName, channelCode } = req.body || {};
+    const { displayName, channelCode, bio, avatarColor } = req.body || {};
+    const stripCtl = (v: string) => v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
 
-    if (typeof displayName === 'string' && displayName.trim()) {
-      account.displayName = displayName.trim().slice(0, 32);
+    if (typeof displayName === 'string' && stripCtl(displayName)) {
+      account.displayName = stripCtl(displayName).slice(0, 32);
+    }
+    if (typeof bio === 'string') {
+      account.bio = stripCtl(bio).slice(0, 120);
+    }
+    const AVATAR_COLORS = ['orange', 'red', 'pink', 'purple', 'blue', 'teal', 'green', 'amber', 'zinc', ''];
+    if (typeof avatarColor === 'string' && AVATAR_COLORS.includes(avatarColor)) {
+      account.avatarColor = avatarColor;
     }
     if (typeof channelCode === 'string') {
       const requested = normalizeChannelCode(channelCode);
@@ -1103,8 +1643,18 @@ async function startServer() {
       return;
     }
     const found = store.accounts[cleanId];
-    if (!found) {
+    if (!found || isBlockedBy(cleanId, account.userId)) {
       res.status(404).json({ error: `No account exists with exact username @${cleanId}.` });
+      return;
+    }
+    if (isBlockedBy(account.userId, cleanId)) {
+      res.json({
+        user: {
+          userId: found.userId,
+          displayName: found.displayName,
+          relationStatus: 'blocked',
+        },
+      });
       return;
     }
 
@@ -1160,6 +1710,10 @@ async function startServer() {
       res.status(404).json({ error: `No account exists with exact username @${cleanId}.` });
       return;
     }
+    if (isBlockedEither(account.userId, cleanId)) {
+      res.status(403).json({ error: 'You cannot send a friend request to this user.' });
+      return;
+    }
 
     const key = getPairKey(account.userId, cleanId);
     const existing = store.friendships[key];
@@ -1171,7 +1725,6 @@ async function startServer() {
         return;
       }
       if (existing.toId === account.userId) {
-        // Mutual request: auto-accept incoming request
         existing.status = 'accepted';
         existing.updatedAt = now;
         persistStore();
@@ -1201,6 +1754,10 @@ async function startServer() {
     const cleanId = normalizeUserId(String(req.body?.userId || ''));
     if (!cleanId) {
       res.status(400).json({ error: 'Invalid username.' });
+      return;
+    }
+    if (isBlockedEither(account.userId, cleanId)) {
+      res.status(403).json({ error: 'This request cannot be accepted.' });
       return;
     }
     const key = getPairKey(account.userId, cleanId);
@@ -1249,9 +1806,292 @@ async function startServer() {
     res.json({ ok: true, ...buildFriendsStateForUser(account.userId) });
   });
 
+  app.post('/api/friends/mute', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const cleanId = normalizeUserId(String(req.body?.userId || ''));
+    const hours = Number(req.body?.hours);
+    if (!cleanId || cleanId === account.userId) {
+      res.status(400).json({ error: 'Invalid username.' });
+      return;
+    }
+    if (![2, 6, 8, 12].includes(hours)) {
+      res.status(400).json({ error: 'Mute duration must be 2, 6, 8 or 12 hours.' });
+      return;
+    }
+    if (!areFriends(account.userId, cleanId)) {
+      res.status(403).json({ error: 'You can only mute an accepted friend.' });
+      return;
+    }
+    const untilTs = Date.now() + hours * 60 * 60 * 1000;
+    if (!store.mutes) store.mutes = {};
+    store.mutes[getMuteKey(account.userId, cleanId)] = untilTs;
+    persistStore();
+    broadcastFriendsForAffected([account.userId]);
+    res.json({ ok: true, mutedUntil: untilTs, ...buildFriendsStateForUser(account.userId) });
+  });
+
+  app.post('/api/friends/unmute', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const cleanId = normalizeUserId(String(req.body?.userId || ''));
+    if (!cleanId) {
+      res.status(400).json({ error: 'Invalid username.' });
+      return;
+    }
+    if (store.mutes) {
+      delete store.mutes[getMuteKey(account.userId, cleanId)];
+      persistStore();
+    }
+    broadcastFriendsForAffected([account.userId]);
+    res.json({ ok: true, mutedUntil: null, ...buildFriendsStateForUser(account.userId) });
+  });
+
+  app.post('/api/users/block', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const cleanId = normalizeUserId(String(req.body?.userId || ''));
+    if (!cleanId || cleanId === account.userId) {
+      res.status(400).json({ error: 'Invalid username.' });
+      return;
+    }
+    if (!store.accounts[cleanId]) {
+      res.status(404).json({ error: `No account exists with exact username @${cleanId}.` });
+      return;
+    }
+    if (!store.blocks) store.blocks = {};
+    store.blocks[getBlockKey(account.userId, cleanId)] = Date.now();
+    delete store.friendships[getPairKey(account.userId, cleanId)];
+    if (store.mutes) delete store.mutes[getMuteKey(account.userId, cleanId)];
+    for (const ch of Object.values(store.channels)) {
+      if (ch.invites) {
+        ch.invites = ch.invites.filter((i) => !(i.userId === account.userId && i.invitedBy === cleanId));
+      }
+    }
+    persistStore();
+    broadcastFriendsForAffected([account.userId, cleanId]);
+    res.json({ ok: true, blocked: getBlockedList(account.userId), ...buildFriendsStateForUser(account.userId) });
+  });
+
+  app.post('/api/users/unblock', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const cleanId = normalizeUserId(String(req.body?.userId || ''));
+    if (!cleanId) {
+      res.status(400).json({ error: 'Invalid username.' });
+      return;
+    }
+    if (store.blocks) {
+      delete store.blocks[getBlockKey(account.userId, cleanId)];
+      persistStore();
+    }
+    res.json({ ok: true, blocked: getBlockedList(account.userId) });
+  });
+
+  app.get('/api/users/blocked', requireAuth, (req: AuthedRequest, res) => {
+    res.json({ blocked: getBlockedList(req.authUser!.userId) });
+  });
+
+  app.post('/api/users/report', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const cleanId = normalizeUserId(String(req.body?.userId || ''));
+    const reasons = ['spam', 'harassment', 'abuse', 'impersonation', 'other'];
+    const reason = reasons.includes(String(req.body?.reason)) ? String(req.body.reason) : 'other';
+    if (!cleanId || cleanId === account.userId) {
+      res.status(400).json({ error: 'Invalid username.' });
+      return;
+    }
+    if (!store.accounts[cleanId]) {
+      res.status(404).json({ error: `No account exists with exact username @${cleanId}.` });
+      return;
+    }
+    if (!store.reports) store.reports = [];
+    store.reports.push({
+      id: crypto.randomUUID(),
+      reporterId: account.userId,
+      targetId: cleanId,
+      reason,
+      details: String(req.body?.details || '').slice(0, 500),
+      createdAt: Date.now(),
+    });
+    persistStore();
+    res.json({ ok: true });
+  });
+
+  app.get('/api/settings/emergency-button', requireAuth, (req: AuthedRequest, res) => {
+    res.json({ emergencyEnabled: isEmergencyEnabledForUser(req.authUser!) });
+  });
+
+  app.post('/api/settings/emergency-button', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    account.emergencyEnabled = Boolean(req.body?.enabled);
+    persistStore();
+    res.json({ ok: true, emergencyEnabled: isEmergencyEnabledForUser(account) });
+  });
+
+  app.get('/api/settings/busy-mode', requireAuth, (req: AuthedRequest, res) => {
+    res.json({ busyMode: Boolean(req.authUser!.busyMode) });
+  });
+
+  app.post('/api/settings/busy-mode', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    account.busyMode = Boolean(req.body?.enabled);
+    persistStore();
+    res.json({ ok: true, busyMode: Boolean(account.busyMode) });
+  });
+
+  app.get('/api/settings/quiet-hours', requireAuth, (req: AuthedRequest, res) => {
+    res.json({ quietHours: getQuietHoursForUser(req.authUser!) });
+  });
+
+  app.post('/api/settings/quiet-hours', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const clampMin = (v: unknown, fallback: number) => {
+      const n = Math.floor(Number(v));
+      return Number.isFinite(n) && n >= 0 && n < 1440 ? n : fallback;
+    };
+    const startMin = clampMin(req.body?.startMin, 23 * 60);
+    const endMin = clampMin(req.body?.endMin, 7 * 60);
+    const tzRaw = Math.floor(Number(req.body?.tzOffsetMin));
+    const tzOffsetMin = Number.isFinite(tzRaw) ? Math.max(-720, Math.min(840, tzRaw)) : 0;
+    account.quietHours = {
+      enabled: Boolean(req.body?.enabled),
+      startMin,
+      endMin,
+      tzOffsetMin,
+    };
+    persistStore();
+    res.json({ ok: true, quietHours: getQuietHoursForUser(account) });
+  });
+
+  app.get('/api/settings/emergency-contacts', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    res.json({
+      emergencyContacts: getEmergencyContactsForUser(account),
+      emergencyEnabled: isEmergencyEnabledForUser(account),
+    });
+  });
+
+  app.post('/api/settings/emergency-contacts', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const rawIds = Array.isArray(req.body?.contactIds) ? req.body.contactIds : [];
+    const cleanIds: string[] = [];
+    for (const raw of rawIds) {
+      const id = normalizeUserId(String(raw || ''));
+      if (id && id !== account.userId && !cleanIds.includes(id)) cleanIds.push(id);
+    }
+    if (cleanIds.length > 5) {
+      res.status(400).json({ error: 'Choose at most 5 emergency contacts.' });
+      return;
+    }
+    for (const id of cleanIds) {
+      if (!areFriends(account.userId, id) || isBlockedEither(account.userId, id)) {
+        res.status(400).json({ error: `@${id} is not an accepted friend.` });
+        return;
+      }
+    }
+    account.emergencyContacts = cleanIds;
+    persistStore();
+    res.json({
+      ok: true,
+      emergencyContacts: getEmergencyContactsForUser(account),
+      emergencyEnabled: isEmergencyEnabledForUser(account),
+    });
+  });
+
+  app.post('/api/invites/friend', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const exp = Date.now() + 7 * 24 * 60 * 60 * 1000;
+    res.json({ ok: true, code: signInviteToken(account.userId, exp), expiresAt: exp });
+  });
+
+  app.post('/api/invites/friend/preview', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const parsed = verifyInviteToken(String(req.body?.code || ''));
+    if (!parsed) {
+      res.status(400).json({ error: 'This invite link is invalid or expired.' });
+      return;
+    }
+    if (parsed.userId === account.userId) {
+      res.status(400).json({ error: 'That is your own invite link.' });
+      return;
+    }
+    const owner = store.accounts[parsed.userId];
+    if (!owner || isBlockedBy(parsed.userId, account.userId)) {
+      res.status(400).json({ error: 'This invite link is invalid or expired.' });
+      return;
+    }
+    const rel = getFriendship(account.userId, parsed.userId);
+    const relationStatus = isBlockedBy(account.userId, parsed.userId)
+      ? 'blocked'
+      : !rel
+        ? 'none'
+        : rel.status === 'accepted'
+          ? 'accepted'
+          : rel.fromId === account.userId
+            ? 'outgoing_pending'
+            : 'incoming_pending';
+    res.json({
+      ok: true,
+      user: { userId: owner.userId, displayName: owner.displayName, relationStatus },
+      expiresAt: parsed.exp,
+    });
+  });
+
+  app.post('/api/invites/friend/accept', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const parsed = verifyInviteToken(String(req.body?.code || ''));
+    if (!parsed) {
+      res.status(400).json({ error: 'This invite link is invalid or expired.' });
+      return;
+    }
+    if (parsed.userId === account.userId) {
+      res.status(400).json({ error: 'That is your own invite link.' });
+      return;
+    }
+    const owner = store.accounts[parsed.userId];
+    if (!owner || isBlockedBy(parsed.userId, account.userId)) {
+      res.status(400).json({ error: 'This invite link is invalid or expired.' });
+      return;
+    }
+    if (isBlockedBy(account.userId, parsed.userId)) {
+      res.status(403).json({ error: 'You blocked this user. Unblock them in Settings first.' });
+      return;
+    }
+    const key = getPairKey(account.userId, parsed.userId);
+    const rel = store.friendships[key];
+    const now = Date.now();
+    if (rel && (rel.status === 'accepted' || rel.fromId === account.userId)) {
+      res.json({
+        ok: true,
+        status: rel.status === 'accepted' ? 'accepted' : 'outgoing_pending',
+        ...buildFriendsStateForUser(account.userId),
+      });
+      return;
+    }
+    if (rel && rel.toId === account.userId) {
+      rel.status = 'accepted';
+      rel.updatedAt = now;
+      persistStore();
+      broadcastFriendsForAffected([account.userId, parsed.userId]);
+      res.json({ ok: true, status: 'accepted', ...buildFriendsStateForUser(account.userId) });
+      return;
+    }
+    store.friendships[key] = {
+      pairKey: key,
+      fromId: account.userId,
+      toId: parsed.userId,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    };
+    persistStore();
+    broadcastFriendsForAffected([account.userId, parsed.userId]);
+    res.json({ ok: true, status: 'outgoing_pending', ...buildFriendsStateForUser(account.userId) });
+  });
+
   app.get('/api/channels', requireAuth, (req: AuthedRequest, res) => {
     const account = req.authUser!;
-    res.json({ channels: getChannelsForUser(account.userId) });
+    res.json({
+      channels: getChannelsForUser(account.userId),
+      myInvites: getMyChannelInvites(account.userId),
+    });
   });
 
   app.post('/api/channels/create', requireAuth, (req: AuthedRequest, res) => {
@@ -1272,6 +2112,11 @@ async function startServer() {
       creatorId: account.userId,
       createdAt: Date.now(),
       members: [account.userId],
+      roles: { [account.userId]: 'admin' },
+      joinMode: 'open',
+      speakMode: 'normal',
+      pendingRequests: [],
+      invites: [],
     };
     account.channelCode = cleanCode;
     for (const client of clients.values()) {
@@ -1284,6 +2129,7 @@ async function startServer() {
       ok: true,
       channelCode: cleanCode,
       channels: getChannelsForUser(account.userId),
+      myInvites: getMyChannelInvites(account.userId),
     });
   });
 
@@ -1301,8 +2147,33 @@ async function startServer() {
       });
       return;
     }
+    if (ch.joinMode === 'approval' && !ch.members.includes(account.userId)) {
+      if (!ch.pendingRequests) ch.pendingRequests = [];
+      if (!ch.pendingRequests.some((r) => r.userId === account.userId)) {
+        ch.pendingRequests.push({
+          userId: account.userId,
+          displayName: account.displayName,
+          createdAt: Date.now(),
+        });
+      }
+      persistStore();
+      res.json({
+        ok: true,
+        pending: true,
+        channelCode: '',
+        channels: getChannelsForUser(account.userId),
+        myInvites: getMyChannelInvites(account.userId),
+      });
+      return;
+    }
     if (!ch.members.includes(account.userId)) {
       ch.members.push(account.userId);
+    }
+    if (ch.pendingRequests) {
+      ch.pendingRequests = ch.pendingRequests.filter((r) => r.userId !== account.userId);
+    }
+    if (ch.invites) {
+      ch.invites = ch.invites.filter((i) => i.userId !== account.userId);
     }
     account.channelCode = cleanCode;
     for (const client of clients.values()) {
@@ -1315,6 +2186,7 @@ async function startServer() {
       ok: true,
       channelCode: cleanCode,
       channels: getChannelsForUser(account.userId),
+      myInvites: getMyChannelInvites(account.userId),
     });
   });
 
@@ -1328,6 +2200,13 @@ async function startServer() {
     const ch = store.channels[cleanCode];
     if (ch) {
       ch.members = ch.members.filter((m) => m !== account.userId);
+      if (ch.roles) delete ch.roles[account.userId];
+      if (ch.pendingRequests) {
+        ch.pendingRequests = ch.pendingRequests.filter((r) => r.userId !== account.userId);
+      }
+      if (ch.invites) {
+        ch.invites = ch.invites.filter((i) => i.userId !== account.userId);
+      }
       if (ch.members.length === 0) {
         delete store.channels[cleanCode];
       }
@@ -1345,7 +2224,202 @@ async function startServer() {
       ok: true,
       channelCode: nextCode,
       channels: remaining,
+      myInvites: getMyChannelInvites(account.userId),
     });
+  });
+
+  app.post('/api/channels/:action', requireAuth, (req: AuthedRequest, res) => {
+    const action = req.params.action;
+    if (!['kick', 'role', 'invite', 'respond', 'mode', 'speakmode', 'delete'].includes(action)) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    const account = req.authUser!;
+    const cleanCode = normalizeChannelCode(String(req.body?.code || ''));
+    if (!cleanCode) {
+      res.status(400).json({ error: 'Invalid channel name.' });
+      return;
+    }
+    const ch = store.channels[cleanCode];
+    if (!ch) {
+      res.status(404).json({ error: `No channel found with exact name #${cleanCode}.` });
+      return;
+    }
+    const state = () => ({
+      channels: getChannelsForUser(account.userId),
+      myInvites: getMyChannelInvites(account.userId),
+    });
+
+    if (action === 'delete') {
+      if (ch.creatorId !== account.userId) {
+        res.status(403).json({ error: 'Only the channel creator can delete it.' });
+        return;
+      }
+      const memberIds = [...ch.members];
+      delete store.channels[cleanCode];
+      for (const uid of memberIds) {
+        const acc = store.accounts[uid];
+        if (acc && acc.channelCode === cleanCode) {
+          const next = getChannelsForUser(uid)[0]?.code || '';
+          acc.channelCode = next;
+          for (const client of clients.values()) {
+            if (client.userId === uid && client.channelCode === cleanCode) {
+              client.channelCode = next;
+            }
+          }
+        }
+      }
+      persistStore();
+      const remaining = getChannelsForUser(account.userId);
+      res.json({
+        ok: true,
+        channelCode: remaining[0]?.code || '',
+        channels: remaining,
+        myInvites: getMyChannelInvites(account.userId),
+      });
+      return;
+    }
+
+    if (action === 'respond' && req.body?.kind === 'invite') {
+      const invIdx = (ch.invites || []).findIndex((i) => i.userId === account.userId);
+      if (invIdx < 0) {
+        res.status(404).json({ error: 'No pending invite for this channel.' });
+        return;
+      }
+      ch.invites!.splice(invIdx, 1);
+      if (req.body?.respondAction === 'accept') {
+        if (!ch.members.includes(account.userId)) ch.members.push(account.userId);
+        account.channelCode = cleanCode;
+        for (const client of clients.values()) {
+          if (client.userId === account.userId) client.channelCode = cleanCode;
+        }
+        persistStore();
+        res.json({ ok: true, channelCode: cleanCode, ...state() });
+        return;
+      }
+      persistStore();
+      res.json({ ok: true, channelCode: '', ...state() });
+      return;
+    }
+
+    if (!isChannelAdmin(account.userId, ch)) {
+      res.status(403).json({ error: 'Only channel admins can do this.' });
+      return;
+    }
+
+    if (action === 'mode') {
+      ch.joinMode = req.body?.joinMode === 'approval' ? 'approval' : 'open';
+      persistStore();
+      res.json({ ok: true, channelCode: cleanCode, ...state() });
+      return;
+    }
+
+    if (action === 'speakmode') {
+      ch.speakMode = req.body?.speakMode === 'listen_only' ? 'listen_only' : 'normal';
+      persistStore();
+      res.json({ ok: true, channelCode: cleanCode, ...state() });
+      return;
+    }
+
+    const targetId = normalizeUserId(String(req.body?.userId || ''));
+    if (!targetId) {
+      res.status(400).json({ error: 'Enter a valid @ID.' });
+      return;
+    }
+
+    if (action === 'invite') {
+      if (targetId === account.userId) {
+        res.status(400).json({ error: 'You are already in this channel.' });
+        return;
+      }
+      if (!store.accounts[targetId]) {
+        res.status(404).json({ error: `No account found for @${targetId}.` });
+        return;
+      }
+      if (isChannelMember(targetId, cleanCode)) {
+        res.status(409).json({ error: `@${targetId} is already a member.` });
+        return;
+      }
+      if (isBlockedEither(account.userId, targetId)) {
+        res.status(403).json({ error: 'You cannot invite this user.' });
+        return;
+      }
+      const reqIdx = (ch.pendingRequests || []).findIndex((r) => r.userId === targetId);
+      if (reqIdx >= 0) {
+        ch.pendingRequests!.splice(reqIdx, 1);
+        ch.members.push(targetId);
+        persistStore();
+        res.json({ ok: true, channelCode: cleanCode, ...state() });
+        return;
+      }
+      if (!ch.invites) ch.invites = [];
+      const existingInv = ch.invites.find((i) => i.userId === targetId);
+      if (existingInv) {
+        existingInv.invitedBy = account.userId;
+        existingInv.createdAt = Date.now();
+      } else {
+        ch.invites.push({ userId: targetId, invitedBy: account.userId, createdAt: Date.now() });
+      }
+      persistStore();
+      res.json({ ok: true, channelCode: cleanCode, ...state() });
+      return;
+    }
+
+    if (action === 'respond' && req.body?.kind === 'request') {
+      const reqIdx = (ch.pendingRequests || []).findIndex((r) => r.userId === targetId);
+      if (reqIdx < 0) {
+        res.status(404).json({ error: 'No pending join request from that user.' });
+        return;
+      }
+      ch.pendingRequests!.splice(reqIdx, 1);
+      if (req.body?.respondAction === 'accept' && !ch.members.includes(targetId)) {
+        ch.members.push(targetId);
+      }
+      persistStore();
+      res.json({ ok: true, channelCode: cleanCode, ...state() });
+      return;
+    }
+
+    if (targetId === ch.creatorId) {
+      res.status(403).json({ error: 'The channel creator cannot be removed or demoted.' });
+      return;
+    }
+    if (!isChannelMember(targetId, cleanCode)) {
+      res.status(404).json({ error: `@${targetId} is not a member of this channel.` });
+      return;
+    }
+
+    if (action === 'kick') {
+      if (targetId === account.userId) {
+        res.status(400).json({ error: 'Use Leave to remove yourself.' });
+        return;
+      }
+      ch.members = ch.members.filter((m) => m !== targetId);
+      if (ch.roles) delete ch.roles[targetId];
+      const targetAcc = store.accounts[targetId];
+      if (targetAcc && targetAcc.channelCode === cleanCode) {
+        const next = getChannelsForUser(targetId)[0]?.code || '';
+        targetAcc.channelCode = next;
+        for (const client of clients.values()) {
+          if (client.userId === targetId && client.channelCode === cleanCode) {
+            client.channelCode = next;
+          }
+        }
+      }
+      persistStore();
+      res.json({ ok: true, channelCode: cleanCode, ...state() });
+      return;
+    }
+
+    if (action === 'role') {
+      if (!ch.roles) ch.roles = {};
+      ch.roles[targetId] = req.body?.role === 'admin' ? 'admin' : 'member';
+      persistStore();
+      res.json({ ok: true, channelCode: cleanCode, ...state() });
+      return;
+    }
+
+    res.status(400).json({ error: 'Unknown channel action.' });
   });
 
   app.post('/api/push/subscribe', requireAuth, (req: AuthedRequest, res) => {
@@ -1425,16 +2499,16 @@ async function startServer() {
       durationMs,
       audioBase64,
       kind,
+      liveSessionId,
       waveform,
     } = req.body || {};
 
-    if (!audioBase64 || typeof audioBase64 !== 'string') {
+    if (!audioBase64 || typeof audioBase64 !== 'string' || audioBase64.length > 13.5 * 1024 * 1024) {
       res.status(400).json({ error: 'Invalid voice payload' });
       return;
     }
 
-    const cleanTargetType: VoiceTargetType =
-      targetType === 'direct' ? 'direct' : 'channel';
+    const cleanTargetType: VoiceTargetType = targetType === 'direct' ? 'direct' : 'channel';
     const cleanChannel =
       cleanTargetType === 'channel'
         ? normalizeChannelCode(String(channelCode || account.channelCode || '')) || ''
@@ -1466,6 +2540,11 @@ async function startServer() {
         });
         return;
       }
+      const ch = store.channels[cleanChannel];
+      if (ch && !canSpeakInChannel(account.userId, ch)) {
+        res.status(403).json({ error: 'This is a listen-only channel. Only admins can speak here.' });
+        return;
+      }
     }
 
     const msgId =
@@ -1475,13 +2554,11 @@ async function startServer() {
 
     const duplicate = store.messages.find((m) => m.id === msgId);
     if (duplicate) {
-      res.json({ ok: true, message: duplicate, pushSent: 0 });
+      res.json({ ok: true, message: duplicate, pushSent: 0, fcmSent: 0, deduped: true });
       return;
     }
 
-    const base64Data = audioBase64.includes(',')
-      ? audioBase64.split(',')[1]
-      : audioBase64;
+    const base64Data = audioBase64.includes(',') ? audioBase64.split(',')[1] : audioBase64;
     const audioBuffer = Buffer.from(base64Data, 'base64');
 
     if (audioBuffer.length < 44 || audioBuffer.length > 10 * 1024 * 1024) {
@@ -1489,16 +2566,21 @@ async function startServer() {
       return;
     }
 
-    const filePath = path.resolve(AUDIO_DIR, `${msgId}.wav`);
+    const sniffed = sniffClipMime(audioBuffer);
+    const fileName = `${msgId}.${sniffed.ext}`;
+    const filePath = path.resolve(AUDIO_DIR, fileName);
     if (!filePath.startsWith(AUDIO_DIR + path.sep)) {
       res.status(400).json({ error: 'Invalid message path' });
       return;
     }
     fs.writeFileSync(filePath, audioBuffer);
 
-    const targetAccount = cleanTargetUserId
-      ? store.accounts[cleanTargetUserId]
-      : undefined;
+    const targetAccount = cleanTargetUserId ? store.accounts[cleanTargetUserId] : undefined;
+    const cleanKind: 'voice' | 'live-archive' = kind === 'live-archive' ? 'live-archive' : 'voice';
+    const cleanLiveSessionId =
+      cleanKind === 'live-archive' && typeof liveSessionId === 'string'
+        ? liveSessionId.slice(0, 80)
+        : undefined;
 
     const record: VoiceMessageRecord = {
       id: msgId,
@@ -1508,16 +2590,19 @@ async function startServer() {
       targetName: targetAccount?.displayName || cleanTargetUserId,
       senderId: account.userId,
       senderName: account.displayName,
-      durationMs: Math.max(200, Number(durationMs) || 1000),
+      durationMs: Math.min(300000, Math.max(200, Number(durationMs) || 1000)),
       createdAt: Date.now(),
-      audioUrl: `/api/audio/${msgId}.wav`,
-      kind: kind === 'live-archive' ? 'live-archive' : 'voice',
+      audioUrl: `/api/audio/${fileName}`,
+      fileExt: sniffed.ext,
+      kind: cleanKind,
+      liveSessionId: cleanLiveSessionId,
       waveform: Array.isArray(waveform)
         ? waveform.slice(0, 32).map((n) => Math.max(0.08, Math.min(1, Number(n) || 0.2)))
         : [],
     };
 
     store.messages = [...store.messages, record].slice(-120);
+    cleanupExpiredVoice(true);
     persistStore();
     pruneAudioFiles();
 
@@ -1539,10 +2624,15 @@ async function startServer() {
       account.userId,
       cleanTargetType,
       cleanChannel,
-      cleanTargetUserId
+      cleanTargetUserId,
+      true,
+      true,
+      true
     );
     const fcmSent = await dispatchFcmDataPush(fcmTokens, {
       type: 'voice',
+      kind: cleanKind,
+      liveSessionId: cleanLiveSessionId || '',
       from: `@${account.userId}`,
       senderId: account.userId,
       senderName: `${account.displayName} (@${account.userId})`,
@@ -1554,7 +2644,49 @@ async function startServer() {
       channelCode: cleanChannel,
     });
 
-    res.json({ ok: true, message: record, pushSent, fcmSent });
+    let busyReply = false;
+    if (cleanTargetType === 'direct' && cleanTargetUserId && isBusyUser(cleanTargetUserId)) {
+      const busyAcc = store.accounts[cleanTargetUserId];
+      if (busyAcc) {
+        maybeSendBusyReply(busyAcc, account.userId);
+        busyReply = true;
+      }
+    }
+
+    res.json({ ok: true, message: record, pushSent, fcmSent, busyReply });
+  });
+
+  app.post('/api/voice/heard', requireAuth, (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const msgId = typeof req.body?.id === 'string' ? req.body.id : '';
+    if (!msgId) {
+      res.status(400).json({ error: 'Missing message id' });
+      return;
+    }
+    const idx = store.messages.findIndex((m) => m.id === msgId);
+    if (idx < 0) {
+      res.json({ ok: true, deleted: false });
+      return;
+    }
+    const row = store.messages[idx];
+    if (row.targetType !== 'direct') {
+      res.json({ ok: true, deleted: false });
+      return;
+    }
+    if (row.targetUserId !== account.userId) {
+      res.status(403).json({ error: 'Only the receiver can clear this voice.' });
+      return;
+    }
+    store.messages.splice(idx, 1);
+    persistStore();
+    pruneAudioFiles();
+    broadcastTargeted(
+      'direct',
+      '',
+      { type: 'voice:deleted', id: msgId },
+      { targetUserId: row.targetUserId, senderId: row.senderId }
+    );
+    res.json({ ok: true, deleted: true });
   });
 
   app.post('/api/voice/ping', requireAuth, async (req: AuthedRequest, res) => {
@@ -1562,19 +2694,32 @@ async function startServer() {
     const { id, channelCode, targetType, targetUserId, toneId, cancel } = req.body || {};
 
     const toneLabels: Record<string, string> = {
+      pop: 'Pop',
+      cbchime: 'Chime',
+      ding: 'Ding',
+      bubble: 'Bubble',
+      ping: 'Ping',
+      triple: 'Triple',
+      whistle: 'Whistle',
+      bell: 'Bell',
+      sparkle: 'Sparkle',
+      alert: 'Alert',
+      melody: 'Melody',
+      knock: 'Knock',
+      chirp: 'Chirp',
       chime: 'Soft Chime',
       ripple: 'Water Ripple',
       breeze: 'Air Breeze',
       pulse: 'Light Ping',
       spark: 'Crystal Tap',
       trill: 'Soft Doorbell',
+      bird: 'Morning Bird',
     };
     const cleanToneId =
       typeof toneId === 'string' && toneId in toneLabels ? toneId : 'chime';
     const cleanToneLabel = toneLabels[cleanToneId];
 
-    const cleanTargetType: VoiceTargetType =
-      targetType === 'direct' ? 'direct' : 'channel';
+    const cleanTargetType: VoiceTargetType = targetType === 'direct' ? 'direct' : 'channel';
     const cleanChannel =
       cleanTargetType === 'channel'
         ? normalizeChannelCode(String(channelCode || account.channelCode || '')) || ''
@@ -1597,9 +2742,12 @@ async function startServer() {
       }
     } else {
       if (!cleanChannel || !isChannelMember(account.userId, cleanChannel)) {
-        res.status(403).json({
-          error: 'Create or join this channel by exact name before ringing.',
-        });
+        res.status(403).json({ error: 'Create or join this channel by exact name before ringing.' });
+        return;
+      }
+      const ch = store.channels[cleanChannel];
+      if (ch && !canSpeakInChannel(account.userId, ch)) {
+        res.status(403).json({ error: 'This is a listen-only channel. Only admins can ring here.' });
         return;
       }
     }
@@ -1626,12 +2774,7 @@ async function startServer() {
         },
         { targetUserId: cleanTargetUserId, senderId: account.userId }
       );
-      const fcmTokens = getTargetPushTokens(
-        account.userId,
-        cleanTargetType,
-        cleanChannel,
-        cleanTargetUserId
-      );
+      const fcmTokens = getTargetPushTokens(account.userId, cleanTargetType, cleanChannel, cleanTargetUserId);
       const fcmSent = await dispatchFcmDataPush(fcmTokens, {
         type: 'cancel',
         from: `@${account.userId}`,
@@ -1662,16 +2805,15 @@ async function startServer() {
     const onlineDelivered = broadcastTargeted(
       cleanTargetType,
       cleanChannel,
-      {
-        type: 'ring:alert',
-        msgId: ringId,
-        ...ringRecord,
-      },
+      { type: 'ring:alert', msgId: ringId, ...ringRecord },
       { targetUserId: cleanTargetUserId, senderId: account.userId }
     );
 
     const targets = Object.entries(store.subscriptions).filter(([, sub]) => {
       if (sub.userId === account.userId) return false;
+      if (isInQuietHours(sub.userId)) return false;
+      if (isBusyUser(sub.userId)) return false;
+      if (isBlockedBy(sub.userId, account.userId)) return false;
       if (cleanTargetType === 'direct') {
         return sub.userId === cleanTargetUserId && areFriends(account.userId, sub.userId);
       }
@@ -1681,10 +2823,7 @@ async function startServer() {
     let pushSent = 0;
     let removedAny = false;
     if (targets.length > 0) {
-      const scopeLabel =
-        cleanTargetType === 'direct'
-          ? 'Direct Ring'
-          : cleanChannel;
+      const scopeLabel = cleanTargetType === 'direct' ? 'Direct Ring' : cleanChannel;
       const payload = JSON.stringify({
         type: 'ring:push',
         msgId: ringId,
@@ -1702,10 +2841,7 @@ async function startServer() {
       await Promise.all(
         targets.map(async ([key, subRecord]) => {
           try {
-            await webPush.sendNotification(subRecord.subscription, payload, {
-              urgency: 'high',
-              TTL: 60,
-            });
+            await webPush.sendNotification(subRecord.subscription, payload, { urgency: 'high', TTL: 60 });
             pushSent += 1;
           } catch (err: unknown) {
             const statusCode =
@@ -1719,16 +2855,17 @@ async function startServer() {
           }
         })
       );
-      if (removedAny) {
-        persistStore();
-      }
+      if (removedAny) persistStore();
     }
 
     const fcmTokens = getTargetPushTokens(
       account.userId,
       cleanTargetType,
       cleanChannel,
-      cleanTargetUserId
+      cleanTargetUserId,
+      false,
+      true,
+      true
     );
     const fcmSent = await dispatchFcmDataPush(fcmTokens, {
       type: 'ring',
@@ -1743,15 +2880,104 @@ async function startServer() {
       toneId: cleanToneId,
     });
 
-    res.json({ ok: true, id: ringId, onlineDelivered, pushSent, fcmSent, toneId: cleanToneId });
+    let busyReply = false;
+    if (cleanTargetType === 'direct' && cleanTargetUserId && isBusyUser(cleanTargetUserId)) {
+      const busyAcc = store.accounts[cleanTargetUserId];
+      if (busyAcc) {
+        maybeSendBusyReply(busyAcc, account.userId);
+        busyReply = true;
+      }
+    }
+
+    res.json({ ok: true, id: ringId, onlineDelivered, pushSent, fcmSent, toneId: cleanToneId, busyReply });
+  });
+
+  app.post('/api/voice/panic', requireAuth, async (req: AuthedRequest, res) => {
+    const account = req.authUser!;
+    const recipientIds = getEmergencyContactsForUser(account).filter(
+      (id) => !isBlockedBy(id, account.userId)
+    );
+    if (recipientIds.length === 0) {
+      res.status(400).json({
+        error: 'Choose your emergency contacts first (up to 5 friends) in Settings.',
+        code: 'no_emergency_contacts',
+      });
+      return;
+    }
+    const now = Date.now();
+    const panicId = `panic-${now}`;
+    const recipientSet = new Set(recipientIds);
+    let onlineDelivered = 0;
+    const panicPayload = JSON.stringify({
+      type: 'panic:alert',
+      msgId: panicId,
+      senderId: account.userId,
+      senderName: account.displayName,
+      createdAt: now,
+    });
+    for (const client of clients.values()) {
+      if (client.ws.readyState === WebSocket.OPEN && recipientSet.has(client.userId)) {
+        client.ws.send(panicPayload);
+        onlineDelivered += 1;
+      }
+    }
+
+    const targetSubs = recipientIds
+      .map((id) => store.subscriptions[id])
+      .filter((s): s is PushSubRecord => Boolean(s));
+    let pushSent = 0;
+    let removedAny = false;
+    if (targetSubs.length > 0) {
+      const payload = JSON.stringify({
+        type: 'panic:push',
+        msgId: panicId,
+        targetType: 'direct',
+        senderId: account.userId,
+        senderName: `${account.displayName} (@${account.userId})`,
+        scopeLabel: 'Emergency',
+        toneId: 'emergency',
+        toneLabel: 'Emergency',
+        createdAt: now,
+      });
+      await Promise.all(
+        targetSubs.map(async (subRecord) => {
+          try {
+            await webPush.sendNotification(subRecord.subscription, payload, { urgency: 'high', TTL: 600 });
+            pushSent += 1;
+          } catch (err: unknown) {
+            const statusCode =
+              typeof err === 'object' && err !== null && 'statusCode' in err
+                ? (err as { statusCode?: number }).statusCode
+                : undefined;
+            if (statusCode === 404 || statusCode === 410) {
+              delete store.subscriptions[subRecord.userId];
+              removedAny = true;
+            }
+          }
+        })
+      );
+      if (removedAny) persistStore();
+    }
+
+    const fcmTokens = Object.values(store.pushTokens).filter((row) => recipientSet.has(row.userId));
+    const fcmSent = await dispatchFcmDataPush(fcmTokens, {
+      type: 'panic',
+      from: `@${account.userId}`,
+      senderId: account.userId,
+      senderName: `Emergency from ${account.displayName} (@${account.userId})`,
+      msgId: panicId,
+      targetType: 'direct',
+      toneId: 'emergency',
+    });
+
+    res.json({ ok: true, id: panicId, recipients: recipientIds.length, onlineDelivered, pushSent, fcmSent });
   });
 
   app.post('/api/voice/cancel', requireAuth, async (req: AuthedRequest, res) => {
     const account = req.authUser!;
     const { id, msgId, channelCode, targetType, targetUserId } = req.body || {};
 
-    const cleanTargetType: VoiceTargetType =
-      targetType === 'direct' ? 'direct' : 'channel';
+    const cleanTargetType: VoiceTargetType = targetType === 'direct' ? 'direct' : 'channel';
     const cleanChannel =
       cleanTargetType === 'channel'
         ? normalizeChannelCode(String(channelCode || account.channelCode || '')) || ''
@@ -1794,12 +3020,7 @@ async function startServer() {
       { targetUserId: cleanTargetUserId, senderId: account.userId }
     );
 
-    const fcmTokens = getTargetPushTokens(
-      account.userId,
-      cleanTargetType,
-      cleanChannel,
-      cleanTargetUserId
-    );
+    const fcmTokens = getTargetPushTokens(account.userId, cleanTargetType, cleanChannel, cleanTargetUserId);
     const fcmSent = await dispatchFcmDataPush(fcmTokens, {
       type: 'cancel',
       from: `@${account.userId}`,
@@ -1817,12 +3038,13 @@ async function startServer() {
   app.get('/api/audio/:filename', (req, res) => {
     const account = getAuthenticatedAccount(req);
     const safeName = path.basename(req.params.filename);
-    if (!/^[a-zA-Z0-9_-]+\.wav$/.test(safeName)) {
+    if (!/^[a-zA-Z0-9_-]+\.(wav|webm|ogg|m4a)$/.test(safeName)) {
       res.status(400).end();
       return;
     }
-    const msgId = path.basename(safeName, '.wav');
-    const msg = store.messages.find((m) => m.id === msgId);
+    const msgId = safeName.replace(/\.(wav|webm|ogg|m4a)$/, '');
+    const msgIdx = store.messages.findIndex((m) => m.id === msgId);
+    const msg = msgIdx >= 0 ? store.messages[msgIdx] : undefined;
     const clipSig = typeof req.query.clipSig === 'string' ? req.query.clipSig : '';
 
     if (account) {
@@ -1835,14 +3057,40 @@ async function startServer() {
       return;
     }
 
-    const filePath = path.resolve(AUDIO_DIR, safeName);
-    if (!filePath.startsWith(AUDIO_DIR + path.sep) || !fs.existsSync(filePath)) {
+    if (msg && msg.createdAt < Date.now() - VOICE_TTL_MS) {
+      store.messages.splice(msgIdx, 1);
+      persistStore();
+      pruneAudioFiles();
       res.status(404).end();
       return;
     }
-    res.setHeader('Content-Type', 'audio/wav');
-    res.setHeader('Cache-Control', 'private, max-age=86400');
-    fs.createReadStream(filePath).pipe(res);
+
+    const candidates = [safeName, `${msgId}.wav`, `${msgId}.webm`, `${msgId}.ogg`, `${msgId}.m4a`];
+    let filePath = '';
+    for (const c of candidates) {
+      const p = path.resolve(AUDIO_DIR, c);
+      if (p.startsWith(AUDIO_DIR + path.sep) && fs.existsSync(p)) {
+        filePath = p;
+        break;
+      }
+    }
+    if (!filePath) {
+      res.status(404).end();
+      return;
+    }
+
+    let clipBytes: Uint8Array = new Uint8Array(fs.readFileSync(filePath));
+    if (req.query.fmt !== 'adpcm' && isAdpcmWavBytes(clipBytes)) {
+      const pcm = transcodeAdpcmToPcmWav(clipBytes);
+      if (pcm) clipBytes = pcm;
+    }
+    const sniffed = sniffClipMime(clipBytes);
+    res.setHeader('Content-Type', sniffed.mime);
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (req.query.download === '1') {
+      res.setHeader('Content-Disposition', `attachment; filename="voicebeam-voice.${sniffed.ext}"`);
+    }
+    res.end(Buffer.from(clipBytes.buffer, clipBytes.byteOffset, clipBytes.byteLength));
   });
 
   app.delete('/api/messages', requireAuth, (req: AuthedRequest, res) => {
@@ -1903,6 +3151,9 @@ async function startServer() {
       return;
     }
 
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    const binaryLiveParam = reqUrl.searchParams.get('binaryLive') || '';
+
     const validChannel =
       account.channelCode && isChannelMember(account.userId, account.channelCode)
         ? account.channelCode
@@ -1915,6 +3166,8 @@ async function startServer() {
       channelCode: validChannel,
       isTalking: false,
       joinedAt: Date.now(),
+      binaryLive: binaryLiveParam === '1' || binaryLiveParam === '2',
+      liveRate24: binaryLiveParam === '2',
     };
     clients.set(ws, initialClient);
 
@@ -1926,30 +3179,51 @@ async function startServer() {
       JSON.stringify({
         type: 'session:init',
         userId: account.userId,
+        displayName: account.displayName,
+        bio: account.bio || '',
+        avatarColor: account.avatarColor || '',
         channelCode: initialClient.channelCode,
         users: friendsState.friends,
         incomingRequests: friendsState.incoming,
         outgoingRequests: friendsState.outgoing,
         channels: getChannelsForUser(account.userId),
+        quietHours: getQuietHoursForUser(account),
+        busyMode: Boolean(account.busyMode),
+        emergencyContacts: getEmergencyContactsForUser(account),
+        emergencyEnabled: isEmergencyEnabledForUser(account),
+        myInvites: getMyChannelInvites(account.userId),
         messages: getMessagesForUser(account.userId),
         recentRings: getRecentRingsForUser(account.userId),
       })
     );
     broadcastDirectory(account.userId);
 
-    ws.on('message', (rawData) => {
+    ws.on('message', (rawData, isBinary) => {
       try {
-        const data = JSON.parse(rawData.toString());
-        if (!data || typeof data.type !== 'string') return;
-
         const client = clients.get(ws);
         if (!client) return;
+
+        if (isBinary) {
+          const buf = Buffer.isBuffer(rawData)
+            ? rawData
+            : Array.isArray(rawData)
+              ? Buffer.concat(rawData)
+              : Buffer.from(rawData as ArrayBuffer);
+          if (buf.length < 3 || buf[0] !== 0x01 || !client.live) return;
+          const seq = ++client.live.seq;
+          relayLiveChunk(client, new Uint8Array(buf.buffer, buf.byteOffset + 1, buf.byteLength - 1), seq);
+          return;
+        }
+
+        const data = JSON.parse(rawData.toString());
+        if (!data || typeof data.type !== 'string') return;
 
         if (data.type === 'join') {
           const requested = normalizeChannelCode(String(data.channelCode || ''));
           const nextChannel =
             requested && isChannelMember(client.userId, requested) ? requested : '';
           client.channelCode = nextChannel;
+          if (data.binaryLive === true) client.binaryLive = true;
           account.channelCode = nextChannel;
           account.lastSeenAt = Date.now();
           persistStore();
@@ -1959,11 +3233,19 @@ async function startServer() {
             JSON.stringify({
               type: 'session:init',
               userId: client.userId,
+              displayName: account.displayName,
+              bio: account.bio || '',
+              avatarColor: account.avatarColor || '',
               channelCode: nextChannel,
               users: state.friends,
               incomingRequests: state.incoming,
               outgoingRequests: state.outgoing,
               channels: getChannelsForUser(client.userId),
+              quietHours: getQuietHoursForUser(account),
+              busyMode: Boolean(account.busyMode),
+              emergencyContacts: getEmergencyContactsForUser(account),
+              emergencyEnabled: isEmergencyEnabledForUser(account),
+              myInvites: getMyChannelInvites(client.userId),
               messages: getMessagesForUser(client.userId),
             })
           );
@@ -1972,8 +3254,7 @@ async function startServer() {
         }
 
         if (data.type === 'ptt:start') {
-          const targetType: VoiceTargetType =
-            data.targetType === 'direct' ? 'direct' : 'channel';
+          const targetType: VoiceTargetType = data.targetType === 'direct' ? 'direct' : 'channel';
           const targetUserId =
             targetType === 'direct' && data.targetUserId
               ? normalizeUserId(String(data.targetUserId)) || undefined
@@ -1987,75 +3268,84 @@ async function startServer() {
             if (!targetUserId || !areFriends(client.userId, targetUserId)) return;
           } else {
             if (!activeChannel || !isChannelMember(client.userId, activeChannel)) return;
+            const ch = store.channels[activeChannel];
+            if (ch && !canSpeakInChannel(client.userId, ch)) return;
           }
 
           const liveMode = data.mode === 'ptt' ? 'ptt' : 'live';
+          const liveSessionIdClean =
+            typeof data.liveSessionId === 'string' ? data.liveSessionId.slice(0, 80) : '';
+          const senderRate = Number(data.sampleRate) === 24000 ? 24000 : 16000;
           client.isTalking = true;
-          broadcastTargeted(
+          client.live = {
             targetType,
-            activeChannel,
-            {
-              type: 'live:start',
-              mode: liveMode,
-              senderId: client.userId,
-              senderName: client.displayName,
-              targetType,
-              targetUserId,
-              channelCode: activeChannel,
-              startedAt: Date.now(),
-            },
-            { targetUserId, senderId: client.userId, excludeWs: ws }
-          );
+            targetUserId,
+            channelCode: activeChannel,
+            sessionId: liveSessionIdClean,
+            mode: liveMode,
+            sampleRate: senderRate,
+            seq: 0,
+            recipientIds: liveRecipients(client.userId, targetType, activeChannel, targetUserId),
+          };
+
+          const liveStartTime = Date.now();
+          for (const other of clients.values()) {
+            if (other.ws === ws || other.ws.readyState !== WebSocket.OPEN) continue;
+            if (!canClientReceive(other, targetType, activeChannel, targetUserId, client.userId)) {
+              continue;
+            }
+            const rxRate =
+              senderRate === 24000 && other.binaryLive && !other.liveRate24 ? 16000 : senderRate;
+            try {
+              other.ws.send(
+                JSON.stringify({
+                  type: 'live:start',
+                  mode: liveMode,
+                  liveSessionId: liveSessionIdClean,
+                  senderId: client.userId,
+                  senderName: client.displayName,
+                  targetType,
+                  targetUserId,
+                  channelCode: activeChannel,
+                  startedAt: liveStartTime,
+                  sampleRate: rxRate,
+                })
+              );
+            } catch {
+              // ignore
+            }
+          }
+
           const senderAcc = store.accounts[client.userId];
           if (senderAcc) {
-            void dispatchLiveCallPush(senderAcc, liveMode, targetType, activeChannel, targetUserId);
+            void dispatchLiveCallPush(
+              senderAcc,
+              liveMode,
+              targetType,
+              activeChannel,
+              targetUserId,
+              liveSessionIdClean
+            );
           }
           broadcastDirectory(client.userId);
           return;
         }
 
         if (data.type === 'ptt:chunk') {
-          if (typeof data.pcmBase64 !== 'string') return;
-          const targetType: VoiceTargetType =
-            data.targetType === 'direct' ? 'direct' : 'channel';
-          const targetUserId =
-            targetType === 'direct' && data.targetUserId
-              ? normalizeUserId(String(data.targetUserId)) || undefined
-              : undefined;
-          const activeChannel =
-            targetType === 'channel'
-              ? normalizeChannelCode(String(data.channelCode || client.channelCode || '')) || ''
-              : '';
-
-          if (targetType === 'direct') {
-            if (!targetUserId || !areFriends(client.userId, targetUserId)) return;
-          } else {
-            if (!activeChannel || !isChannelMember(client.userId, activeChannel)) return;
-          }
-
-          broadcastTargeted(
-            targetType,
-            activeChannel,
-            {
-              type: 'live:chunk',
-              senderId: client.userId,
-              senderName: client.displayName,
-              targetType,
-              targetUserId,
-              channelCode: activeChannel,
-              pcmBase64: data.pcmBase64,
-              sampleRate: Number(data.sampleRate) || 16000,
-              seq: Number(data.seq) || 0,
-            },
-            { targetUserId, senderId: client.userId, excludeWs: ws }
-          );
+          if (typeof data.pcmBase64 !== 'string' || !client.live) return;
+          const sessionId = typeof data.liveSessionId === 'string' ? data.liveSessionId.slice(0, 80) : '';
+          if (sessionId && client.live.sessionId && sessionId !== client.live.sessionId) return;
+          const pcm = Buffer.from(data.pcmBase64, 'base64');
+          const seq = Math.max(++client.live.seq, Number(data.seq) || 0);
+          client.live.seq = seq;
+          relayLiveChunk(client, new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength), seq);
           return;
         }
 
         if (data.type === 'ptt:stop') {
           client.isTalking = false;
-          const targetType: VoiceTargetType =
-            data.targetType === 'direct' ? 'direct' : 'channel';
+          client.live = undefined;
+          const targetType: VoiceTargetType = data.targetType === 'direct' ? 'direct' : 'channel';
           const targetUserId =
             targetType === 'direct' && data.targetUserId
               ? normalizeUserId(String(data.targetUserId)) || undefined
@@ -2074,6 +3364,7 @@ async function startServer() {
               activeChannel,
               {
                 type: 'live:stop',
+                liveSessionId: typeof data.liveSessionId === 'string' ? data.liveSessionId.slice(0, 80) : '',
                 senderId: client.userId,
                 senderName: client.displayName,
                 targetType,
@@ -2125,6 +3416,10 @@ async function startServer() {
       }
     });
   });
+
+  // Auto-delete all voice >24h every 10 minutes
+  const expiryTimer = setInterval(() => cleanupExpiredVoice(true), 10 * 60 * 1000);
+  expiryTimer.unref?.();
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

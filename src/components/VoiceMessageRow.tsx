@@ -42,7 +42,7 @@ function formatClock(ts: number): string {
   }
 }
 
-export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
+export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = React.memo(({
   message,
   currentUserId,
   isPlaying,
@@ -170,4 +170,4 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
       </a>
     </div>
   );
-};
+});
