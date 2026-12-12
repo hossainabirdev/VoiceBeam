@@ -2,39 +2,83 @@ name: Build Android APK
 
 # Manual build: repo Actions tab -> "Build Android APK" -> Run workflow.
 # No local Android Studio needed. Builds the debug APK on GitHub's server
-# and uploads it as an artifact (voicebeam-apk.zip).
-# The APK file itself is named VoiceBeam.apk (no "debug" in the name).
-# Icon/splash: repo root assets/icon.png + assets/splash.png are used to
-# generate the native launcher icon and splash screen (see step below).
+# and uploads it as an artifact. The APK file itself is VoiceBeam.apk.
+# Icon/splash: repo root assets/icon.png + assets/splash.png generate the
+# native launcher icon and splash screen (see step below).
 #
 # Required repo secret (Settings -> Secrets and variables -> Actions):
 #   GOOGLE_SERVICES_JSON = full contents of google-services.json
 #   (Firebase Console -> VoiceBeam project -> Android app -> google-services.json)
+#
+# Action versions are the first Node 24 majors (checkout/setup-node/
+# setup-java/cache v5, upload-artifact v6) — no Node 20 deprecation
+# warnings. Bump majors deliberately, not blindly: a new major can
+# change inputs/behaviour.
 
 on:
   workflow_dispatch:
 
+# Least privilege: this workflow only reads the repo and uploads an
+# artifact. It never writes commits, releases, or packages.
+permissions:
+  contents: read
+
+# A second manual run cancels the first instead of queueing behind it —
+# only the newest APK is ever wanted.
+concurrency:
+  group: voicebeam-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    # Normal run is ~2-3 min; 20 is a hard stop for a hung Gradle/SDK step
+    # instead of burning the default 6 hours.
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set up Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 24
+          # Caches ~/.npm keyed on package-lock.json: repeat runs skip
+          # re-downloading every package.
+          cache: npm
+          cache-dependency-path: package-lock.json
 
       - name: Set up JDK 21 (Capacitor 9 needs Java 21)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
-      # --legacy-peer-deps: repo pins esbuild ^0.25.0 but vite 8.4.2 wants
+      # Gradle dependency + build cache. android/ is generated in CI, so
+      # there are no committed .gradle files to hash; key on the lockfile
+      # (Capacitor/AndroidX versions come from npm) and fall back to any
+      # previous Gradle cache.
+      - name: Cache Gradle
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      # --legacy-peer-deps: repo pins esbuild ^0.25.0 but vite wants
       # esbuild ^0.27/0.28 (same ERESOLVE failure as local `npm install`).
+      # That is also why this is `npm install`, not `npm ci`.
       - name: Install dependencies
         run: npm install --legacy-peer-deps
+
+      # Fail fast: a type error should stop the run in seconds, not after
+      # the Android project + Gradle build. Same checks as local.
+      - name: Typecheck (app + worker)
+        run: |
+          npm run lint
+          npm run check:worker
 
       - name: Build web app
         run: npm run build
@@ -46,11 +90,19 @@ jobs:
       - name: Add google-services.json (FCM)
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
-        run: printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "::error::GOOGLE_SERVICES_JSON secret is empty or missing (Settings -> Secrets and variables -> Actions)."
+            exit 1
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
 
-      # cap:sync = build + scripts/apply-native.mjs + cap sync
-      - name: Sync web assets into Android project
-        run: npm run cap:sync
+      # Same as `npm run cap:sync` minus its duplicate web build (already
+      # built above): apply native Kotlin/manifest/resources, then sync.
+      - name: Apply native code & sync web assets
+        run: |
+          node scripts/apply-native.mjs
+          npx cap sync android
 
       # Safety net: make sure the SDK platform + build-tools exist.
       # Never fails the job if they are already installed.
@@ -60,21 +112,37 @@ jobs:
       # Generate native launcher icon + splash from repo assets/ (icon.png,
       # splash.png). Must run AFTER cap sync and BEFORE the Gradle build,
       # so the generated mipmap/drawable resources are in the APK.
-      # @capacitor/assets is installed on the fly; not a repo dependency.
+      # @capacitor/assets is installed on the fly (--no-save: CI must not
+      # rewrite package.json); not a repo dependency.
       - name: Generate app icon & splash
         run: |
-          npm install -D @capacitor/assets --legacy-peer-deps
+          npm install --no-save @capacitor/assets --legacy-peer-deps
           npx @capacitor/assets generate
 
       - name: Build debug APK
-        run: cd android && ./gradlew assembleDebug
+        run: cd android && ./gradlew assembleDebug --build-cache
 
-      # Rename so the file the user downloads/installs is VoiceBeam.apk.
+      # Rename so the file the user downloads/installs is VoiceBeam.apk,
+      # and print size + SHA-256 into the run summary for verification.
       - name: Rename APK to VoiceBeam.apk
-        run: mv android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/VoiceBeam.apk
+        run: |
+          mv android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/VoiceBeam.apk
+          {
+            echo "### VoiceBeam.apk"
+            echo ""
+            echo "- Size: $(stat -c%s android/app/build/outputs/apk/debug/VoiceBeam.apk) bytes"
+            echo "- SHA-256: \`$(sha256sum android/app/build/outputs/apk/debug/VoiceBeam.apk | cut -d' ' -f1)\`"
+            echo "- Commit: ${{ github.sha }}"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
-          name: voicebeam-apk
+          # Run number in the name: downloads from different runs are
+          # never confused with each other.
+          name: voicebeam-apk-${{ github.run_number }}
           path: android/app/build/outputs/apk/debug/VoiceBeam.apk
+          if-no-files-found: error
+          retention-days: 30
+          # APK is already compressed; level 0 uploads faster.
+          compression-level: 0
