@@ -113,6 +113,10 @@ export interface VoiceMessage {
   createdAt: number;
   audioUrl: string;
   kind: 'voice' | 'live-archive';
+  // Links a live-archive clip to the Direct Mic / Hold Speak session it
+  // was recorded from, so a receiver who already heard it live does not
+  // hear the clip copy auto-play again.
+  liveSessionId?: string;
   waveform: number[];
 }
 

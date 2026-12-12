@@ -51,6 +51,7 @@ type MessageRow = {
   created_at: number;
   audio_url: string;
   kind: 'voice' | 'live-archive';
+  live_session_id?: string | null;
   waveform: string;
 };
 
@@ -99,6 +100,7 @@ interface VoiceMessageRecord {
   createdAt: number;
   audioUrl: string;
   kind: 'voice' | 'live-archive';
+  liveSessionId?: string;
   waveform: number[];
 }
 
@@ -735,6 +737,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         created_at INTEGER NOT NULL,
         audio_url TEXT NOT NULL,
         kind TEXT NOT NULL,
+        live_session_id TEXT,
         waveform TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS friendships (
@@ -876,6 +879,11 @@ export class VoiceRelayDO extends DurableObject<Env> {
     }
     try {
       this.sql.exec("ALTER TABLE accounts ADD COLUMN avatar_color TEXT NOT NULL DEFAULT ''");
+    } catch {
+      // column already present
+    }
+    try {
+      this.sql.exec('ALTER TABLE messages ADD COLUMN live_session_id TEXT');
     } catch {
       // column already present
     }
@@ -1600,6 +1608,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       createdAt: r.created_at,
       audioUrl: r.audio_url,
       kind: r.kind,
+      liveSessionId: r.live_session_id || undefined,
       waveform,
     };
   }
@@ -3587,6 +3596,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         durationMs?: number;
         audioBase64?: string;
         kind?: string;
+        liveSessionId?: string;
         waveform?: number[];
       };
 
@@ -3709,12 +3719,16 @@ export class VoiceRelayDO extends DurableObject<Env> {
         : [];
       const kind: 'voice' | 'live-archive' =
         body.kind === 'live-archive' ? 'live-archive' : 'voice';
+      const liveSessionId =
+        kind === 'live-archive' && typeof body.liveSessionId === 'string'
+          ? body.liveSessionId.slice(0, 80)
+          : null;
       const durationMs = Math.min(120000, Math.max(200, Number(body.durationMs) || 1000));
       const audioUrl = `/api/audio/${msgId}.wav`;
 
       this.sql.exec(
-        `INSERT INTO messages (id, channel_code, target_type, target_user_id, target_name, sender_id, sender_name, duration_ms, created_at, audio_url, kind, waveform)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (id, channel_code, target_type, target_user_id, target_name, sender_id, sender_name, duration_ms, created_at, audio_url, kind, live_session_id, waveform)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         msgId,
         cleanChannel,
         cleanTargetType,
@@ -3726,6 +3740,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         now,
         audioUrl,
         kind,
+        liveSessionId,
         JSON.stringify(waveformArr)
       );
 
@@ -3751,6 +3766,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         createdAt: now,
         audioUrl,
         kind,
+        liveSessionId: liveSessionId || undefined,
         waveform: waveformArr,
       };
 
@@ -3791,6 +3807,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         const pushPayload = JSON.stringify({
           type: 'voice:push',
           kind,
+          liveSessionId: liveSessionId || '',
           msgId,
           channelCode: cleanChannel,
           targetType: cleanTargetType,
@@ -3832,6 +3849,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
       );
       const fcmSent = await this.dispatchFcmDataPush(fcmTokens, {
         type: 'voice',
+        kind,
+        liveSessionId: liveSessionId || '',
         fromId: `@${account.user_id}`,
         senderId: account.user_id,
         senderName: `${account.display_name} (@${account.user_id})`,
@@ -4457,6 +4476,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         {
           type: 'live:start',
           mode: liveMode,
+          liveSessionId: typeof data.liveSessionId === 'string' ? data.liveSessionId.slice(0, 80) : '',
           senderId: att.userId,
           senderName: att.displayName,
           targetType,
@@ -4502,6 +4522,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         activeChannel,
         {
           type: 'live:chunk',
+          liveSessionId: typeof data.liveSessionId === 'string' ? data.liveSessionId.slice(0, 80) : '',
           senderId: att.userId,
           senderName: att.displayName,
           targetType,
@@ -4540,6 +4561,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           activeChannel,
           {
             type: 'live:stop',
+            liveSessionId: typeof data.liveSessionId === 'string' ? data.liveSessionId.slice(0, 80) : '',
             senderId: att.userId,
             senderName: att.displayName,
             targetType,

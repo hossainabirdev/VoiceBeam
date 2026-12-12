@@ -116,20 +116,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <button
               type="button"
               onClick={() => {
-                setMode('register');
-                setError(null);
-              }}
-              className={`min-h-[44px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                mode === 'register'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
-                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
-              }`}
-            >
-              Create Account
-            </button>
-            <button
-              type="button"
-              onClick={() => {
                 setMode('login');
                 setError(null);
               }}
@@ -141,6 +127,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             >
               Sign In
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('register');
+                setError(null);
+              }}
+              className={`min-h-[44px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                mode === 'register'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-zinc-100 shadow-xs'
+                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-zinc-200'
+              }`}
+            >
+              Create Account
+            </button>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-3 sm:space-y-4">
@@ -148,8 +148,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
                 Unique Real Username
               </label>
-              <div className="flex items-center rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 focus-within:border-orange-500">
-                <span className="pl-3.5 font-mono text-sm font-bold text-orange-600 dark:text-orange-400">@</span>
+              <div className="flex items-center overflow-hidden rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 transition-shadow focus-within:border-orange-500 focus-within:ring-2 focus-within:ring-orange-500/25">
+                <span className="shrink-0 select-none pl-3.5 font-mono text-sm font-bold leading-none text-orange-600 dark:text-orange-400">@</span>
                 <input
                   type="text"
                   required
@@ -158,7 +158,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   maxLength={20}
                   autoComplete="username"
                   placeholder="USER_01"
-                  className="w-full min-w-0 min-h-[44px] bg-transparent px-2 py-2 font-mono text-sm font-semibold text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none"
+                  className="w-full min-w-0 min-h-[44px] bg-transparent px-2 py-2 font-mono text-sm font-semibold text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus-visible:outline-none"
                 />
               </div>
             </div>

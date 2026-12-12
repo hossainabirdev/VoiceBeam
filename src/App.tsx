@@ -308,7 +308,29 @@ export default function App() {
   const sentGainRef = useRef(sentGain);
   const lastMicUiRef = useRef(0);
   const lastLiveRxAtRef = useRef<Map<string, number>>(new Map());
+  // Live sessions (Direct Mic / Hold Speak) whose audio this device
+  // already played live. The archive clip saved at session end carries
+  // the same liveSessionId and must NOT auto-play again on this device.
+  const heardLiveSessionsRef = useRef<Set<string>>(new Set());
+  const liveSessionIdRef = useRef<string>('');
   const playedPushIdsRef = useRef<Set<string>>(new Set());
+  // True when a clip is the archive copy of a live session already heard
+  // here. Session-id match is exact; the recent-live window is a
+  // fallback for senders on older builds that send no session id.
+  const isHeardLiveClip = (clip: {
+    kind?: string;
+    liveSessionId?: string;
+    senderId?: string;
+  }): boolean => {
+    if (clip.kind !== 'live-archive') return false;
+    if (clip.liveSessionId && heardLiveSessionsRef.current.has(clip.liveSessionId)) {
+      return true;
+    }
+    if (!clip.liveSessionId && clip.senderId) {
+      return Date.now() - (lastLiveRxAtRef.current.get(clip.senderId) || 0) < 20000;
+    }
+    return false;
+  };
   // Single-play guard: the same voice/ring/panic can arrive via WS, web
   // push (SW) and native FCM. Whichever path claims the id first plays;
   // every other path stays silent. This kills the double-play.
@@ -762,6 +784,7 @@ export default function App() {
         senderName?: string;
         toneId?: string;
         toneLabel?: string;
+        liveSessionId?: string;
       };
       if (!payload || !payload.type) return;
 
@@ -878,6 +901,29 @@ export default function App() {
       ) {
         const msgId = payload.msgId;
         playedPushIdsRef.current.add(msgId);
+        // Own echo never plays. Archive copy of a live session already
+        // heard live on this device stays silent (it remains in the
+        // inbox; auto-clear removes it like a heard clip).
+        if (payload.senderId === authUser.userId) return;
+        if (
+          isHeardLiveClip({
+            kind: payload.kind,
+            liveSessionId: payload.liveSessionId,
+            senderId: payload.senderId,
+          })
+        ) {
+          if (autoClearRef.current) {
+            markClipCleared(msgId);
+            if (payload.senderId) {
+              deleteHeardDirectClip({
+                id: msgId,
+                targetType: payload.targetType === 'channel' ? 'channel' : 'direct',
+                senderId: payload.senderId,
+              });
+            }
+          }
+          return;
+        }
         if (nativeWillPlay()) return; // native FCM plays it closed-app
         setPlayingId(msgId);
         setPlayProgress(0);
@@ -1407,6 +1453,13 @@ export default function App() {
               data.pcmBase64
             ) {
               lastLiveRxAtRef.current.set(data.senderId, Date.now());
+              if (data.liveSessionId) {
+                heardLiveSessionsRef.current.add(String(data.liveSessionId));
+                if (heardLiveSessionsRef.current.size > 100) {
+                  const oldest = heardLiveSessionsRef.current.values().next().value;
+                  if (oldest) heardLiveSessionsRef.current.delete(oldest);
+                }
+              }
               void voiceEngine.playLivePcmChunk(data.pcmBase64, data.sampleRate || 16000);
             }
             return;
@@ -1490,8 +1543,17 @@ export default function App() {
               return [...prev, incoming].slice(-50);
             });
 
-            const heardLiveRecently =
-              Date.now() - (lastLiveRxAtRef.current.get(incoming.senderId) || 0) < 6000;
+            // Archive copy of a live session already heard live here:
+            // never auto-play it a second time, on any path.
+            const heardLiveClip =
+              incoming.senderId !== authUserId && isHeardLiveClip(incoming);
+            if (heardLiveClip) {
+              playedPushIdsRef.current.add(incoming.id);
+              if (autoClearRef.current) {
+                markClipCleared(incoming.id);
+                deleteHeardDirectClip(incoming);
+              }
+            }
             if (nativeWillPlay() && incoming.senderId !== authUserId) {
               // Native closed-app playback owns this clip; don't replay
               // it from the missed-alert path when the app reopens.
@@ -1503,7 +1565,7 @@ export default function App() {
               !isSenderMuted(incoming.senderId) &&
               !isQuietNow() &&
               !busyModeRef.current &&
-              (incoming.kind === 'voice' || !heardLiveRecently) &&
+              !heardLiveClip &&
               !nativeWillPlay()
             ) {
               navigator.vibrate?.([240, 70, 240, 70, 280]);
@@ -1924,6 +1986,11 @@ export default function App() {
       setMicLevel(0.1);
 
       const isStreamingMode = txModeRef.current === 'ptt' || txModeRef.current === 'live';
+      liveSessionIdRef.current = isStreamingMode
+        ? typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `live-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
+        : '';
       if (isStreamingMode) {
         void voiceEngine.playCue('tx-start');
         if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -1931,6 +1998,7 @@ export default function App() {
             JSON.stringify({
               type: 'ptt:start',
               mode: txModeRef.current === 'ptt' ? 'ptt' : 'live',
+              liveSessionId: liveSessionIdRef.current,
               targetType: targetTypeRef.current,
               targetUserId: targetUserIdRef.current,
               channelCode: channelCodeRef.current,
@@ -1984,6 +2052,7 @@ export default function App() {
                 channelCode: channelCodeRef.current,
                 pcmBase64: int16ToBase64(merged),
                 sampleRate: 16000,
+                liveSessionId: liveSessionIdRef.current,
                 seq: ++liveSeqRef.current,
               })
             );
@@ -2044,6 +2113,7 @@ export default function App() {
             channelCode: routeChannel,
             pcmBase64: int16ToBase64(merged),
             sampleRate: 16000,
+            liveSessionId: liveSessionIdRef.current,
             seq: ++liveSeqRef.current,
           })
         );
@@ -2052,6 +2122,7 @@ export default function App() {
         wsRef.current.send(
           JSON.stringify({
             type: 'ptt:stop',
+            liveSessionId: liveSessionIdRef.current,
             targetType: routeType,
             targetUserId: routeTargetId,
             channelCode: routeChannel,
@@ -2092,6 +2163,7 @@ export default function App() {
       durationMs: elapsedMs,
       audioBase64,
       kind: modeAtStop === 'note' ? 'voice' : 'live-archive',
+      liveSessionId: modeAtStop === 'note' ? undefined : liveSessionIdRef.current || undefined,
       waveform,
     };
     const queueThisVoice = async () => {
@@ -3165,6 +3237,10 @@ export default function App() {
   const activeFriends = friends.filter((u) => u.userId !== currentUserId);
   const selectedFriend = activeFriends.find((u) => u.userId === targetUserId);
   const selectedChannel = channels.find((c) => c.code === channelCode);
+  const listenOnlyBlocked =
+    targetType === 'channel' &&
+    selectedChannel?.speakMode === 'listen_only' &&
+    selectedChannel.canSpeak === false;
   const hasSelectedTarget =
     (targetType === 'direct' && Boolean(selectedFriend)) ||
     (targetType === 'channel' && Boolean(selectedChannel));
@@ -4001,6 +4077,7 @@ export default function App() {
                 </div>
                 <button
                   type="button"
+                  disabled={listenOnlyBlocked && !isRecording}
                   onClick={() => {
                     if (isRecording) {
                       void stopAndSendRecording();
@@ -4012,7 +4089,7 @@ export default function App() {
                     isRecording
                       ? 'bg-red-500 text-white hover:bg-red-400 shadow-red-500/20'
                       : 'bg-orange-500 text-zinc-950 hover:bg-orange-400 active:scale-[0.98] shadow-orange-500/20'
-                  }`}
+                  } disabled:opacity-50 disabled:cursor-not-allowed`}
                 >
                   {isRecording ? (
                     <>
@@ -4022,7 +4099,7 @@ export default function App() {
                   ) : (
                     <>
                       <Mic className="w-5 h-5" />
-                      <span>Open Direct Mic</span>
+                      <span>{listenOnlyBlocked ? 'Listen-only — admins only' : 'Open Direct Mic'}</span>
                     </>
                   )}
                 </button>
@@ -4047,6 +4124,7 @@ export default function App() {
                   )}
                   <button
                     type="button"
+                    disabled={listenOnlyBlocked && !isRecording}
                     onPointerDown={(e) => {
                       e.preventDefault();
                       e.currentTarget.setPointerCapture(e.pointerId);
@@ -4072,7 +4150,7 @@ export default function App() {
                   >
                     <Mic className="w-6 h-6" />
                     <span className="mt-1 text-[11px] font-bold tracking-tight">
-                      {isRecording ? `${formattedRecSec}s` : 'HOLD'}
+                      {isRecording ? `${formattedRecSec}s` : listenOnlyBlocked ? 'OFF' : 'HOLD'}
                     </span>
                   </button>
                 </div>
@@ -4118,11 +4196,11 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => void startRecording()}
-                      disabled={isUploading}
+                      disabled={isUploading || listenOnlyBlocked}
                       className="w-full max-w-xs min-h-[54px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
                     >
                       <Mic className="w-5 h-5" />
-                      <span>{isUploading ? 'Delivering...' : 'Record Voice Rec'}</span>
+                      <span>{listenOnlyBlocked ? 'Listen-only — admins only' : isUploading ? 'Delivering...' : 'Record Voice Rec'}</span>
                     </button>
                   )}
                 </div>
@@ -4186,7 +4264,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => void handleSendRing()}
-                    disabled={isUploading}
+                    disabled={isUploading || listenOnlyBlocked}
                     className="flex-1 min-w-[160px] min-h-[50px] rounded-2xl bg-amber-500 px-3.5 sm:px-4 text-sm font-bold text-zinc-950 hover:bg-amber-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-amber-500/20 disabled:opacity-60"
                   >
                     <BellRing className="w-4 h-4 shrink-0" />
@@ -4211,6 +4289,7 @@ export default function App() {
                   )}
                   <button
                     type="button"
+                    disabled={listenOnlyBlocked}
                     onClick={() => setTxMode('live')}
                     title="Switch to Direct Mic to talk right after ringing"
                     className="min-h-[50px] px-3 sm:px-3.5 rounded-2xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 active:scale-[0.97] transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"

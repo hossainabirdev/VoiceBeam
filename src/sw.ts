@@ -197,6 +197,7 @@ sw.addEventListener('push', (event: SWPushEvent) => {
         clipUrl?: string;
         toneId?: string;
         toneLabel?: string;
+        liveSessionId?: string;
       } = {};
 
       try {
@@ -345,6 +346,7 @@ sw.addEventListener('push', (event: SWPushEvent) => {
                 : 'sw:incoming-push',
           mode: liveMode,
           kind: data.kind || 'voice',
+          liveSessionId: data.liveSessionId || '',
           msgId,
           targetType,
           senderId,

@@ -594,8 +594,8 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
         </div>
 
         <form onSubmit={handleSearch} className="flex items-center gap-2">
-          <div className="flex-1 min-w-0 flex items-center rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 focus-within:border-orange-500">
-            <span className="pl-2.5 sm:pl-3 font-mono text-xs font-bold text-orange-600 dark:text-orange-400 select-none">
+          <div className="flex-1 min-w-0 flex items-center overflow-hidden rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 transition-shadow focus-within:border-orange-500 focus-within:ring-2 focus-within:ring-orange-500/25">
+            <span className="shrink-0 pl-2.5 sm:pl-3 font-mono text-xs font-bold leading-none text-orange-600 dark:text-orange-400 select-none">
               @
             </span>
             <input
@@ -609,7 +609,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = ({
               placeholder="Find @username"
               maxLength={20}
               aria-label="Search exact real username"
-              className="w-full min-h-[42px] bg-transparent px-1.5 py-2 font-mono text-xs font-semibold text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none"
+              className="w-full min-w-0 min-h-[42px] bg-transparent px-1.5 py-2 font-mono text-xs font-semibold text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus-visible:outline-none"
             />
             {(searchId.length > 0 || lookupResult) && (
               <button
