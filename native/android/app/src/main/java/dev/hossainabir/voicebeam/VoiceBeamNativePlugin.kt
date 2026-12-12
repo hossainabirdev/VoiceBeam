@@ -89,9 +89,7 @@ class VoiceBeamNativePlugin : Plugin() {
         val perms = JSObject()
         val ctx = context
 
-        // 1. Notifications (POST_NOTIFICATIONS + NotificationManager)
-        // "denied" only when the user explicitly refused the runtime prompt.
-        // Never asked yet = "prompt" ("Not set").
+        val prefs = ctx.getSharedPreferences(VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE)
         val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED &&
@@ -99,15 +97,17 @@ class VoiceBeamNativePlugin : Plugin() {
         } else {
             NotificationManagerCompat.from(ctx).areNotificationsEnabled()
         }
+        val notifAsked = prefs.getBoolean("notif_asked_once", false)
         val notifRefused = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
+            (activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true || notifAsked)
         perms.put("notifications", if (notifGranted) "granted" else if (notifRefused) "denied" else "prompt")
 
-        // 2. Microphone — "denied" only after explicit refusal.
+        // 2. Microphone — check OS grant directly; track permanent denial so Android 11+ never loops.
         val micGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+        val micAsked = prefs.getBoolean("mic_asked_once", false)
         val micRefused =
-            activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true
+            activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true || micAsked
         perms.put("microphone", if (micGranted) "granted" else if (micRefused) "denied" else "prompt")
 
         // 3. Full-screen intent (Android 14+ / API 34+)
@@ -128,10 +128,7 @@ class VoiceBeamNativePlugin : Plugin() {
         val batteryGranted = pm.isIgnoringBatteryOptimizations(ctx.packageName)
         perms.put("battery_optimization", if (batteryGranted) "granted" else "prompt")
 
-        // 6. Autostart (OEM-specific). Android has no API to read OEM autostart toggle state,
-        // so clear any legacy cached flag and always report "prompt" ("Not set") rather than
-        // falsely claiming "Granted".
-        val prefs = ctx.getSharedPreferences(VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE)
+        // 6. Autostart (OEM-specific). Android has no API to read OEM autostart toggle state.
         if (prefs.contains("autostart_confirmed")) {
             prefs.edit().remove("autostart_confirmed").apply()
         }
@@ -143,20 +140,32 @@ class VoiceBeamNativePlugin : Plugin() {
     @PluginMethod
     fun requestPermission(call: PluginCall) {
         val id = call.getString("id") ?: ""
+        val prefs = context.getSharedPreferences(VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE)
         when (id) {
             "microphone" -> {
-                if (getPermissionState("microphone") == PermissionState.GRANTED) {
+                val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED
+                if (granted || getPermissionState("microphone") == PermissionState.GRANTED) {
                     call.resolve(JSObject().put("state", "granted"))
                 } else {
+                    prefs.edit().putBoolean("mic_asked_once", true).apply()
                     requestPermissionForAlias("microphone", call, "micPermissionCallback")
                 }
             }
             "notifications" -> {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                        PackageManager.PERMISSION_GRANTED &&
+                        NotificationManagerCompat.from(context).areNotificationsEnabled()
+                } else {
+                    NotificationManagerCompat.from(context).areNotificationsEnabled()
+                }
+                if (granted || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                     getPermissionState("notifications") == PermissionState.GRANTED
                 ) {
                     call.resolve(JSObject().put("state", "granted"))
                 } else {
+                    prefs.edit().putBoolean("notif_asked_once", true).apply()
                     requestPermissionForAlias("notifications", call, "notifPermissionCallback")
                 }
             }
@@ -169,17 +178,25 @@ class VoiceBeamNativePlugin : Plugin() {
 
     @PermissionCallback
     private fun micPermissionCallback(call: PluginCall) {
-        val granted = getPermissionState("microphone") == PermissionState.GRANTED
-        val refused = activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED || getPermissionState("microphone") == PermissionState.GRANTED
+        val prefs = context.getSharedPreferences(VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE)
+        val refused = activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true ||
+            prefs.getBoolean("mic_asked_once", false)
         val state = if (granted) "granted" else if (refused) "denied" else "prompt"
         call.resolve(JSObject().put("state", state))
     }
 
     @PermissionCallback
     private fun notifPermissionCallback(call: PluginCall) {
-        val granted = getPermissionState("notifications") == PermissionState.GRANTED
+        val granted = (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED) &&
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        val prefs = context.getSharedPreferences(VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE)
         val refused = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
+            (activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true ||
+                prefs.getBoolean("notif_asked_once", false))
         val state = if (granted) "granted" else if (refused) "denied" else "prompt"
         call.resolve(JSObject().put("state", state))
     }

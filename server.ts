@@ -741,6 +741,7 @@ interface LiveRelaySession {
   sessionId: string;
   mode: 'live' | 'ptt';
   sampleRate: number;
+  startedAt?: number;
   seq: number;
   recipientIds: string[];
 }
@@ -903,7 +904,9 @@ function liveRecipients(
 
 function relayLiveChunk(senderClient: ConnectedClient, pcm: Uint8Array, seq: number): void {
   const live = senderClient.live;
-  if (!live || pcm.byteLength === 0 || pcm.byteLength > 8192) return;
+  const evenLen = pcm.byteLength - (pcm.byteLength % 2);
+  if (!live || evenLen <= 0 || evenLen > 32768) return;
+  const alignedPcm = evenLen === pcm.byteLength ? pcm : pcm.subarray(0, evenLen);
   let hash = 0x811c9dc5;
   for (let i = 0; i < live.sessionId.length; i++) {
     hash ^= live.sessionId.charCodeAt(i);
@@ -918,19 +921,24 @@ function relayLiveChunk(senderClient: ConnectedClient, pcm: Uint8Array, seq: num
     Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).copy(f, 9);
     return f;
   };
-  const frame = makeFrame(pcm);
+  const frame = makeFrame(alignedPcm);
   let frame16: Buffer | null = null;
-  if (senderRate === 24000) {
-    const src = new Int16Array(pcm.buffer, pcm.byteOffset, Math.floor(pcm.byteLength / 2));
-    const dst = new Int16Array(Math.floor((src.length * 2) / 3));
+  const getFrame16 = () => {
+    if (frame16) return frame16;
+    const srcView = new DataView(alignedPcm.buffer, alignedPcm.byteOffset, alignedPcm.byteLength);
+    const srcLen = alignedPcm.byteLength >> 1;
+    const dst = new Int16Array(Math.floor((srcLen * 2) / 3));
     for (let i = 0; i < dst.length; i++) {
       const pos = (i * 3) / 2;
-      const a = src[Math.floor(pos)] || 0;
-      const b = src[Math.min(src.length - 1, Math.floor(pos) + 1)] || 0;
+      const idxA = Math.floor(pos);
+      const idxB = Math.min(srcLen - 1, idxA + 1);
+      const a = idxA < srcLen ? srcView.getInt16(idxA * 2, true) : 0;
+      const b = idxB < srcLen ? srcView.getInt16(idxB * 2, true) : 0;
       dst[i] = Math.round((a + b) / 2);
     }
     frame16 = makeFrame(new Uint8Array(dst.buffer));
-  }
+    return frame16;
+  };
 
   let legacyJson: string | null = null;
   const recipientSet = new Set(live.recipientIds);
@@ -940,7 +948,7 @@ function relayLiveChunk(senderClient: ConnectedClient, pcm: Uint8Array, seq: num
     if (isBlockedBy(other.userId, senderClient.userId)) continue;
     try {
       if (other.binaryLive) {
-        other.ws.send(senderRate === 24000 && !other.liveRate24 && frame16 ? frame16 : frame);
+        other.ws.send(senderRate === 24000 && !other.liveRate24 ? getFrame16() : frame);
       } else {
         if (!legacyJson) {
           legacyJson = JSON.stringify({
@@ -951,7 +959,7 @@ function relayLiveChunk(senderClient: ConnectedClient, pcm: Uint8Array, seq: num
             targetType: live.targetType,
             targetUserId: live.targetUserId,
             channelCode: live.channelCode,
-            pcmBase64: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64'),
+            pcmBase64: Buffer.from(alignedPcm.buffer, alignedPcm.byteOffset, alignedPcm.byteLength).toString('base64'),
             sampleRate: senderRate,
             seq,
           });
@@ -960,6 +968,39 @@ function relayLiveChunk(senderClient: ConnectedClient, pcm: Uint8Array, seq: num
       }
     } catch {
       // ignore closed sockets
+    }
+  }
+}
+
+function sendActiveLiveStartsTo(targetClient: ConnectedClient): void {
+  if (targetClient.ws.readyState !== WebSocket.OPEN) return;
+  for (const sender of clients.values()) {
+    if (sender.ws === targetClient.ws || !sender.isTalking || !sender.live) continue;
+    if (sender.userId === targetClient.userId) continue;
+    const live = sender.live;
+    if (!canClientReceive(targetClient, live.targetType, live.channelCode, live.targetUserId, sender.userId)) {
+      continue;
+    }
+    const senderRate = live.sampleRate || 24000;
+    const rxRate =
+      senderRate === 24000 && targetClient.binaryLive && !targetClient.liveRate24 ? 16000 : senderRate;
+    try {
+      targetClient.ws.send(
+        JSON.stringify({
+          type: 'live:start',
+          mode: live.mode,
+          liveSessionId: live.sessionId,
+          senderId: sender.userId,
+          senderName: sender.displayName,
+          targetType: live.targetType,
+          targetUserId: live.targetUserId,
+          channelCode: live.channelCode,
+          startedAt: live.startedAt || Date.now(),
+          sampleRate: rxRate,
+        })
+      );
+    } catch {
+      // ignore
     }
   }
 }
@@ -3196,6 +3237,7 @@ async function startServer() {
         recentRings: getRecentRingsForUser(account.userId),
       })
     );
+    sendActiveLiveStartsTo(initialClient);
     broadcastDirectory(account.userId);
 
     ws.on('message', (rawData, isBinary) => {
@@ -3249,6 +3291,7 @@ async function startServer() {
               messages: getMessagesForUser(client.userId),
             })
           );
+          sendActiveLiveStartsTo(client);
           broadcastDirectory(client.userId);
           return;
         }
@@ -3276,6 +3319,7 @@ async function startServer() {
           const liveSessionIdClean =
             typeof data.liveSessionId === 'string' ? data.liveSessionId.slice(0, 80) : '';
           const senderRate = Number(data.sampleRate) === 24000 ? 24000 : 16000;
+          const liveStartTime = Date.now();
           client.isTalking = true;
           client.live = {
             targetType,
@@ -3284,11 +3328,11 @@ async function startServer() {
             sessionId: liveSessionIdClean,
             mode: liveMode,
             sampleRate: senderRate,
+            startedAt: liveStartTime,
             seq: 0,
             recipientIds: liveRecipients(client.userId, targetType, activeChannel, targetUserId),
           };
 
-          const liveStartTime = Date.now();
           for (const other of clients.values()) {
             if (other.ws === ws || other.ws.readyState !== WebSocket.OPEN) continue;
             if (!canClientReceive(other, targetType, activeChannel, targetUserId, client.userId)) {

@@ -122,6 +122,7 @@ interface WsAttachment {
     sessionId: string;
     mode: 'live' | 'ptt';
     sampleRate?: number;
+    startedAt?: number;
     authorizedAt: number;
     seq: number;
     recipientIds: string[];
@@ -2065,10 +2066,14 @@ export class VoiceRelayDO extends DurableObject<Env> {
 
   /** Relay one live PCM chunk. Binary-capable recipients get a binary
    *  frame [0x01][sessionHash u32][seq u32][PCM]; older clients get
-   *  the legacy base64 JSON. No SQL on this path. */
+   *  the legacy base64 JSON. Uses DataView to avoid unaligned Int16Array
+   *  RangeError when pcm.byteOffset is odd (e.g. bytes.subarray(1)). */
   private relayLiveChunk(senderWs: WebSocket, att: WsAttachment, pcm: Uint8Array, seq: number): void {
     const live = att.live;
-    if (!live || pcm.byteLength === 0 || pcm.byteLength > 8192) return;
+    const evenLen = pcm.byteLength - (pcm.byteLength % 2);
+    if (!live || evenLen <= 0 || evenLen > 32768) return;
+    const alignedPcm = evenLen === pcm.byteLength ? pcm : pcm.subarray(0, evenLen);
+
     let hash = 0x811c9dc5;
     for (let i = 0; i < live.sessionId.length; i++) {
       hash ^= live.sessionId.charCodeAt(i);
@@ -2084,21 +2089,24 @@ export class VoiceRelayDO extends DurableObject<Env> {
       new Uint8Array(f, 9).set(bytes);
       return f;
     };
-    const frame = makeFrame(pcm);
-    // Old binary clients assume 16kHz: downsample 24k->16k for them
-    // (3-sample average -> 2) so speed/pitch stay correct.
+    const frame = makeFrame(alignedPcm);
     let frame16: ArrayBuffer | null = null;
-    if (senderRate === 24000) {
-      const src = new Int16Array(pcm.buffer, pcm.byteOffset, Math.floor(pcm.byteLength / 2));
-      const dst = new Int16Array(Math.floor((src.length * 2) / 3));
+    const getFrame16 = () => {
+      if (frame16) return frame16;
+      const srcView = new DataView(alignedPcm.buffer, alignedPcm.byteOffset, alignedPcm.byteLength);
+      const srcLen = alignedPcm.byteLength >> 1;
+      const dst = new Int16Array(Math.floor((srcLen * 2) / 3));
       for (let i = 0; i < dst.length; i++) {
         const pos = (i * 3) / 2;
-        const a = src[Math.floor(pos)] || 0;
-        const b = src[Math.min(src.length - 1, Math.floor(pos) + 1)] || 0;
+        const idxA = Math.floor(pos);
+        const idxB = Math.min(srcLen - 1, idxA + 1);
+        const a = idxA < srcLen ? srcView.getInt16(idxA * 2, true) : 0;
+        const b = idxB < srcLen ? srcView.getInt16(idxB * 2, true) : 0;
         dst[i] = Math.round((a + b) / 2);
       }
       frame16 = makeFrame(new Uint8Array(dst.buffer));
-    }
+      return frame16;
+    };
 
     let legacyJson: string | null = null;
     const recipientSet = new Set(live.recipientIds);
@@ -2112,12 +2120,12 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (!ratt || !recipientSet.has(ratt.userId)) continue;
       try {
         if (ratt.binaryLive) {
-          ws.send(senderRate === 24000 && !ratt.liveRate24 && frame16 ? frame16 : frame);
+          ws.send(senderRate === 24000 && !ratt.liveRate24 ? getFrame16() : frame);
         } else {
           if (!legacyJson) {
             let binary = '';
-            for (let i = 0; i < pcm.byteLength; i += 0x8000) {
-              binary += String.fromCharCode(...pcm.subarray(i, i + 0x8000));
+            for (let i = 0; i < alignedPcm.byteLength; i += 0x8000) {
+              binary += String.fromCharCode(...alignedPcm.subarray(i, i + 0x8000));
             }
             legacyJson = JSON.stringify({
               type: 'live:chunk',
@@ -2136,6 +2144,44 @@ export class VoiceRelayDO extends DurableObject<Env> {
         }
       } catch {
         // ignore closed sockets
+      }
+    }
+  }
+
+  private sendActiveLiveStartsTo(targetWs: WebSocket, targetAtt: WsAttachment): void {
+    for (const other of this.ctx.getWebSockets()) {
+      if (other === targetWs) continue;
+      const satt = other.deserializeAttachment() as WsAttachment | null;
+      if (!satt || !satt.isTalking || !satt.live || satt.userId === targetAtt.userId) continue;
+      const live = satt.live;
+      if (this.isBlockedBy(targetAtt.userId, satt.userId)) continue;
+      const allowed =
+        live.targetType === 'direct'
+          ? live.targetUserId === targetAtt.userId &&
+            this.areFriends(satt.userId, targetAtt.userId) &&
+            !this.isBlockedEither(satt.userId, targetAtt.userId)
+          : Boolean(live.channelCode && this.isChannelMember(targetAtt.userId, live.channelCode));
+      if (!allowed) continue;
+      const senderRate = live.sampleRate || 16000;
+      const rxRate =
+        senderRate === 24000 && targetAtt.binaryLive && !targetAtt.liveRate24 ? 16000 : senderRate;
+      try {
+        targetWs.send(
+          JSON.stringify({
+            type: 'live:start',
+            mode: live.mode,
+            liveSessionId: live.sessionId,
+            senderId: satt.userId,
+            senderName: satt.displayName,
+            targetType: live.targetType,
+            targetUserId: live.targetUserId,
+            channelCode: live.channelCode,
+            startedAt: live.startedAt || live.authorizedAt || Date.now(),
+            sampleRate: rxRate,
+          })
+        );
+      } catch {
+        // ignore
       }
     }
   }
@@ -2246,6 +2292,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           recentRings: this.getRecentRingsForUser(account.user_id),
         })
       );
+      this.sendActiveLiveStartsTo(serverWs, att);
       this.broadcastDirectory(account.user_id);
 
       return new Response(null, { status: 101, webSocket: clientWs });
@@ -4681,6 +4728,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           messages: this.getMessagesForUser(att.userId),
         })
       );
+      this.sendActiveLiveStartsTo(ws, att);
       this.broadcastDirectory(att.userId);
       return;
     }
@@ -4706,6 +4754,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       }
 
       const liveMode = data.mode === 'ptt' ? 'ptt' : 'live';
+      const liveStartTime = Date.now();
       att.isTalking = true;
       att.live = {
         targetType,
@@ -4714,13 +4763,13 @@ export class VoiceRelayDO extends DurableObject<Env> {
         sessionId: typeof data.liveSessionId === 'string' ? data.liveSessionId.slice(0, 80) : '',
         mode: liveMode,
         sampleRate: Number(data.sampleRate) === 24000 ? 24000 : 16000,
-        authorizedAt: Date.now(),
+        startedAt: liveStartTime,
+        authorizedAt: liveStartTime,
         seq: 0,
         recipientIds: this.liveRecipients(att.userId, targetType, activeChannel, targetUserId),
       };
       ws.serializeAttachment(att);
 
-      const liveStartTime = Date.now();
       const liveSessionIdClean =
         typeof data.liveSessionId === 'string' ? data.liveSessionId.slice(0, 80) : '';
       const senderRate = att.live.sampleRate || 16000;

@@ -53,8 +53,20 @@ class VoicePlaybackForegroundService : Service() {
         private const val WORKER_ORIGIN = "https://voicebeam.hossainabirdev.workers.dev"
     }
 
+    private data class PendingPlayback(
+        val isVoiceClip: Boolean,
+        val senderName: String,
+        val audioUrl: String,
+        val toneId: String,
+        val msgId: String,
+        val targetType: String
+    )
+
     private val executor = Executors.newSingleThreadExecutor()
     private val playbackGen = AtomicLong(0L)
+    private val queueLock = Any()
+    private val playbackQueue = ArrayDeque<PendingPlayback>()
+    private var isPlayingNow = false
     private var mediaPlayer: MediaPlayer? = null
     private var vibrator: Vibrator? = null
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -71,6 +83,10 @@ class VoicePlaybackForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: ACTION_STOP_ALL
         if (action == ACTION_STOP_ALL) {
+            synchronized(queueLock) {
+                playbackQueue.clear()
+                isPlayingNow = false
+            }
             playbackGen.incrementAndGet()
             stopAllAndFinish()
             return START_NOT_STICKY
@@ -78,21 +94,69 @@ class VoicePlaybackForegroundService : Service() {
 
         VoiceBeamMessagingService.ensureChannel(this)
         val senderName = intent?.getStringExtra(EXTRA_SENDER_NAME) ?: "VoiceBeam"
-        promoteToForeground(senderName, action == ACTION_PLAY_VOICE_CLIP)
-        acquirePartialWakeLock()
+        val isVoiceClip = action == ACTION_PLAY_VOICE_CLIP
+        val item = PendingPlayback(
+            isVoiceClip = isVoiceClip,
+            senderName = senderName,
+            audioUrl = intent?.getStringExtra(EXTRA_AUDIO_URL) ?: "",
+            toneId = intent?.getStringExtra(EXTRA_TONE_ID) ?: "chime",
+            msgId = intent?.getStringExtra(EXTRA_MSG_ID) ?: "",
+            targetType = intent?.getStringExtra(EXTRA_TARGET_TYPE) ?: "direct"
+        )
 
-        if (action == ACTION_START_RING) {
-            val toneId = intent?.getStringExtra(EXTRA_TONE_ID) ?: "chime"
-            playSelectedToneOnce(toneId)
-        } else if (action == ACTION_PLAY_VOICE_CLIP) {
-            val audioUrl = intent?.getStringExtra(EXTRA_AUDIO_URL) ?: ""
-            val toneId = intent?.getStringExtra(EXTRA_TONE_ID) ?: "chime"
-            currentMsgId = intent?.getStringExtra(EXTRA_MSG_ID) ?: ""
-            currentTargetType = intent?.getStringExtra(EXTRA_TARGET_TYPE) ?: "direct"
-            playIncomingVoiceClipLoudly(audioUrl, toneId)
+        var shouldStartImmediately = false
+        synchronized(queueLock) {
+            if (item.msgId.isNotBlank() &&
+                (currentMsgId == item.msgId || playbackQueue.any { it.msgId == item.msgId })
+            ) {
+                return START_NOT_STICKY
+            }
+            if (!isPlayingNow) {
+                isPlayingNow = true
+                shouldStartImmediately = true
+            } else {
+                playbackQueue.addLast(item)
+            }
+        }
+
+        if (shouldStartImmediately) {
+            promoteToForeground(item.senderName, item.isVoiceClip)
+            acquirePartialWakeLock()
+            startPlaybackItem(item)
         }
 
         return START_NOT_STICKY
+    }
+
+    private fun startPlaybackItem(item: PendingPlayback) {
+        if (item.isVoiceClip) {
+            currentMsgId = item.msgId
+            currentTargetType = item.targetType
+            playIncomingVoiceClipLoudly(item.audioUrl, item.toneId)
+        } else {
+            currentMsgId = ""
+            currentTargetType = item.targetType
+            playSelectedToneOnce(item.toneId)
+        }
+    }
+
+    private fun finishItemOrAdvanceQueue() {
+        val next: PendingPlayback?
+        synchronized(queueLock) {
+            next = if (playbackQueue.isEmpty()) {
+                isPlayingNow = false
+                null
+            } else {
+                playbackQueue.removeFirst()
+            }
+        }
+        if (next != null) {
+            promoteToForeground(next.senderName, next.isVoiceClip)
+            acquirePartialWakeLock()
+            startPlaybackItem(next)
+        } else {
+            stopAllAndFinish()
+        }
     }
 
     private fun acquirePartialWakeLock() {
@@ -300,13 +364,13 @@ class VoicePlaybackForegroundService : Service() {
                 setOnCompletionListener {
                     try { afd.close() } catch (_: Throwable) { }
                     if (playbackGen.get() == myGen) {
-                        stopAllAndFinish()
+                        finishItemOrAdvanceQueue()
                     }
                 }
                 setOnErrorListener { _, _, _ ->
                     try { afd.close() } catch (_: Throwable) { }
                     if (playbackGen.get() == myGen) {
-                        stopAllAndFinish()
+                        finishItemOrAdvanceQueue()
                     }
                     true
                 }
@@ -320,7 +384,7 @@ class VoicePlaybackForegroundService : Service() {
             }
         } catch (_: Throwable) {
             if (playbackGen.get() == myGen) {
-                stopAllAndFinish()
+                finishItemOrAdvanceQueue()
             }
         }
     }
@@ -459,7 +523,7 @@ class VoicePlaybackForegroundService : Service() {
                     setOnErrorListener { _, _, _ ->
                         tmpFile.delete()
                         if (playbackGen.get() == myGen) {
-                            stopAllAndFinish()
+                            Handler(Looper.getMainLooper()).post { finishItemOrAdvanceQueue() }
                         }
                         true
                     }
@@ -519,8 +583,9 @@ class VoicePlaybackForegroundService : Service() {
      */
     private fun reportHeardAndFinish() {
         val msgId = currentMsgId
+        currentMsgId = ""
         if (currentTargetType != "direct" || msgId.isBlank()) {
-            stopAllAndFinish()
+            Handler(Looper.getMainLooper()).post { finishItemOrAdvanceQueue() }
             return
         }
         executor.execute {
@@ -555,7 +620,7 @@ class VoicePlaybackForegroundService : Service() {
                     // ignore
                 }
             }
-            Handler(Looper.getMainLooper()).post { stopAllAndFinish() }
+            Handler(Looper.getMainLooper()).post { finishItemOrAdvanceQueue() }
         }
     }
 
@@ -609,6 +674,10 @@ class VoicePlaybackForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        synchronized(queueLock) {
+            playbackQueue.clear()
+            isPlayingNow = false
+        }
         playbackGen.incrementAndGet()
         stopPlaybackOnly()
         restoreAudioState()

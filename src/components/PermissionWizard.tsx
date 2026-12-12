@@ -99,7 +99,7 @@ export const PermissionWizard: React.FC<PermissionWizardProps> = ({
     void refreshStatuses();
 
     const onVisible = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && !inFlightRef.current) {
         void refreshStatuses();
       }
     };

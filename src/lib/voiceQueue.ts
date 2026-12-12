@@ -1,0 +1,332 @@
+import type { VoiceMessage, VoiceTargetType } from '../types';
+import { liveSessionHash, shouldAcceptLiveSeq } from './audioEngine';
+
+export interface QueuedClipTask {
+  kind: 'clip';
+  id: string;
+  message: VoiceMessage;
+  cue: 'alert' | 'rx-start';
+  clearAfter: boolean;
+}
+
+export interface LiveSessionInfo {
+  sessionId: string;
+  senderId: string;
+  senderName: string;
+  mode: 'live' | 'ptt';
+  targetType: VoiceTargetType;
+  targetUserId?: string;
+  channelCode?: string;
+  sampleRate: number;
+  startedAt: number;
+}
+
+export interface QueuedLiveTask extends LiveSessionInfo {
+  kind: 'live';
+  hash: number;
+  stopped: boolean;
+  lastSeq: number;
+  chunks: Array<{ pcm: Int16Array; seq: number }>;
+}
+
+export type VoiceQueueEntry = QueuedClipTask | QueuedLiveTask;
+
+export interface VoiceTrafficCallbacks {
+  onStartClip: (task: QueuedClipTask) => void;
+  onStartLive: (session: QueuedLiveTask) => void;
+  onPlayLiveChunk: (pcm: Int16Array, seq: number, sampleRate: number) => void;
+  onEndLive: (session: QueuedLiveTask) => void;
+  getLiveRemainingMs: () => number;
+  setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimer?: (handle: ReturnType<typeof setTimeout>) => void;
+}
+
+const MAX_BUFFERED_LIVE_CHUNKS = 1000; // ~20-40s per waiting live speaker
+const LIVE_STALL_TIMEOUT_MS = 4000;
+
+/**
+ * Serializes all incoming voice traffic (clips + live speakers) into
+ * strict FIFO one-at-a-time playback so concurrent arrivals never
+ * overlap, never cancel each other, and never stretch/slow audio.
+ */
+export class VoiceTrafficCoordinator {
+  private queue: VoiceQueueEntry[] = [];
+  private active: VoiceQueueEntry | null = null;
+  private manualActiveId: string | null = null;
+  private finishTimer: ReturnType<typeof setTimeout> | null = null;
+  private stallTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  private readonly clearTimer: (handle: ReturnType<typeof setTimeout>) => void;
+
+  constructor(private readonly callbacks: VoiceTrafficCallbacks) {
+    this.setTimer = callbacks.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+    this.clearTimer = callbacks.clearTimer ?? ((h) => clearTimeout(h));
+  }
+
+  private clearTimers(): void {
+    if (this.finishTimer !== null) {
+      this.clearTimer(this.finishTimer);
+      this.finishTimer = null;
+    }
+    if (this.stallTimer !== null) {
+      this.clearTimer(this.stallTimer);
+      this.stallTimer = null;
+    }
+  }
+
+  public isBusy(): boolean {
+    return this.active !== null || this.manualActiveId !== null;
+  }
+
+  public getQueueLength(): number {
+    return this.queue.length;
+  }
+
+  public getActive(): VoiceQueueEntry | null {
+    return this.active;
+  }
+
+  public findLiveBySenderOrHash(senderId?: string, hash?: number): QueuedLiveTask | null {
+    const match = (entry: VoiceQueueEntry): entry is QueuedLiveTask => {
+      if (entry.kind !== 'live') return false;
+      if (hash !== undefined && entry.hash === hash) return true;
+      if (senderId && entry.senderId === senderId) return true;
+      return false;
+    };
+    if (this.active && match(this.active)) return this.active;
+    for (const q of this.queue) {
+      if (match(q)) return q;
+    }
+    return null;
+  }
+
+  public enqueueClip(task: Omit<QueuedClipTask, 'kind'>): boolean {
+    if (this.manualActiveId === task.id) return false;
+    if (this.active?.kind === 'clip' && this.active.id === task.id) return false;
+    if (this.queue.some((q) => q.kind === 'clip' && q.id === task.id)) return false;
+
+    const entry: QueuedClipTask = { kind: 'clip', ...task };
+    this.queue.push(entry);
+    this.pump();
+    return true;
+  }
+
+  public completeClip(id: string): void {
+    if (this.manualActiveId === id) {
+      this.manualActiveId = null;
+      this.pump();
+      return;
+    }
+    if (this.active?.kind === 'clip' && this.active.id === id) {
+      this.active = null;
+      this.pump();
+    }
+  }
+
+  public startManualClip(id: string): void {
+    // User tapped play on a clip: pause any auto-playing queue head gracefully
+    // by removing that same clip from waiting queue and marking manual lock.
+    this.queue = this.queue.filter((q) => !(q.kind === 'clip' && q.id === id));
+    this.clearTimers();
+    if (this.active?.kind === 'live') {
+      // Preserve active live? Manual click stops active audio via caller;
+      // finalize current live cleanly so queue does not stick.
+      const prev = this.active;
+      this.active = null;
+      this.callbacks.onEndLive(prev);
+    } else {
+      this.active = null;
+    }
+    this.manualActiveId = id;
+  }
+
+  public stopManualClip(): void {
+    this.manualActiveId = null;
+    this.pump();
+  }
+
+  public startLive(info: LiveSessionInfo): QueuedLiveTask {
+    const hash = liveSessionHash(info.sessionId);
+    // Dedup reconnect re-emits for the exact same liveSessionId
+    if (
+      this.active?.kind === 'live' &&
+      this.active.sessionId === info.sessionId
+    ) {
+      this.active.stopped = false;
+      this.active.sampleRate = info.sampleRate;
+      this.resetStallWatchdog();
+      return this.active;
+    }
+    const existing = this.queue.find(
+      (q): q is QueuedLiveTask => q.kind === 'live' && q.sessionId === info.sessionId
+    );
+    if (existing) {
+      existing.stopped = false;
+      existing.sampleRate = info.sampleRate;
+      return existing;
+    }
+
+    const session: QueuedLiveTask = {
+      ...info,
+      kind: 'live',
+      hash,
+      stopped: false,
+      lastSeq: 0,
+      chunks: [],
+    };
+    this.queue.push(session);
+    this.pump();
+    return session;
+  }
+
+  public pushLiveChunk(
+    pcm: Int16Array,
+    seq: number,
+    match: { sessionId?: string; hash?: number; senderId?: string }
+  ): boolean {
+    let target: QueuedLiveTask | undefined;
+    if (this.active?.kind === 'live' && this.matchesLive(this.active, match)) {
+      target = this.active;
+    } else {
+      target = this.queue.find(
+        (q): q is QueuedLiveTask => q.kind === 'live' && this.matchesLive(q, match)
+      );
+    }
+    if (!target) return false;
+    if (!shouldAcceptLiveSeq(seq, target.lastSeq)) return false;
+    if (seq > 0) target.lastSeq = seq;
+
+    if (target === this.active) {
+      this.resetStallWatchdog();
+      this.callbacks.onPlayLiveChunk(pcm, seq, target.sampleRate);
+    } else {
+      if (target.chunks.length >= MAX_BUFFERED_LIVE_CHUNKS) {
+        target.chunks.shift();
+      }
+      target.chunks.push({ pcm, seq });
+    }
+    return true;
+  }
+
+  public stopLive(match: { sessionId?: string; senderId?: string }): void {
+    const matching: QueuedLiveTask[] = [];
+    if (this.active?.kind === 'live' && this.matchesLive(this.active, match)) {
+      matching.push(this.active);
+    }
+    for (const q of this.queue) {
+      if (q.kind === 'live' && this.matchesLive(q, match)) {
+        matching.push(q);
+      }
+    }
+    for (const session of matching) {
+      session.stopped = true;
+      if (session === this.active) {
+        this.scheduleLiveCompletion(session);
+      }
+    }
+  }
+
+  public removeClip(id: string): void {
+    this.queue = this.queue.filter((q) => !(q.kind === 'clip' && q.id === id));
+    if (this.active?.kind === 'clip' && this.active.id === id) {
+      this.active = null;
+      this.pump();
+    }
+    if (this.manualActiveId === id) {
+      this.manualActiveId = null;
+      this.pump();
+    }
+  }
+
+  public reset(): void {
+    this.clearTimers();
+    this.queue = [];
+    if (this.active?.kind === 'live') {
+      const prev = this.active;
+      this.active = null;
+      this.callbacks.onEndLive(prev);
+    } else {
+      this.active = null;
+    }
+    this.manualActiveId = null;
+  }
+
+  private matchesLive(
+    entry: QueuedLiveTask,
+    match: { sessionId?: string; hash?: number; senderId?: string }
+  ): boolean {
+    if (match.sessionId && entry.sessionId === match.sessionId) return true;
+    if (match.hash !== undefined && entry.hash === match.hash) return true;
+    if (
+      !match.sessionId &&
+      match.hash === undefined &&
+      match.senderId &&
+      entry.senderId === match.senderId
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private resetStallWatchdog(): void {
+    if (this.stallTimer !== null) {
+      this.clearTimer(this.stallTimer);
+      this.stallTimer = null;
+    }
+    const current = this.active;
+    if (!current || current.kind !== 'live') return;
+    this.stallTimer = this.setTimer(() => {
+      this.stallTimer = null;
+      if (this.active === current) {
+        current.stopped = true;
+        this.scheduleLiveCompletion(current);
+      }
+    }, LIVE_STALL_TIMEOUT_MS);
+  }
+
+  private scheduleLiveCompletion(session: QueuedLiveTask): void {
+    if (this.finishTimer !== null) {
+      this.clearTimer(this.finishTimer);
+      this.finishTimer = null;
+    }
+    if (this.stallTimer !== null) {
+      this.clearTimer(this.stallTimer);
+      this.stallTimer = null;
+    }
+    const waitMs = Math.max(20, this.callbacks.getLiveRemainingMs());
+    this.finishTimer = this.setTimer(() => {
+      this.finishTimer = null;
+      if (this.active !== session) return;
+      this.active = null;
+      this.callbacks.onEndLive(session);
+      this.pump();
+    }, waitMs);
+  }
+
+  private pump(): void {
+    if (this.active !== null || this.manualActiveId !== null) return;
+    const next = this.queue.shift();
+    if (!next) return;
+
+    this.active = next;
+    if (next.kind === 'clip') {
+      this.callbacks.onStartClip(next);
+      return;
+    }
+
+    // Live session promoted from queue: notify UI, reset audio buffer,
+    // flush any chunks accumulated while waiting, and either drain or wait.
+    this.callbacks.onStartLive(next);
+    if (next.chunks.length > 0) {
+      const buffered = next.chunks.splice(0, next.chunks.length);
+      for (const c of buffered) {
+        this.callbacks.onPlayLiveChunk(c.pcm, c.seq, next.sampleRate);
+      }
+    }
+    if (next.stopped) {
+      this.scheduleLiveCompletion(next);
+    } else {
+      this.resetStallWatchdog();
+    }
+  }
+}

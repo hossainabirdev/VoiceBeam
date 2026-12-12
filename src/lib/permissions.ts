@@ -251,11 +251,20 @@ export async function checkAllPermissions(
       // native plugin unavailable
     }
 
-    // Also verify WebView microphone status if native didn't report granted
+    // Preserve granted hint if WebView permissions API reports 'prompt' (Safari/WKWebView/Android quirk)
     if (result.microphone === 'prompt' && navigator.permissions?.query) {
       try {
         const micStatus = await navigator.permissions.query({ name: 'microphone' as PermissionName });
         result.microphone = normalizeNativeState(micStatus.state);
+      } catch {
+        // ignore
+      }
+    }
+    if (result.microphone === 'prompt') {
+      try {
+        if (localStorage.getItem(MIC_GRANTED_HINT_KEY) === '1') {
+          result.microphone = 'granted';
+        }
       } catch {
         // ignore
       }
@@ -277,29 +286,34 @@ export async function checkAllPermissions(
     result.notifications = 'unsupported';
   }
 
+  let micHintGranted = false;
+  try {
+    micHintGranted = localStorage.getItem(MIC_GRANTED_HINT_KEY) === '1';
+  } catch {
+    micHintGranted = false;
+  }
+
   if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
     try {
       const micStatus = await navigator.permissions.query({ name: 'microphone' as PermissionName });
       if (micStatus.state === 'granted') result.microphone = 'granted';
-      else if (micStatus.state === 'denied') result.microphone = 'denied';
-      else result.microphone = 'prompt';
-    } catch {
-      try {
-        if (localStorage.getItem(MIC_GRANTED_HINT_KEY) === '1') {
-          result.microphone = 'granted';
+      else if (micStatus.state === 'denied') {
+        result.microphone = 'denied';
+        try {
+          localStorage.removeItem(MIC_GRANTED_HINT_KEY);
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
+      } else {
+        result.microphone = micHintGranted ? 'granted' : 'prompt';
       }
-    }
-  } else {
-    try {
-      if (localStorage.getItem(MIC_GRANTED_HINT_KEY) === '1') {
+    } catch {
+      if (micHintGranted) {
         result.microphone = 'granted';
       }
-    } catch {
-      // ignore
     }
+  } else if (micHintGranted) {
+    result.microphone = 'granted';
   }
 
   for (const id of UNQUERYABLE_PERMISSION_IDS) {
@@ -340,19 +354,15 @@ export async function requestPermissionStep(
         const nativeRes = await VoiceBeamNative.requestPermission({ id: 'microphone' });
         const mapped = normalizeNativeState(nativeRes?.state);
         if (mapped === 'granted') {
-          localStorage.setItem(MIC_GRANTED_HINT_KEY, '1');
+          try {
+            localStorage.setItem(MIC_GRANTED_HINT_KEY, '1');
+          } catch {
+            // ignore
+          }
         }
         return { state: mapped, settingsOpened: false };
       } catch {
-        // fallback to getUserMedia prompt only if native bridge is unavailable
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach((t) => t.stop());
-        localStorage.setItem(MIC_GRANTED_HINT_KEY, '1');
-        return { state: 'granted', settingsOpened: false };
-      } catch {
-        return { state: 'prompt', settingsOpened: false };
+        return { state: 'prompt', settingsOpened: false, webHelp: def?.webInstructions };
       }
     }
 
