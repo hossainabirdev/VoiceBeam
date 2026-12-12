@@ -111,11 +111,25 @@
   }
 }
 
-/* Keyboard focus must always be visible (desktop PWA / switch access). */
-:focus-visible {
+/* Keyboard focus must always be visible (desktop PWA / switch access).
+   Text inputs are excluded: they carry their own border / focus-within ring,
+   and an offset outline on top of that reads as a double border. */
+:focus-visible:not(input):not(textarea):not(select) {
   outline: 2px solid #f97316;
   outline-offset: 2px;
   border-radius: 6px;
+}
+
+/* Bare inner input inside a bordered wrapper (Find bar, Auth @ box):
+   the wrapper owns the only border + focus ring. */
+.vb-bare-input,
+.vb-bare-input:focus,
+.vb-bare-input:focus-visible {
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  -webkit-appearance: none;
+  appearance: none;
 }
 
 /* Narrow-phone safety: nothing may widen the page past the viewport. */

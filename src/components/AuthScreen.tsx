@@ -158,7 +158,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   maxLength={20}
                   autoComplete="username"
                   placeholder="USER_01"
-                  className="w-full min-w-0 min-h-[44px] bg-transparent px-2 py-2 font-mono text-sm font-semibold text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus-visible:outline-none"
+                  className="w-full min-w-0 min-h-[44px] vb-bare-input border-0 bg-transparent px-2 py-2 font-mono text-sm shadow-none ring-0 outline-none font-semibold text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus-visible:outline-none"
                 />
               </div>
             </div>
