@@ -4,8 +4,8 @@
         android:shortcutId="open_voicebeam"
         android:enabled="true"
         android:icon="@mipmap/ic_launcher"
-        android:shortcutShortLabel="Open"
-        android:shortcutLongLabel="Open VoiceBeam">
+        android:shortcutShortLabel="@string/shortcut_open_short"
+        android:shortcutLongLabel="@string/shortcut_open_long">
         <intent
             android:action="android.intent.action.VIEW"
             android:targetPackage="dev.hossainabir.voicebeam"
@@ -16,8 +16,8 @@
         android:shortcutId="open_settings"
         android:enabled="true"
         android:icon="@mipmap/ic_launcher"
-        android:shortcutShortLabel="Settings"
-        android:shortcutLongLabel="VoiceBeam Settings">
+        android:shortcutShortLabel="@string/shortcut_settings_short"
+        android:shortcutLongLabel="@string/shortcut_settings_long">
         <intent
             android:action="android.intent.action.VIEW"
             android:targetPackage="dev.hossainabir.voicebeam"
