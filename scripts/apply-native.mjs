@@ -58,6 +58,54 @@ if (fs.existsSync(androidTarget)) {
       console.log('firebase-messaging already present in app/build.gradle.');
     }
   }
+
+  // Release build: signing from environment (CI secrets) + R8 minify.
+  // android/ is generated fresh in CI, so the signing config cannot be
+  // committed in build.gradle — it is injected here, idempotently.
+  // Env: KEYSTORE_PATH, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD.
+  // Local debug builds without env vars are untouched.
+  const proguardSrc = path.join(rootDir, 'native/android/app/proguard-rules.pro');
+  const proguardDest = path.join(androidTarget, 'app/proguard-rules.pro');
+  if (fs.existsSync(proguardSrc)) {
+    fs.copyFileSync(proguardSrc, proguardDest);
+    console.log('Copied proguard-rules.pro (R8 keep rules).');
+  }
+  if (fs.existsSync(appBuildGradle)) {
+    let gradle = fs.readFileSync(appBuildGradle, 'utf8');
+    if (!gradle.includes('voicebeam-release-signing')) {
+      const signingBlock = `
+    // voicebeam-release-signing (injected by apply-native.mjs)
+    signingConfigs {
+        release {
+            storeFile file(System.getenv('KEYSTORE_PATH') ?: 'voicebeam-release.keystore')
+            storePassword System.getenv('KEYSTORE_PASSWORD')
+            keyAlias System.getenv('KEY_ALIAS')
+            keyPassword System.getenv('KEY_PASSWORD')
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+`;
+      // Insert before the closing brace of the android { } block:
+      // Capacitor's template ends android{} right before dependencies{}.
+      const depIdx = gradle.indexOf('\ndependencies {');
+      if (depIdx !== -1) {
+        const before = gradle.slice(0, depIdx);
+        const closeIdx = before.lastIndexOf('}');
+        gradle = before.slice(0, closeIdx) + signingBlock + before.slice(closeIdx) + gradle.slice(depIdx);
+        fs.writeFileSync(appBuildGradle, gradle);
+        console.log('Injected release signing + R8 config into app/build.gradle.');
+      } else {
+        console.log('WARNING: dependencies block not found; release signing NOT injected.');
+      }
+    }
+  }
 } else {
   console.log('Skipped Android (run "npx cap add android" first).');
 }
