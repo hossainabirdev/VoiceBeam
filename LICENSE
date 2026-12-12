@@ -1,52 +1,98 @@
 VoiceBeam Proprietary License
+==============================
 
-Copyright © 2026 Abir Hossain. All Rights Reserved.
+Copyright (c) 2026 Abir Hossain. All Rights Reserved.
 
-This software, including its source code, design, assets, name and
-documentation (the "Software"), is the proprietary property of
-Abir Hossain (the "Author"). No rights are granted except as
-expressly stated below. This is NOT an open-source license
-(not MIT, not Apache, not GPL, not any other open-source license).
+VoiceBeam -- including its source code, object code, design, user
+interface, name, logo, branding, icons, ring tones, audio assets,
+documentation, and all other materials in this repository and in any
+official release (collectively, the "Software") -- is the proprietary
+property of Abir Hossain (the "Author"). All rights are reserved.
 
-1. PERMITTED USE
-   - You may view the source code for personal learning and
-     evaluation purposes only.
-   - You may download and use the official releases of VoiceBeam
-     for personal, non-commercial use.
+This is NOT an open-source license. It is not MIT, Apache, GPL, BSD,
+or any other open-source or free-software license, and no rights are
+granted under any such license. The Software is protected under the
+Copyright Act, 2000 (Bangladesh), as amended, the Berne Convention
+for the Protection of Literary and Artistic Works, and the copyright
+laws of other applicable jurisdictions. Copyright subsists from the
+moment of creation; no registration or copyright notice is required
+for protection, and the absence of a notice on any copy does not
+place the Software in the public domain.
+
+1. LIMITED PERMITTED USE
+   Subject to this License, you may only:
+   - View the source code in this repository for personal learning
+     and evaluation purposes.
+   - Download and use the official releases of VoiceBeam, as
+     published by the Author, for personal, non-commercial use.
+   - Fork this repository on GitHub solely to propose changes back
+     to the Author (for example, a pull request). No other use of a
+     fork is permitted.
 
 2. PROHIBITED WITHOUT PRIOR WRITTEN PERMISSION
-   Without the prior written permission of Abir Hossain, you may NOT:
-   - Use the Software, in whole or in part, for any commercial
-     purpose, including selling it, charging for access to it,
-     or using it in a paid product or service.
-   - Copy, redistribute, publish, sublicense, rent, lease or
-     transfer the Software or any part of it to any third party.
-   - Create derivative products or services based on the Software,
-     including modified, rebranded or white-labelled versions.
-   - Host, operate or offer the Software (or a modified version)
-     as a service for others.
-   - Use the name "VoiceBeam", its logo or branding in any product,
-     service or publication.
-   - Remove, alter or obscure any copyright, license or ownership
-     notices in the Software.
+   Without the prior written permission of Abir Hossain, you may NOT,
+   in whole or in part, directly or indirectly:
+   - Use the Software for any commercial purpose, including selling
+     it, charging for access to it, advertising against it, or using
+     it in or as part of any paid product or service.
+   - Copy, reproduce, redistribute, publish, sublicense, rent, lease,
+     lend, or otherwise transfer the Software or any part of it to
+     any third party, on any platform or medium.
+   - Modify, adapt, translate, port, or rewrite the Software -- in
+     any programming language, framework, or technology -- or create
+     any derivative work, clone, rebranded or white-labelled version,
+     or product or service based on the Software, its design, or its
+     distinctive features and implementation.
+   - Host, deploy, operate, or offer the Software (or any modified,
+     rewritten, or derivative version of it) as a service, website,
+     app, or backend for yourself or for others.
+   - Publish the Software, or any derivative of it, to any app store,
+     package registry, or download site.
+   - Use the name "VoiceBeam", its logo, icons, ring tones, or
+     branding in any product, service, publication, or domain name,
+     or in any way that suggests endorsement by the Author.
+   - Remove, alter, obscure, or circumvent any copyright notice,
+     license notice, attribution, or embedded copyright fingerprint
+     in the Software.
+   - Use the Software, its source code, or its assets to train,
+     fine-tune, or evaluate any machine-learning or artificial-
+     intelligence model, or to generate derivative code.
+   - Reverse engineer, decompile, or disassemble any official
+     release of the Software, except to the extent this restriction
+     is prohibited by applicable law.
 
 3. OWNERSHIP
-   All rights, title and interest in the Software remain the
-   exclusive property of Abir Hossain. Viewing or downloading the
-   Software does not transfer any ownership or intellectual
-   property rights.
+   All rights, title, and interest in and to the Software, including
+   all copyright and other intellectual-property rights, remain the
+   exclusive property of Abir Hossain. Viewing, downloading, or using
+   the Software does not transfer any ownership or intellectual-
+   property rights, and no license is granted by implication,
+   estoppel, or otherwise.
 
-4. NO WARRANTY
+4. ENFORCEMENT
+   Any use of the Software outside the limited permission in
+   Section 1 is copyright infringement. The Author reserves all
+   rights and remedies available under the Copyright Act, 2000
+   (Bangladesh), as amended, and any other applicable law, including
+   seeking injunctive relief, damages, and account of profits, and
+   issuing takedown notices (including under the DMCA and equivalent
+   procedures) against infringing copies, forks, re-uploads,
+   rebranded versions, and hosted services. Embedded copyright
+   fingerprints and notices in the Software may be used as evidence
+   of origin and ownership.
+
+5. NO WARRANTY
    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
    EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
-   OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+   OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND
    NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
-   CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM THE USE OF THE
+   CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE USE OF THE
    SOFTWARE.
 
-5. PERMISSION REQUESTS
-   For commercial use, redistribution, derivative work, hosting or
-   any other permission, contact the Author:
-   GitHub: https://github.com/hossainabirdev
+6. PERMISSION REQUESTS
+   For commercial use, redistribution, modification, hosting, or any
+   other permission, contact the Author before use:
+   Abir Hossain -- GitHub: https://github.com/hossainabirdev
+   Permission is effective only if granted in writing by the Author.
 
-© 2026 Abir Hossain. All Rights Reserved.
+(c) 2026 Abir Hossain. All Rights Reserved.
