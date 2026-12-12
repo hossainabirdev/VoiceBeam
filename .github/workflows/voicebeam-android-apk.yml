@@ -80,6 +80,12 @@ jobs:
           npm run lint
           npm run check:worker
 
+      # Automated unit tests (audio DSP, offline queue, live frames,
+      # ring tones). Zero extra deps: node:test via tsx. A failure here
+      # stops the APK build before Gradle even starts.
+      - name: Run automated tests
+        run: npm test
+
       - name: Build web app
         run: npm run build
 

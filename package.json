@@ -16,7 +16,8 @@
     "deploy": "vite build && wrangler deploy",
     "cap:sync": "npm run build && node scripts/apply-native.mjs && npx cap sync",
     "cap:android": "npx cap open android",
-    "cap:ios": "npx cap open ios"
+    "cap:ios": "npx cap open ios",
+    "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "@capacitor/android": "^9.1.1",
