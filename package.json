@@ -1,6 +1,8 @@
 {
   "name": "voicebeam",
   "private": true,
+  "license": "UNLICENSED",
+  "author": "Abir Hossain",
   "version": "1.0.0",
   "type": "module",
   "scripts": {

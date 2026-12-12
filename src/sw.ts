@@ -291,7 +291,7 @@ sw.addEventListener('push', (event: SWPushEvent) => {
             : isLive
               ? `${liveMode === 'ptt' ? 'Hold Speak' : 'Direct Mic'} live right now — Tap to listen`
               : isAlert
-                ? `Voice Alert (${durationSec}s) — Tap to play loudly`
+                ? `Voice Rec (${durationSec}s) — Tap to play loudly`
                 : `Voice clip (${durationSec}s) — Tap to hear now`,
           icon: '/pwa-192x192.png',
           badge: '/pwa-192x192.png',

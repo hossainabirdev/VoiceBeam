@@ -65,6 +65,38 @@ function softLimit(x: number): number {
   return Math.sign(x) * (0.75 + 0.25 * Math.tanh((ax - 0.75) / 0.25));
 }
 
+// Windowed-sinc resampling with a real anti-alias filter. The old
+// box-average downsampler had a weak stopband: energy above 8kHz
+// (sibilance, hiss) folded back into the voice band as harsh,
+// metallic aliasing. A Blackman-windowed sinc (cutoff 0.92 x output
+// Nyquist, +-16 input samples) removes that fold-back, so 16kHz
+// voice sounds clean instead of gritty — at the same file size.
+const SINC_HALF_TAPS = 16;
+
+function sincSample(
+  buf: Float32Array,
+  center: number,
+  cutoff: number
+): number {
+  let sum = 0;
+  let norm = 0;
+  const start = Math.max(0, Math.ceil(center - SINC_HALF_TAPS));
+  const end = Math.min(buf.length - 1, Math.floor(center + SINC_HALF_TAPS));
+  for (let j = start; j <= end; j++) {
+    const d = j - center;
+    const x = Math.PI * cutoff * d;
+    const sinc = Math.abs(x) < 1e-9 ? cutoff : Math.sin(x) / (Math.PI * d);
+    // Blackman window
+    const t = d / SINC_HALF_TAPS;
+    const win =
+      0.42 + 0.5 * Math.cos(Math.PI * t) + 0.08 * Math.cos(2 * Math.PI * t);
+    const w = sinc * win;
+    sum += buf[j] * w;
+    norm += w;
+  }
+  return norm !== 0 ? sum / norm : 0;
+}
+
 export function downsampleTo16kHz(
   input: Float32Array,
   inputSampleRate: number,
@@ -80,24 +112,198 @@ export function downsampleTo16kHz(
   }
 
   const ratio = inputSampleRate / TARGET_SAMPLE_RATE;
+  const cutoff = Math.min(1, 1 / ratio) * 0.92;
   const outputLength = Math.max(1, Math.floor(input.length / ratio));
   const out = new Int16Array(outputLength);
 
   for (let i = 0; i < outputLength; i++) {
-    const start = Math.floor(i * ratio);
-    const end = Math.min(input.length, Math.floor((i + 1) * ratio));
-    let sum = 0;
-    let count = 0;
-    for (let j = start; j < end; j++) {
-      sum += input[j];
-      count++;
-    }
-    const avg = count > 0 ? sum / count : 0;
-    const clamped = softLimit(avg * gain);
+    const v = sincSample(input, i * ratio, cutoff);
+    const clamped = softLimit(v * gain);
     out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
   }
 
   return out;
+}
+
+/**
+ * Stateful capture processor: one instance per recording session.
+ * Chain: 70Hz high-pass (rumble/DC/handling noise out) -> slow AGC
+ * (consistent voice level, no pumping; frozen in silence so room
+ * noise is not pumped up) -> windowed-sinc resample to 16kHz with
+ * filter history carried across chunks (no boundary artifacts).
+ * Browser autoGainControl is OFF when this runs: browser AGC + fixed
+ * sent gain + limiter stacked into audible pumping/squash.
+ */
+export class CaptureProcessor {
+  private readonly inputRate: number;
+  private readonly ratio: number;
+  private readonly cutoff: number;
+  private history = new Float32Array(0);
+  private phase = 0; // next output position within history+input stream
+  private hpPrevIn = 0;
+  private hpPrevOut = 0;
+  private readonly hpAlpha: number;
+  private agcGain = 1;
+  private agcInit = false;
+
+  constructor(inputSampleRate: number) {
+    this.inputRate = inputSampleRate;
+    this.ratio = inputSampleRate / TARGET_SAMPLE_RATE;
+    this.cutoff = Math.min(1, 1 / this.ratio) * 0.92;
+    // One-pole high-pass, fc ~= 70Hz
+    const rc = 1 / (2 * Math.PI * 70);
+    const dt = 1 / inputSampleRate;
+    this.hpAlpha = rc / (rc + dt);
+  }
+
+  /**
+   * @param input raw mic samples at input rate
+   * @param userGain sent-voice slider (0.5-3, default 1.8): scales the
+   *   AGC loudness target, so the slider still means "my voice louder/
+   *   softer" while AGC keeps different mics/rooms consistent.
+   */
+  process(input: Float32Array, userGain: number): Int16Array {
+    // High-pass
+    const hp = new Float32Array(input.length);
+    let prevIn = this.hpPrevIn;
+    let prevOut = this.hpPrevOut;
+    for (let i = 0; i < input.length; i++) {
+      const y = this.hpAlpha * (prevOut + input[i] - prevIn);
+      hp[i] = y;
+      prevIn = input[i];
+      prevOut = y;
+    }
+    this.hpPrevIn = prevIn;
+    this.hpPrevOut = prevOut;
+
+    // Slow AGC toward target RMS. Target scales with user slider:
+    // slider 1.8 (default) -> -19dBFS RMS voiced level.
+    let sumSq = 0;
+    for (let i = 0; i < hp.length; i++) sumSq += hp[i] * hp[i];
+    const rms = Math.sqrt(sumSq / Math.max(1, hp.length));
+    const targetRms = 0.112 * (userGain / 1.8); // -19dBFS at default
+    if (rms > 0.004) {
+      // Voiced frame only: adapt. Fast-ish attack on loud, slow release
+      // on quiet — no syllable pumping.
+      const desired = Math.max(0.25, Math.min(8, targetRms / rms));
+      if (!this.agcInit) {
+        this.agcGain = desired;
+        this.agcInit = true;
+      } else {
+        const coef = desired < this.agcGain ? 0.35 : 0.06;
+        this.agcGain += (desired - this.agcGain) * coef;
+      }
+    }
+    const gain = this.agcGain;
+
+    if (this.inputRate === TARGET_SAMPLE_RATE) {
+      const out = new Int16Array(hp.length);
+      for (let i = 0; i < hp.length; i++) {
+        const s = softLimit(hp[i] * gain);
+        out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      return out;
+    }
+
+    // Resample with history so the sinc filter sees across chunk edges.
+    const buf = new Float32Array(this.history.length + hp.length);
+    buf.set(this.history, 0);
+    buf.set(hp, this.history.length);
+
+    const outSamples: number[] = [];
+    let pos = this.phase;
+    // Only emit outputs whose full filter window is available; the
+    // tail waits for the next chunk (adds <0.4ms, inaudible).
+    while (pos + SINC_HALF_TAPS < buf.length) {
+      const v = sincSample(buf, pos, this.cutoff);
+      const s = softLimit(v * gain);
+      outSamples.push(s < 0 ? s * 0x8000 : s * 0x7fff);
+      pos += this.ratio;
+    }
+    // Keep un-consumed tail + filter history for the next chunk.
+    const keepFrom = Math.max(0, Math.floor(pos) - SINC_HALF_TAPS);
+    this.history = buf.slice(keepFrom);
+    this.phase = pos - keepFrom;
+    return Int16Array.from(outSamples);
+  }
+}
+
+/**
+ * Clip loudness consistency: measure voiced RMS, gain the whole clip
+ * to a fixed target (-18dBFS RMS) with a soft peak ceiling, and trim
+ * leading/trailing silence (120ms pad kept). Every clip arrives at
+ * the same perceived loudness regardless of mic distance, and starts
+ * speaking immediately instead of after dead air.
+ */
+export function normalizeClipChunks(chunks: Int16Array[]): Int16Array[] {
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  if (total === 0) return chunks;
+  const merged = new Int16Array(total);
+  let p = 0;
+  for (const c of chunks) {
+    merged.set(c, p);
+    p += c.length;
+  }
+
+  // Voiced-frame RMS (10ms frames above -45dBFS)
+  const frame = 160;
+  let voicedSq = 0;
+  let voicedCount = 0;
+  let peak = 0;
+  for (let f = 0; f + frame <= total; f += frame) {
+    let sq = 0;
+    for (let i = f; i < f + frame; i++) {
+      const v = merged[i] / 32768;
+      sq += v * v;
+      const a = Math.abs(v);
+      if (a > peak) peak = a;
+    }
+    const frameRms = Math.sqrt(sq / frame);
+    if (frameRms > 0.0056) {
+      voicedSq += sq;
+      voicedCount += frame;
+    }
+  }
+  if (voicedCount === 0) return chunks;
+  const voicedRms = Math.sqrt(voicedSq / voicedCount);
+  const targetRms = 0.126; // -18dBFS
+  let gain = targetRms / voicedRms;
+  gain = Math.max(0.4, Math.min(4, gain));
+  // Peak ceiling -1dB: if gain would push peaks over, back off; the
+  // soft limiter below catches the rest smoothly.
+  if (peak * gain > 0.89) gain = Math.max(0.4, 0.89 / peak);
+
+  // Trim silence: first/last frame above -42dBFS, keep 120ms pad.
+  const thresh = 0.008;
+  let first = 0;
+  let last = total;
+  outer: for (let f = 0; f + frame <= total; f += frame) {
+    for (let i = f; i < f + frame; i++) {
+      if (Math.abs(merged[i]) / 32768 > thresh) {
+        first = f;
+        break outer;
+      }
+    }
+  }
+  outer2: for (let f = total - frame; f >= 0; f -= frame) {
+    for (let i = f; i < f + frame; i++) {
+      if (Math.abs(merged[i]) / 32768 > thresh) {
+        last = f + frame;
+        break outer2;
+      }
+    }
+  }
+  const pad = 1920; // 120ms at 16kHz
+  const start = Math.max(0, first - pad);
+  const end = Math.min(total, last + pad);
+
+  const out = new Int16Array(Math.max(1, end - start));
+  for (let i = start; i < end; i++) {
+    const s = softLimit((merged[i] / 32768) * gain);
+    out[i - start] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return [out];
 }
 
 export function int16ToBase64(samples: Int16Array): string {
@@ -242,7 +448,7 @@ export function createTestVoiceWavBase64(sampleRate = 16000): string {
 export class VoiceAudioEngine {
   private ctx: AudioContext | null = null;
   private outputBoostNode: GainNode | null = null;
-  private currentBoost = 3.0;
+  private receivedVolumePercent = 85;
   private nextPlayTime = 0;
   private keepAliveAudio: HTMLAudioElement | null = null;
   private backgroundStandby = false;
@@ -250,6 +456,12 @@ export class VoiceAudioEngine {
   private activePlaybackEl: HTMLAudioElement | null = null;
   private activeBufferSource: AudioBufferSourceNode | null = null;
   private progressTimer: number | null = null;
+  // Adaptive live jitter buffer: start low (90ms) for low latency,
+  // grow only when underruns prove the network needs it (max 240ms),
+  // decay back down when stable. Fixed 180ms was safe but laggy.
+  private jitterTargetSec = 0.09;
+  private stableChunks = 0;
+  private lastLiveBuffer: AudioBuffer | null = null;
 
   private cancelIdleSuspend(): void {
     if (this.idleSuspendTimer !== null) {
@@ -296,11 +508,13 @@ export class VoiceAudioEngine {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new AudioCtx();
+      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
 
-      // Loud speaker boost chain: Gain (configurable up to 3.5x) -> DynamicsCompressor limiter -> destination
+      // Received-volume chain: user % (0-100) -> gain -> compressor limiter.
+      // Playback also follows the phone's own media volume, so lowering
+      // phone volume lowers VoiceBeam too — same in PWA and APK web layer.
       const gain = this.ctx.createGain();
-      gain.gain.value = this.currentBoost;
+      gain.gain.value = this.volumeGain();
 
       const compressor = this.ctx.createDynamicsCompressor();
       compressor.threshold.value = -12;
@@ -319,11 +533,16 @@ export class VoiceAudioEngine {
     return this.ctx;
   }
 
-  public setLoudnessBoost(boostFactor: number): void {
-    const clamped = Math.max(1, Math.min(3.5, boostFactor));
-    this.currentBoost = clamped;
+  private volumeGain(percent = this.receivedVolumePercent): number {
+    // Normal level only: gain = user % of the phone's own volume.
+    // No extra boost/loudness enhancement in foreground/web playback.
+    return Math.max(0, Math.min(100, percent)) / 100;
+  }
+
+  public setReceivedVolume(percent: number): void {
+    this.receivedVolumePercent = Math.max(0, Math.min(100, Math.round(percent)));
     if (this.outputBoostNode && this.ctx) {
-      this.outputBoostNode.gain.setValueAtTime(clamped, this.ctx.currentTime);
+      this.outputBoostNode.gain.setValueAtTime(this.volumeGain(), this.ctx.currentTime);
     }
   }
 
@@ -510,6 +729,13 @@ export class VoiceAudioEngine {
       const ctx = await this.unlockContext();
       if (ctx.state !== 'running') return false;
       const base = ctx.currentTime;
+      // Emergency stays loud: at least 90% level even if the user slider
+      // is low, then the user's own level is restored.
+      if (this.outputBoostNode) {
+        const emergencyGain = this.volumeGain(Math.max(this.receivedVolumePercent, 90));
+        this.outputBoostNode.gain.setValueAtTime(emergencyGain, base);
+        this.outputBoostNode.gain.setValueAtTime(this.volumeGain(), base + 2.6);
+      }
       for (let rep = 0; rep < 4; rep++) {
         const t0 = base + rep * 0.62;
         for (const [freq, off] of [
@@ -679,15 +905,44 @@ export class VoiceAudioEngine {
     }
 
     const now = ctx.currentTime;
-    // Jitter buffer: keep ~180ms of audio queued ahead so network timing
-    // wobble (the old 35ms buffer) does not open audible gaps/crackle.
-    // On underrun, re-buffer instead of playing immediately at the edge.
-    if (this.nextPlayTime < now + 0.02) {
-      this.nextPlayTime = now + 0.18;
-    } else if (this.nextPlayTime > now + 0.9) {
+    // Adaptive jitter buffer: start at 90ms (low latency), grow only
+    // on underrun (max 240ms), decay toward 70ms when stable. The old
+    // fixed 180ms never crackled but always lagged.
+    if (this.nextPlayTime > now + 0.6) {
       // Latency ran away (long stall then burst): drop this chunk to
       // pull playback back near real time instead of lagging seconds.
       return;
+    }
+    if (this.nextPlayTime < now + 0.01) {
+      // Underrun (or first chunk): network needs more cushion.
+      if (this.nextPlayTime > 0) {
+        this.jitterTargetSec = Math.min(0.24, this.jitterTargetSec + 0.04);
+        // Packet-loss concealment: replay the last chunk faded out
+        // into the gap instead of a hard silence hole.
+        if (this.lastLiveBuffer) {
+          const plc = ctx.createBufferSource();
+          plc.buffer = this.lastLiveBuffer;
+          const plcGain = ctx.createGain();
+          const plcStart = Math.max(now, this.nextPlayTime);
+          plcGain.gain.setValueAtTime(0.55, plcStart);
+          plcGain.gain.linearRampToValueAtTime(
+            0,
+            plcStart + this.lastLiveBuffer.duration
+          );
+          plc.connect(plcGain);
+          plcGain.connect(this.outputBoostNode || ctx.destination);
+          plc.start(plcStart);
+        }
+      }
+      this.stableChunks = 0;
+      this.nextPlayTime = now + this.jitterTargetSec;
+    } else {
+      this.stableChunks++;
+      if (this.stableChunks > 100) {
+        // ~3s stable: cautiously shrink toward 70ms floor.
+        this.jitterTargetSec = Math.max(0.07, this.jitterTargetSec - 0.01);
+        this.stableChunks = 0;
+      }
     }
 
     const source = ctx.createBufferSource();
@@ -706,10 +961,14 @@ export class VoiceAudioEngine {
 
     source.start(startAt);
     this.nextPlayTime += buffer.duration;
+    this.lastLiveBuffer = buffer;
   }
 
   public resetLiveBuffer(): void {
     this.nextPlayTime = 0;
+    this.jitterTargetSec = 0.09;
+    this.stableChunks = 0;
+    this.lastLiveBuffer = null;
     this.scheduleIdleSuspend();
   }
 
@@ -743,7 +1002,7 @@ export class VoiceAudioEngine {
           if (a > peak) peak = a;
         }
         const makeup = ctx.createGain();
-        makeup.gain.value = peak > 0.02 ? Math.max(1, Math.min(4, 0.9 / peak)) : 1;
+        makeup.gain.value = peak > 0.02 ? Math.max(1, Math.min(1.5, 0.7 / peak)) : 1;
         src.connect(makeup);
         makeup.connect(this.outputBoostNode || ctx.destination);
         this.activeBufferSource = src;
@@ -776,7 +1035,7 @@ export class VoiceAudioEngine {
     }
 
     const audio = new Audio(url);
-    audio.volume = 1.0;
+    audio.volume = Math.max(0, Math.min(1, this.receivedVolumePercent / 100));
     audio.setAttribute('playsinline', 'true');
     this.activePlaybackEl = audio;
 

@@ -55,8 +55,8 @@ interface SettingsModalProps {
   channelCode: string;
   theme: ThemeMode;
   onSetTheme: (mode: ThemeMode) => void;
-  boostLevel: number;
-  onChangeBoost: (lvl: number) => void;
+  receivedVolume: number;
+  onChangeReceivedVolume: (lvl: number) => void;
   sentGain: number;
   onChangeSentGain: (gain: number) => void;
   audioArmed: boolean;
@@ -126,8 +126,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   channelCode,
   theme,
   onSetTheme,
-  boostLevel,
-  onChangeBoost,
+  receivedVolume,
+  onChangeReceivedVolume,
   sentGain,
   onChangeSentGain,
   audioArmed,
@@ -710,9 +710,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="text-sm font-semibold">Loudness Boost</p>
+                    <p className="text-sm font-semibold">Received Voice Volume</p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      Amplifies incoming voice audio on device speakers
+                      How loud incoming voice and rings are. Works together with your phone volume, open or closed.
                     </p>
                   </div>
                   <button
@@ -726,16 +726,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="flex items-center gap-2.5">
                   <input
                     type="range"
-                    min={1}
-                    max={3.5}
-                    step={0.1}
-                    value={boostLevel}
-                    onChange={(e) => onChangeBoost(Number(e.target.value))}
-                    aria-label="Received voice loudness boost"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={receivedVolume}
+                    onChange={(e) => onChangeReceivedVolume(Number(e.target.value))}
+                    aria-label="Received voice volume"
                     className="flex-1 min-w-0 accent-orange-500 cursor-pointer"
                   />
                   <span className="font-mono text-xs font-semibold text-orange-600 dark:text-orange-400 w-10 text-right shrink-0">
-                    {boostLevel.toFixed(1)}x
+                    {receivedVolume}%
                   </span>
                 </div>
               </div>

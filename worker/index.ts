@@ -839,6 +839,13 @@ export class VoiceRelayDO extends DurableObject<Env> {
         count INTEGER NOT NULL,
         window_start INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS sent_dedupe (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        result_count INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS idx_mutes_user ON mutes(user_id, until_ts);
       CREATE INDEX IF NOT EXISTS idx_blocks_user ON blocks(blocker_id);
       CREATE INDEX IF NOT EXISTS idx_blocks_blocked ON blocks(blocked_id);
@@ -1880,6 +1887,30 @@ export class VoiceRelayDO extends DurableObject<Env> {
     if (row.count >= limit) return false;
     this.sql.exec('UPDATE rate_limits SET count = count + 1 WHERE key = ?', key);
     return true;
+  }
+
+  /** Offline-queue dedupe: a retried ring/panic with the same client id
+   *  must never blast twice. Returns stored result_count if seen. */
+  private dedupeSeen(id: string, userId: string): number | null {
+    if (!/^[a-zA-Z0-9_-]{6,64}$/.test(id)) return null;
+    const row = this.sql
+      .exec<{ user_id: string; result_count: number }>(
+        'SELECT user_id, result_count FROM sent_dedupe WHERE id = ?',
+        id
+      )
+      .toArray()[0];
+    if (!row || row.user_id !== userId) return null;
+    return row.result_count;
+  }
+
+  private dedupeRecord(id: string, userId: string, kind: string, resultCount = 0): void {
+    if (!/^[a-zA-Z0-9_-]{6,64}$/.test(id)) return;
+    const now = Date.now();
+    this.sql.exec(
+      'INSERT OR IGNORE INTO sent_dedupe (id, user_id, kind, result_count, created_at) VALUES (?, ?, ?, ?, ?)',
+      id, userId, kind, resultCount, now
+    );
+    this.sql.exec('DELETE FROM sent_dedupe WHERE created_at < ?', now - 24 * 60 * 60 * 1000);
   }
 
   /** Peek without counting: true when the window is already exhausted. */
@@ -3516,6 +3547,18 @@ export class VoiceRelayDO extends DurableObject<Env> {
           ? normalizeUserId(String(body.targetUserId)) || undefined
           : undefined;
 
+      // Offline-queue retry of an already-delivered clip: succeed
+      // immediately, before rate limits, so retries never duplicate
+      // or get throttled for a send that already landed.
+      if (typeof body.id === 'string' && /^[a-zA-Z0-9_-]{6,64}$/.test(body.id)) {
+        const already = this.sql
+          .exec<MessageRow>('SELECT * FROM messages WHERE id = ? AND sender_id = ?', body.id, account.user_id)
+          .toArray()[0];
+        if (already) {
+          return Response.json({ ok: true, message: this.rowToMessage(already), pushSent: 0, fcmSent: 0, deduped: true });
+        }
+      }
+
       // Personal inbox and channel/group: 12 voice clips per minute each.
       const voiceRateOk =
         cleanTargetType === 'direct'
@@ -3794,9 +3837,6 @@ export class VoiceRelayDO extends DurableObject<Env> {
     }
 
     if (pathname === '/api/voice/ping' && request.method === 'POST') {
-      if (!this.checkRateLimit(`ring:${account.user_id}`, 20, 60 * 1000)) {
-        return this.tooMany();
-      }
       const body = (await request.json().catch(() => ({}))) as {
         id?: string;
         channelCode?: string;
@@ -3877,6 +3917,15 @@ export class VoiceRelayDO extends DurableObject<Env> {
           ? body.id
           : `ring-${now}`;
       const isCancel = Boolean(body.cancel);
+
+      // Offline-queue retry: same client ring id already rang — do not
+      // ring again, and do not count it against the rate limit.
+      if (!isCancel && typeof body.id === 'string' && this.dedupeSeen(body.id, account.user_id) !== null) {
+        return Response.json({ ok: true, id: ringId, pushSent: 0, fcmSent: 0, toneId: cleanToneId, deduped: true });
+      }
+      if (!isCancel && !this.checkRateLimit(`ring:${account.user_id}`, 20, 60 * 1000)) {
+        return this.tooMany();
+      }
 
       if (isCancel) {
         this.recentRings = this.recentRings.filter((r) => r.id !== ringId && r.senderId !== account.user_id);
@@ -4032,6 +4081,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         }
       }
 
+      this.dedupeRecord(ringId, account.user_id, 'ring');
       return Response.json({ ok: true, id: ringId, pushSent, fcmSent, toneId: cleanToneId, busyReply });
     }
 
@@ -4040,6 +4090,17 @@ export class VoiceRelayDO extends DurableObject<Env> {
     // closed-app included. Overrides mute + quiet hours (that is its
     // purpose), respects blocks. Rate-limited 1 per 5 min.
     if (pathname === '/api/voice/panic' && request.method === 'POST') {
+      const panicBody = (await request.json().catch(() => ({}))) as { id?: string };
+      const panicClientId =
+        typeof panicBody.id === 'string' && /^[a-zA-Z0-9_-]{6,64}$/.test(panicBody.id)
+          ? panicBody.id
+          : '';
+      if (panicClientId) {
+        const seenCount = this.dedupeSeen(panicClientId, account.user_id);
+        if (seenCount !== null) {
+          return Response.json({ ok: true, id: panicClientId, recipients: seenCount, onlineDelivered: 0, pushSent: 0, fcmSent: 0, deduped: true });
+        }
+      }
       const recipientIds = this.getEmergencyContacts(account.user_id).filter(
         (id) => !this.isBlockedBy(id, account.user_id)
       );
@@ -4130,6 +4191,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         toneId: 'emergency',
       });
 
+      if (panicClientId) this.dedupeRecord(panicClientId, account.user_id, 'panic', recipientIds.length);
       return Response.json({
         ok: true,
         id: panicId,

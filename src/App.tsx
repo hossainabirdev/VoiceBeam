@@ -5,6 +5,7 @@ import {
   BellOff,
   BellRing,
   Check,
+  Clock,
   Download,
   Ear,
   Hash,
@@ -37,7 +38,14 @@ const PermissionWizard = React.lazy(() =>
 const SettingsModal = React.lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 );
-import { VoiceMessageRow } from './components/VoiceMessageRow';
+import { VoiceMessageRow, senderColor } from './components/VoiceMessageRow';
+import {
+  QUEUE_TTL_MS,
+  queueList,
+  queuePut,
+  queueRemove,
+  type QueuedSend,
+} from './lib/offlineQueue';
 import { useTheme } from './hooks/useTheme';
 import { useWebPush } from './hooks/useWebPush';
 import { apiFetch, apiFetchRetry } from './lib/api';
@@ -269,6 +277,7 @@ export default function App() {
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const [wakeLockError, setWakeLockError] = useState<string | null>(null);
   const [lastFcmSend, setLastFcmSend] = useState<LastFcmSendStatus | null>(null);
+  const [queuedSends, setQueuedSends] = useState<QueuedSend[]>([]);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [playProgress, setPlayProgress] = useState(0);
   const [pendingPlayId, setPendingPlayId] = useState<string | null>(() => {
@@ -363,6 +372,111 @@ export default function App() {
 
   const currentUserId = authUser?.userId || '';
   const currentDisplayName = authUser?.displayName || '';
+
+  // ---- Offline send queue -------------------------------------------
+  // Voice/ring/panic pressed offline are stored on-device and flushed
+  // automatically when connection returns. Panic goes first.
+  const queueFlushRef = useRef(false);
+  const refreshQueue = useCallback(async () => {
+    const uid = authUserRef.current?.userId;
+    if (!uid) { setQueuedSends([]); return []; }
+    const items = await queueList(uid);
+    setQueuedSends(items);
+    return items;
+  }, []);
+
+  const enqueueSend = useCallback(async (item: Omit<QueuedSend, 'ownerId'|'createdAt'|'expiresAt'|'attempts'|'nextAttemptAt'>) => {
+    const uid = authUserRef.current?.userId;
+    if (!uid) return false;
+    const now = Date.now();
+    await queuePut({ ...item, ownerId: uid, createdAt: now, expiresAt: now + QUEUE_TTL_MS, attempts: 0, nextAttemptAt: now });
+    await refreshQueue();
+    return true;
+  }, [refreshQueue]);
+
+  const cancelQueuedSend = useCallback(async (id: string) => {
+    await queueRemove(id);
+    await refreshQueue();
+  }, [refreshQueue]);
+
+  const flushQueue = useCallback(async () => {
+    if (queueFlushRef.current) return;
+    const uid = authUserRef.current?.userId;
+    if (!uid || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+    queueFlushRef.current = true;
+    try {
+      let items = await queueList(uid);
+      const now = Date.now();
+      for (const item of items) {
+        if (item.expiresAt <= now) {
+          await queueRemove(item.id);
+          setMicError(item.kind === 'panic'
+            ? 'Queued emergency alert expired after 24 hours and was removed.'
+            : `Queued ${item.kind} to ${item.targetLabel} expired after 24 hours and was removed.`);
+        }
+      }
+      items = (await queueList(uid))
+        .filter((i) => i.nextAttemptAt <= Date.now())
+        .sort((a, b) => (a.kind === 'panic' ? 0 : 1) - (b.kind === 'panic' ? 0 : 1) || a.createdAt - b.createdAt);
+      for (const item of items) {
+        if (authUserRef.current?.userId !== uid) break;
+        const endpoint = item.kind === 'voice' ? '/api/voice/send' : item.kind === 'ring' ? '/api/voice/ping' : '/api/voice/panic';
+        try {
+          const res = await apiFetch(endpoint, { method: 'POST', body: JSON.stringify(item.payload) });
+          const data = (await res.json().catch(() => ({}))) as { message?: VoiceMessage; error?: string; recipients?: number; pushSent?: number; fcmSent?: number };
+          if (res.status === 401) { setAuthUser(null); break; }
+          if (res.ok) {
+            await queueRemove(item.id);
+            if (item.kind === 'voice' && data.message && !autoClearRef.current) {
+              setMessages((prev) => prev.some((m) => m.id === data.message!.id) ? prev : [...prev, data.message!].slice(-50));
+            }
+            setRingSentNotice(item.kind === 'panic'
+              ? `Emergency alert sent to ${data.recipients ?? 0} emergency contacts`
+              : item.kind === 'ring' ? `Rang ${item.targetLabel}` : `Voice sent to ${item.targetLabel}`);
+            window.setTimeout(() => setRingSentNotice(null), 3500);
+            continue;
+          }
+          if (res.status === 429) {
+            // Rate limit applies at actual send time: wait, keep queued.
+            await queuePut({ ...item, attempts: item.attempts + 1, nextAttemptAt: Date.now() + 60_000 });
+            continue;
+          }
+          if (res.status >= 500) throw new Error('server');
+          // Permanent refusal (blocked / not friends / listen-only / no
+          // emergency contacts): drop with a clear note, never retry-loop.
+          await queueRemove(item.id);
+          setMicError(data.error || `Queued ${item.kind} to ${item.targetLabel} could not be sent.`);
+        } catch {
+          const attempts = item.attempts + 1;
+          const backoff = Math.min(5 * 60_000, 5_000 * 2 ** Math.min(attempts, 6));
+          await queuePut({ ...item, attempts, nextAttemptAt: Date.now() + backoff });
+          break; // connection still bad: stop, retry on next trigger
+        }
+      }
+    } finally {
+      queueFlushRef.current = false;
+      void refreshQueue();
+    }
+  }, [refreshQueue]);
+
+  useEffect(() => {
+    if (!authUserId) { setQueuedSends([]); return; }
+    void refreshQueue().then(() => flushQueue());
+    const onOnline = () => void flushQueue();
+    const onVisible = () => { if (document.visibilityState === 'visible') void flushQueue(); };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = window.setInterval(() => void flushQueue(), 15_000);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.clearInterval(timer);
+    };
+  }, [authUserId, refreshQueue, flushQueue]);
+
+  useEffect(() => {
+    if (wsStatus === 'connected') void flushQueue();
+  }, [wsStatus, flushQueue]);
 
   const {
     isSupported: pushSupported,
@@ -1750,6 +1864,16 @@ export default function App() {
         return;
       }
     }
+    // Direct Mic is live-only and cannot be queued. Offline, say so
+    // clearly and point to the queueable modes instead of failing silent.
+    if (
+      txModeRef.current === 'live' &&
+      ((typeof navigator !== 'undefined' && !navigator.onLine) ||
+        wsRef.current?.readyState !== WebSocket.OPEN)
+    ) {
+      setMicError('Direct Mic needs live connection. Use Hold Speak or Voice Rec — it will queue and send when net returns.');
+      return;
+    }
 
     recordingIntentRef.current = true;
 
@@ -1962,20 +2086,43 @@ export default function App() {
         ? crypto.randomUUID()
         : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
+    const voicePayload = {
+      id: msgId,
+      channelCode: routeChannel,
+      targetType: routeType,
+      targetUserId: routeTargetId,
+      durationMs: elapsedMs,
+      audioBase64,
+      kind: modeAtStop === 'note' ? 'voice' : 'live-archive',
+      waveform,
+    };
+    const queueThisVoice = async () => {
+      const queued = await enqueueSend({
+        id: msgId,
+        kind: 'voice',
+        payload: voicePayload,
+        targetLabel: routeType === 'direct' && routeTargetId ? `@${routeTargetId}` : `#${routeChannel}`,
+        targetType: routeType,
+        targetUserId: routeType === 'direct' ? routeTargetId : undefined,
+        channelCode: routeType === 'channel' ? routeChannel : undefined,
+        durationMs: elapsedMs,
+      });
+      if (queued) {
+        setRingSentNotice('No connection — voice saved, will send automatically when net returns.');
+        window.setTimeout(() => setRingSentNotice(null), 4000);
+      } else {
+        setMicError('Could not deliver voice clip. Check your internet connection.');
+      }
+    };
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await queueThisVoice();
+      return;
+    }
     setIsUploading(true);
     try {
       const res = await apiFetchRetry('/api/voice/send', {
         method: 'POST',
-        body: JSON.stringify({
-          id: msgId,
-          channelCode: routeChannel,
-          targetType: routeType,
-          targetUserId: routeTargetId,
-          durationMs: elapsedMs,
-          audioBase64,
-          kind: modeAtStop === 'note' ? 'voice' : 'live-archive',
-          waveform,
-        }),
+        body: JSON.stringify(voicePayload),
       });
       if (res.status === 401) {
         setAuthUser(null);
@@ -1988,6 +2135,10 @@ export default function App() {
         error?: string;
       };
       if (!res.ok) {
+        if (res.status >= 500 || res.status === 429) {
+          await queueThisVoice();
+          return;
+        }
         setMicError(data.error || 'Voice could not be sent.');
         return;
       }
@@ -2005,7 +2156,7 @@ export default function App() {
         });
       }
     } catch {
-      setMicError('Could not deliver voice clip. Check your internet connection.');
+      await queueThisVoice();
     } finally {
       setIsUploading(false);
     }
@@ -2385,10 +2536,29 @@ export default function App() {
   };
 
   const handlePanic = async (): Promise<{ ok: boolean; error?: string }> => {
+    const panicClientId =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `panic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const queuePanic = async () => {
+      await enqueueSend({
+        id: panicClientId,
+        kind: 'panic',
+        payload: { id: panicClientId },
+        targetLabel: 'Emergency contacts',
+        targetType: 'direct',
+      });
+      setRingSentNotice('No connection — emergency alert queued, will send first when net returns.');
+      window.setTimeout(() => setRingSentNotice(null), 5000);
+      return { ok: true };
+    };
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return queuePanic();
+    }
     try {
       const res = await apiFetch('/api/voice/panic', {
         method: 'POST',
-        body: '{}',
+        body: JSON.stringify({ id: panicClientId }),
       });
       const data = (await res.json()) as {
         recipients?: number;
@@ -2399,6 +2569,7 @@ export default function App() {
         code?: string;
       };
       if (!res.ok) {
+        if (res.status >= 500) return queuePanic();
         if (data.code === 'no_emergency_contacts') setSettingsOpen(true);
         setMicError(data.error || 'Emergency alert could not be sent.');
         return { ok: false, error: data.error };
@@ -2409,8 +2580,7 @@ export default function App() {
       window.setTimeout(() => setRingSentNotice(null), 4000);
       return { ok: true };
     } catch {
-      setMicError('Emergency alert could not be sent. Check your internet connection.');
-      return { ok: false, error: 'Network error' };
+      return queuePanic();
     }
   };
 
@@ -2756,17 +2926,43 @@ export default function App() {
       if (armed) setAudioArmed(true);
     }
 
+    const ringClientId =
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `ring-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const ringPayload = {
+      id: ringClientId,
+      channelCode: effectiveChannel,
+      targetType: effectiveType,
+      targetUserId: effectiveType === 'direct' ? effectiveUserId : undefined,
+      toneId: selectedRingTone,
+    };
+    const ringLabel = effectiveType === 'direct' ? `@${effectiveUserId}` : `#${effectiveChannel}`;
+    const queueThisRing = async () => {
+      await enqueueSend({
+        id: ringClientId,
+        kind: 'ring',
+        payload: ringPayload,
+        targetLabel: ringLabel,
+        targetType: effectiveType,
+        targetUserId: effectiveType === 'direct' ? effectiveUserId : undefined,
+        channelCode: effectiveType === 'channel' ? effectiveChannel : undefined,
+      });
+      const statusLabel = `No connection — ring to ${ringLabel} queued, will send when net returns.`;
+      setRingSentNotice(statusLabel);
+      window.setTimeout(() => setRingSentNotice(null), 4000);
+      return { ok: true, status: statusLabel };
+    };
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      void voiceEngine.playCue('ring-out');
+      return queueThisRing();
+    }
     setIsUploading(true);
     try {
       void voiceEngine.playCue('ring-out');
       const res = await apiFetch('/api/voice/ping', {
         method: 'POST',
-        body: JSON.stringify({
-          channelCode: effectiveChannel,
-          targetType: effectiveType,
-          targetUserId: effectiveType === 'direct' ? effectiveUserId : undefined,
-          toneId: selectedRingTone,
-        }),
+        body: JSON.stringify(ringPayload),
       });
       if (res.status === 401) {
         setAuthUser(null);
@@ -2780,6 +2976,7 @@ export default function App() {
         error?: string;
       };
       if (!res.ok) {
+        if (res.status >= 500 || res.status === 429) return queueThisRing();
         const errMsg = data.error || 'Could not ring this target.';
         setMicError(errMsg);
         return { ok: false, error: errMsg };
@@ -2822,9 +3019,7 @@ export default function App() {
       window.setTimeout(() => setRingSentNotice(null), 3500);
       return { ok: true, status: statusLabel };
     } catch {
-      const errMsg = 'Could not send ring alert. Check your internet connection.';
-      setMicError(errMsg);
-      return { ok: false, error: errMsg };
+      return queueThisRing();
     } finally {
       setIsUploading(false);
     }
@@ -3011,6 +3206,15 @@ export default function App() {
           >
             <VoiceBeamMark className="w-6 h-6 shrink-0" />
             <span>VoiceBeam</span>
+            {queuedSends.length > 0 && (
+              <span
+                title="Waiting for connection — will send automatically"
+                className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/40 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300"
+              >
+                <Clock className="w-3 h-3" />
+                {queuedSends.length} waiting
+              </span>
+            )}
           </a>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -3407,7 +3611,7 @@ export default function App() {
             </div>
           )}
 
-          {/* Incoming Voice Alert Banner */}
+          {/* Incoming Voice Rec Banner */}
           {incomingAlert && (
             <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-orange-500/50 bg-orange-50 dark:bg-orange-500/15 px-4 py-3 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
@@ -3416,7 +3620,7 @@ export default function App() {
                 </div>
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-orange-950 dark:text-orange-100 truncate">
-                    Voice Alert from {incomingAlert.senderName} (@{incomingAlert.senderId})
+                    Voice Rec from {incomingAlert.senderName} (@{incomingAlert.senderId})
                   </p>
                   <p className="text-xs text-orange-700 dark:text-orange-300/90">
                     {playingId === incomingAlert.id
@@ -3460,7 +3664,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setIncomingAlert(null)}
-                  aria-label="Dismiss voice alert"
+                  aria-label="Dismiss voice rec"
                   className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-orange-700 dark:text-orange-200 hover:bg-orange-500/20 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -3541,6 +3745,52 @@ export default function App() {
 
           {/* Scoped Voice Inbox Messages */}
           <div className="flex-1 min-h-0 overflow-y-auto px-2.5 sm:px-5 py-2.5 sm:py-4 space-y-1.5 sm:space-y-2.5 bg-zinc-50/70 dark:bg-transparent">
+            {queuedSends.length > 0 && (
+              <div className="space-y-1.5 pb-1">
+                {queuedSends.map((q) => {
+                  const accent = q.kind === 'panic' ? '#ef4444' : senderColor(currentUserId);
+                  return (
+                    <div
+                      key={q.id}
+                      className={`flex items-center gap-2.5 rounded-xl border px-2.5 py-1.5 ${
+                        q.kind === 'panic'
+                          ? 'bg-red-50 dark:bg-red-950/40'
+                          : 'bg-amber-50/70 dark:bg-zinc-900/80'
+                      }`}
+                      style={{ borderColor: `${accent}66`, borderLeftWidth: 3, borderLeftColor: accent }}
+                    >
+                      {q.kind === 'panic' ? (
+                        <Siren className="w-4 h-4 text-red-500 shrink-0" />
+                      ) : (
+                        <Clock className="w-4 h-4 text-amber-500 shrink-0" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[13px] font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                          {q.kind === 'panic'
+                            ? 'Emergency alert'
+                            : q.kind === 'ring'
+                              ? `Ring to ${q.targetLabel}`
+                              : `Voice to ${q.targetLabel}`}
+                          {q.durationMs ? ` · ${Math.max(1, Math.round(q.durationMs / 1000))}s` : ''}
+                        </p>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                          Waiting for connection… will send automatically
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void cancelQueuedSend(q.id)}
+                        aria-label="Cancel queued send"
+                        title="Cancel"
+                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-95 transition-all cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             {scopedMessages.length > 0 && (
               <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400 pb-1">
                 <span>Recent Voice Clips</span>
@@ -3584,7 +3834,7 @@ export default function App() {
                     : `Room #${selectedChannel?.code}`}
                 </h2>
                 <p className="mt-1.5 max-w-sm text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                  Speak live or send a voice alert below—clips play straight out of their speaker and auto-clear after listening once.
+                  Speak live or send a voice rec below—clips play straight out of their speaker and auto-clear after listening once.
                 </p>
               </div>
             ) : (
@@ -3701,7 +3951,7 @@ export default function App() {
                   [
                     { id: 'live', label: 'Direct Mic' },
                     { id: 'ptt', label: 'Hold Speak' },
-                    { id: 'note', label: 'Voice Alert' },
+                    { id: 'note', label: 'Voice Rec' },
                     { id: 'ring', label: 'Ring Ping' },
                   ] as const
                 ).map((m) => (
@@ -3881,7 +4131,7 @@ export default function App() {
                         className="flex-1 max-w-xs min-h-[54px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer"
                       >
                         <Send className="w-4 h-4" />
-                        <span>Send Voice Alert ({formattedRecSec}s)</span>
+                        <span>Send Voice Rec ({formattedRecSec}s)</span>
                       </button>
                     </>
                   ) : (
@@ -3892,7 +4142,7 @@ export default function App() {
                       className="w-full max-w-xs min-h-[54px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
                     >
                       <Mic className="w-5 h-5" />
-                      <span>{isUploading ? 'Delivering...' : 'Record Voice Alert'}</span>
+                      <span>{isUploading ? 'Delivering...' : 'Record Voice Rec'}</span>
                     </button>
                   )}
                 </div>

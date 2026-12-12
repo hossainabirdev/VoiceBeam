@@ -119,7 +119,7 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = ({
                 <Radio className="w-3 h-3 text-orange-500 dark:text-orange-400 shrink-0" />
               </span>
             ) : (
-              <span title="Voice Alert" className="inline-flex items-center">
+              <span title="Voice Rec" className="inline-flex items-center">
                 <Bell className="w-3 h-3 text-amber-500 dark:text-amber-400 shrink-0" />
               </span>
             )}
