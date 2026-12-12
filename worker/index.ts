@@ -3792,7 +3792,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (
         !body.audioBase64 ||
         typeof body.audioBase64 !== 'string' ||
-        body.audioBase64.length > 4.5 * 1024 * 1024
+        body.audioBase64.length > 13.5 * 1024 * 1024
       ) {
         return Response.json({ error: 'Invalid voice payload' }, { status: 400 });
       }
@@ -3882,7 +3882,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         ? body.audioBase64.split(',')[1]
         : body.audioBase64;
       const audioBytes = fromBase64(b64);
-      if (audioBytes.length < 44 || audioBytes.length > 3.4 * 1024 * 1024) {
+      if (audioBytes.length < 44 || audioBytes.length > 10 * 1024 * 1024) {
         return Response.json({ error: 'Audio buffer out of allowed bounds' }, { status: 400 });
       }
 

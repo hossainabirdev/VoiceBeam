@@ -102,7 +102,8 @@ export function VoiceControls(props: VoiceControlsProps) {
         <button
           type="button"
           onClick={() => void toggleArmSpeaker()}
-          aria-label={audioArmed ? 'Speaker armed' : 'Arm speaker'}
+          aria-label={audioArmed ? 'Speaker on for everyone — tap to turn off' : 'Speaker off for everyone — tap to turn on'}
+          title="Speaker for ALL friends and channels (per-friend mute is in the inbox list)"
           className={`min-h-[40px] min-w-[40px] px-2.5 flex items-center justify-center gap-1.5 rounded-xl border text-xs font-semibold active:scale-[0.96] transition-all cursor-pointer shrink-0 ${
             audioArmed
               ? 'border-orange-500/60 bg-orange-500/15 text-orange-700 dark:text-orange-300'
@@ -114,7 +115,7 @@ export function VoiceControls(props: VoiceControlsProps) {
           ) : (
             <VolumeX className="w-4 h-4 text-zinc-400" />
           )}
-          <span className="hidden sm:inline">{audioArmed ? 'Loud On' : 'Muted'}</span>
+          <span className="hidden sm:inline">{audioArmed ? 'Speaker On' : 'Speaker Off'}</span>
         </button>
 
         <button

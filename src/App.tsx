@@ -47,11 +47,11 @@ import {
   liveSessionHash,
   computeWaveformBars,
   encodeWavBase64,
-  encodeAdpcmWavBase64,
   normalizeClipChunks,
   normalizeRingToneId,
   voiceEngine,
 } from './lib/audioEngine';
+import { isSenderMutedIn } from './lib/mute';
 import type {
   AuthUser,
   ChannelInvite,
@@ -289,6 +289,8 @@ export default function App() {
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const recordCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<AudioNode | null>(null);
+  const sourceNodeRef = useRef<AudioNode | null>(null);
+  const captureSessionRef = useRef(0);
   // Warm mic cache: reopening getUserMedia on every Hold Speak press
   // took 300-800ms and cut the first syllable. After a recording the
   // stream+context stay warm for 30s (tracks live, nothing captured —
@@ -427,9 +429,9 @@ export default function App() {
   // while muted (clip lands silently in inbox). Ring Ping is NOT muted —
   // ringtone still plays normally, even closed-app.
   const isSenderMuted = useCallback((senderId?: string): boolean => {
-    if (!senderId) return false;
-    const f = friendsRef.current.find((x) => x.userId === senderId);
-    return Boolean(f?.mutedUntil && f.mutedUntil > Date.now());
+    // Per-friend only: muting one sender never affects anyone else,
+    // in direct inbox or in channels.
+    return isSenderMutedIn(friendsRef.current, senderId, Date.now());
   }, []);
 
   const markClipCleared = useCallback((msgId: string) => {
@@ -1748,8 +1750,22 @@ export default function App() {
       window.clearInterval(recordTimerRef.current);
       recordTimerRef.current = null;
     }
+    // Invalidate the capture session FIRST: any stale worklet/script
+    // callback still queued must not push chunks into the next
+    // recording. (Duplicate interleaved chunks = slow-motion voice.)
+    captureSessionRef.current++;
+    if (sourceNodeRef.current) {
+      try { sourceNodeRef.current.disconnect(); } catch { /* already gone */ }
+      sourceNodeRef.current = null;
+    }
     if (processorRef.current) {
-      processorRef.current.disconnect();
+      const proc = processorRef.current as AudioNode & {
+        port?: MessagePort;
+        onaudioprocess?: unknown;
+      };
+      if (proc.port) proc.port.onmessage = null;
+      if ('onaudioprocess' in proc) proc.onaudioprocess = null;
+      try { proc.disconnect(); } catch { /* already gone */ }
       processorRef.current = null;
     }
     const stream = mediaStreamRef.current;
@@ -1886,6 +1902,8 @@ export default function App() {
       recordCtxRef.current = ctx;
 
       const source = ctx.createMediaStreamSource(stream);
+      sourceNodeRef.current = source;
+      const captureSession = ++captureSessionRef.current;
       const capture = new CaptureProcessor(ctx.sampleRate);
 
       pcmChunksRef.current = [];
@@ -1900,7 +1918,10 @@ export default function App() {
       if (isStreamingMode) void voiceEngine.playCue('tx-start');
 
       const handleInput = (input: Float32Array) => {
-        if (!isRecordingRef.current) return;
+        // Only the CURRENT capture session may feed the recording.
+        // A leftover node from a warm-mic reuse must never duplicate
+        // chunks (that doubled duration = slow, trembling voice).
+        if (!isRecordingRef.current || captureSession !== captureSessionRef.current) return;
 
         const now = performance.now();
         if (now - lastMicUiRef.current >= 90) {
@@ -1962,6 +1983,12 @@ export default function App() {
           const node = new AudioWorkletNode(ctx, 'voicebeam-capture');
           node.port.onmessage = (ev: MessageEvent<Float32Array>) => handleInput(ev.data);
           source.connect(node);
+          // Pull the graph at full rate via a silent gain (some
+          // WebViews render unconnected worklets sparsely = slow voice).
+          const pullGain = ctx.createGain();
+          pullGain.gain.value = 0;
+          node.connect(pullGain);
+          pullGain.connect(ctx.destination);
           processorRef.current = node;
           wired = true;
         }
@@ -1983,7 +2010,7 @@ export default function App() {
       recordTimerRef.current = window.setInterval(() => {
         const elapsed = Date.now() - recordStartRef.current;
         setRecordingMs(elapsed);
-        if (txModeRef.current !== 'live' && elapsed >= 30000) {
+        if (txModeRef.current !== 'live' && elapsed >= 300000) {
           void stopAndSendRecording();
         }
       }, 100);
@@ -2070,7 +2097,9 @@ export default function App() {
     // Loudness-normalize + trim dead air so every clip arrives at the
     // same perceived level and starts speaking immediately.
     const normalizedChunks = normalizeClipChunks(capturedChunks);
-    const audioBase64 = encodeAdpcmWavBase64(normalizedChunks, 16000);
+    // Full-quality PCM WAV (user decision: quality first, size second).
+    // ADPCM decode stays for clips already sent in that format.
+    const audioBase64 = encodeWavBase64(normalizedChunks, 16000);
     const waveform = computeWaveformBars(normalizedChunks, 28);
     const msgId =
       typeof crypto !== 'undefined' && crypto.randomUUID
