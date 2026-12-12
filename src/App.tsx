@@ -1206,7 +1206,6 @@ export default function App() {
           const rxHash = matchedSession?.hash ?? liveRxRef.current?.hash;
           if (!frame || rxHash === undefined || frame.sessionHash !== rxHash || !rxSenderId) return;
           if (
-            audioArmedRef.current &&
             rxSenderId !== authUserId &&
             !isSenderMuted(rxSenderId) &&
             !isQuietNow() &&
@@ -1556,7 +1555,6 @@ export default function App() {
             }
 
             if (
-              audioArmedRef.current &&
               data.senderId !== authUserId &&
               !isSenderMuted(data.senderId) &&
               !isQuietNow() &&
@@ -2129,9 +2127,12 @@ export default function App() {
         setMicPromptKind('denied');
         return;
       }
+      // 'prompt' must NOT block recording: WebView/PC permission queries
+      // report 'prompt' even when the mic is actually allowed, and
+      // getUserMedia below raises the real system prompt itself.
+      // Blocking here silently killed Direct Mic + Hold Speak.
       if (latestPerms.microphone === 'prompt') {
         setMicPromptKind('explain');
-        return;
       }
     }
 
@@ -2214,6 +2215,8 @@ export default function App() {
             autoGainControl: true,
           },
         });
+        setMicPermState('granted');
+        setMicPromptKind(null);
         const AudioCtx =
           window.AudioContext ||
           (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;

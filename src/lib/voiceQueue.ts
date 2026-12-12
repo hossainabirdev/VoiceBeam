@@ -43,6 +43,7 @@ export interface VoiceTrafficCallbacks {
 
 const MAX_BUFFERED_LIVE_CHUNKS = 1000; // ~20-40s per waiting live speaker
 const LIVE_STALL_TIMEOUT_MS = 4000;
+const CLIP_WATCHDOG_MS = 20000; // stuck clip must never block live voice
 
 /**
  * Serializes all incoming voice traffic (clips + live speakers) into
@@ -118,6 +119,7 @@ export class VoiceTrafficCoordinator {
       return;
     }
     if (this.active?.kind === 'clip' && this.active.id === id) {
+      this.clearTimers();
       this.active = null;
       this.pump();
     }
@@ -311,6 +313,16 @@ export class VoiceTrafficCoordinator {
     this.active = next;
     if (next.kind === 'clip') {
       this.callbacks.onStartClip(next);
+      // Watchdog: if clip playback never completes (decode hang, lost
+      // callback), force-complete so queued live voice still plays.
+      const clipId = next.id;
+      this.stallTimer = this.setTimer(() => {
+        this.stallTimer = null;
+        if (this.active?.kind === 'clip' && this.active.id === clipId) {
+          this.active = null;
+          this.pump();
+        }
+      }, CLIP_WATCHDOG_MS);
       return;
     }
 
