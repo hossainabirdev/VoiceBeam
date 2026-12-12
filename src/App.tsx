@@ -1359,9 +1359,17 @@ export default function App() {
 
             const incomingMsgs = (Array.isArray(data.messages) ? data.messages : []) as VoiceMessage[];
             setMessages(
-              autoClearRef.current
-                ? incomingMsgs.filter((m) => !clearedIdsRef.current.has(m.id))
-                : incomingMsgs
+              incomingMsgs.filter(
+                (m) => !m.heardAt && !clearedIdsRef.current.has(m.id)
+              )
+            );
+            setIncomingAlert((curr) =>
+              curr &&
+              (curr.senderId === authUserId ||
+                clearedIdsRef.current.has(curr.id) ||
+                incomingMsgs.some((m) => m.id === curr.id && m.heardAt))
+                ? null
+                : curr
             );
 
             // Handle deep-link ?to= or ?channel= or ?ring=1 or ?live=1 safely (never auto-adds or auto-joins)
@@ -1538,14 +1546,8 @@ export default function App() {
             // Receiver: gone immediately. Sender: show ✓✓ Heard
             // briefly (4s) so they know it played, then the row
             // removes itself — heard clips never linger in the list.
-            setMessages((prev) =>
-              prev
-                .filter((m) => !(m.id === data.id && m.senderId !== authUserId))
-                .map((m) =>
-                  m.id === data.id ? { ...m, heardAt: data.heardAt || Date.now() } : m
-                )
-            );
-            window.setTimeout(() => markClearedRef.current(data.id), 4000);
+            // Heard = auto-remove immediately on BOTH sides.
+            markClearedRef.current(data.id);
             setIncomingAlert((curr) => (curr?.id === data.id ? null : curr));
             return;
           }
@@ -1560,9 +1562,17 @@ export default function App() {
           if (data.type === 'messages:sync') {
             const incomingMsgs = (Array.isArray(data.messages) ? data.messages : []) as VoiceMessage[];
             setMessages(
-              autoClearRef.current
-                ? incomingMsgs.filter((m) => !clearedIdsRef.current.has(m.id))
-                : incomingMsgs
+              incomingMsgs.filter(
+                (m) => !m.heardAt && !clearedIdsRef.current.has(m.id)
+              )
+            );
+            setIncomingAlert((curr) =>
+              curr &&
+              (curr.senderId === authUserId ||
+                clearedIdsRef.current.has(curr.id) ||
+                incomingMsgs.some((m) => m.id === curr.id && m.heardAt))
+                ? null
+                : curr
             );
             return;
           }

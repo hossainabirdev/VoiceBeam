@@ -4,9 +4,10 @@ import { readFileSync } from 'node:fs';
 const app = readFileSync('src/App.tsx', 'utf8');
 const worker = readFileSync('worker/index.ts', 'utf8');
 const row = readFileSync('src/components/VoiceMessageRow.tsx', 'utf8');
-test('sender heard row removes after brief display', () => {
-  assert.match(app, /setTimeout\(\(\) => markClearedRef\.current\(data\.id\), 4000\)/);
-  assert.match(worker, /heard_at && r\.sender_id === userId && Date\.now\(\) - r\.heard_at > 10000/);
+test('sender heard row removes immediately', () => {
+  assert.match(app, /Heard = auto-remove immediately/);
+  assert.doesNotMatch(app, /markClearedRef\.current\(data\.id\), 4000/);
+  assert.match(worker, /heard_at && r\.sender_id === userId\)/);
   assert.match(worker, /DELETE FROM audio_clips WHERE id = \?/);
 });
 
