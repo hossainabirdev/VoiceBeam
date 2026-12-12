@@ -63,20 +63,26 @@ if (fs.existsSync(androidTarget)) {
   // worker/index.ts — one bump per release drives /api/version, the
   // in-app update banner, and the APK's own reported version.
   if (fs.existsSync(appBuildGradle)) {
+    let gradle = fs.readFileSync(appBuildGradle, 'utf8');
     const workerSrc = fs.readFileSync(path.join(rootDir, 'worker/index.ts'), 'utf8');
     const m = workerSrc.match(/LATEST_APK_VERSION\s*=\s*'(\d+)\.(\d+)\.(\d+)'/);
     if (m) {
       const versionName = `${m[1]}.${m[2]}.${m[3]}`;
       const versionCode = Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]);
-      let gradle = fs.readFileSync(appBuildGradle, 'utf8');
       gradle = gradle
         .replace(/versionCode\s+\d+/, `versionCode ${versionCode}`)
         .replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
-      fs.writeFileSync(appBuildGradle, gradle);
       console.log(`Stamped APK version ${versionName} (${versionCode}) from worker LATEST_APK_VERSION.`);
     } else {
       console.log('WARNING: LATEST_APK_VERSION not found in worker/index.ts; APK version NOT stamped.');
     }
+    if (!gradle.includes('resConfigs')) {
+      gradle = gradle.replace(
+        /(defaultConfig\s*\{)/,
+        '$1\n        // Trim unused Play Services / AndroidX locale resources to keep APK small\n        resConfigs "en"'
+      );
+    }
+    fs.writeFileSync(appBuildGradle, gradle);
   }
 
   // Release build: signing from environment (CI secrets) + R8 minify.

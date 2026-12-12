@@ -36,6 +36,9 @@ export interface ThreadBannersProps {
   pushSupported: boolean;
   pushSubscribed: boolean;
   pushPermission: PushPermissionState;
+  nativeNotifState: 'granted' | 'denied' | 'prompt' | 'unsupported';
+  onRequestNotifications: () => Promise<void>;
+  onOpenNotifSettings: () => Promise<void>;
   pushLoading: boolean;
   subscribePush: () => Promise<boolean>;
   dismissedPushBanner: boolean;
@@ -74,27 +77,57 @@ export interface ThreadBannersProps {
 }
 
 export function ThreadBanners(props: ThreadBannersProps) {
-  const { pushSupported, pushSubscribed, pushPermission, pushLoading, subscribePush, dismissedPushBanner, setDismissedPushBanner, updateAvailable, setUpdateAvailable, busyReply, setBusyReply, incomingPanic, setIncomingPanic, friends, liveSpeaker, currentUserId, channelCode, audioArmed, targetType, targetUserId, toggleArmSpeaker, incomingAlert, setIncomingAlert, playingId, setPlayingId, setPlayProgress, setAudioArmed, handlePlayMessage, lockStandbyRef, incomingRing, setIncomingRing, setChannelCode, setTargetType, setTargetUserId, setMobilePane, setTxMode, wsRef, audioArmedRef } = props;
+  const { pushSupported, pushSubscribed, pushPermission, nativeNotifState, onRequestNotifications, onOpenNotifSettings, pushLoading, subscribePush, dismissedPushBanner, setDismissedPushBanner, updateAvailable, setUpdateAvailable, busyReply, setBusyReply, incomingPanic, setIncomingPanic, friends, liveSpeaker, currentUserId, channelCode, audioArmed, targetType, targetUserId, toggleArmSpeaker, incomingAlert, setIncomingAlert, playingId, setPlayingId, setPlayProgress, setAudioArmed, handlePlayMessage, lockStandbyRef, incomingRing, setIncomingRing, setChannelCode, setTargetType, setTargetUserId, setMobilePane, setTxMode, wsRef, audioArmedRef } = props;
+  const isNative = isNativeCapacitor();
+  const effectiveNotifState = isNative ? nativeNotifState : pushPermission;
+  const showNotifBanner =
+    !dismissedPushBanner &&
+    effectiveNotifState !== 'unsupported' &&
+    (isNative
+      ? effectiveNotifState !== 'granted'
+      : pushSupported && !pushSubscribed);
+  const notifDenied = effectiveNotifState === 'denied';
   return (
     <>
-      {/* Closed-App Push Wake-Up Opt-In Banner (Web/PWA only; APK uses native FCM) */}
-      {!isNativeCapacitor() && pushSupported && !pushSubscribed && pushPermission !== 'denied' && !dismissedPushBanner && (
+      {/* Single-ask Closed-App Notification Prompt / Settings Fallback */}
+      {showNotifBanner && (
         <div className="shrink-0 mx-3 sm:mx-4 mt-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/90 dark:bg-zinc-900/80 px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-orange-500/15 border border-orange-500/30 flex items-center justify-center shrink-0">
               <Bell className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
             </div>
             <p className="text-xs text-zinc-700 dark:text-zinc-300 truncate">
-              Web Push alerts wake your phone for incoming rings &amp; voice when closed.
+              {notifDenied
+                ? 'Notifications are blocked — allow in Settings so voice & rings play when closed.'
+                : 'Notifications wake your phone when incoming voice or rings arrive while closed.'}
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            <ToggleSwitch
-              checked={false}
-              disabled={pushLoading}
-              onClick={() => void subscribePush()}
-              ariaLabel="Closed-app alerts off — tap to turn on"
-            />
+            {notifDenied ? (
+              <button
+                type="button"
+                onClick={() => void onOpenNotifSettings()}
+                className="min-h-[32px] px-3 rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap"
+              >
+                Open Settings
+              </button>
+            ) : isNative ? (
+              <button
+                type="button"
+                disabled={pushLoading}
+                onClick={() => void onRequestNotifications()}
+                className="min-h-[32px] px-3 rounded-xl bg-orange-500 text-xs font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                Allow
+              </button>
+            ) : (
+              <ToggleSwitch
+                checked={false}
+                disabled={pushLoading}
+                onClick={() => void subscribePush()}
+                ariaLabel="Closed-app alerts off — tap to turn on"
+              />
+            )}
             <button
               type="button"
               onClick={() => setDismissedPushBanner(true)}

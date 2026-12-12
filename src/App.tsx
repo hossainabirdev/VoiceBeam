@@ -30,7 +30,12 @@ import {
   isNativeCapacitor,
   unregisterNativePushToken,
 } from './lib/nativeBridge';
-import { hasCompletedInitialPermissions } from './lib/permissions';
+import {
+  checkAllPermissions,
+  openSystemSettingsForPermission,
+  requestPermissionStep,
+  type PermissionState,
+} from './lib/permissions';
 import {
   clearPendingInviteStorage,
   getUrlChannelParam,
@@ -223,7 +228,11 @@ export default function App() {
     return () => window.removeEventListener('voicebeam:update-available', onUpdate);
   }, []);
   const [forceWizardOpen, setForceWizardOpen] = useState(false);
-  const [wizardDoneForUser, setWizardDoneForUser] = useState(false);
+  const [nativeNotifState, setNativeNotifState] = useState<PermissionState>('prompt');
+  const [micPermState, setMicPermState] = useState<PermissionState>('prompt');
+  const [micPromptKind, setMicPromptKind] = useState<'explain' | 'denied' | null>(null);
+  const micPermRef = useRef<PermissionState>('prompt');
+  micPermRef.current = micPermState;
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -244,7 +253,65 @@ export default function App() {
   // the same liveSessionId and must NOT auto-play again on this device.
   const heardLiveSessionsRef = useRef<Set<string>>(new Set());
   const liveSessionIdRef = useRef<string>('');
-  const playedPushIdsRef = useRef<Set<string>>(new Set());
+  const OFFLINE_PLAY_WINDOW_MS = 24 * 60 * 60 * 1000;
+  const PLAYED_IDS_STORAGE_KEY = 'voicebeam_played_ids_v1';
+  const playedTimestampsRef = useRef<Map<string, number>>(
+    (() => {
+      const map = new Map<string, number>();
+      try {
+        const raw = localStorage.getItem(PLAYED_IDS_STORAGE_KEY);
+        const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+        const cutoff = Date.now() - OFFLINE_PLAY_WINDOW_MS;
+        if (Array.isArray(parsed)) {
+          for (const entry of parsed) {
+            if (
+              Array.isArray(entry) &&
+              typeof entry[0] === 'string' &&
+              typeof entry[1] === 'number' &&
+              entry[1] >= cutoff
+            ) {
+              map.set(entry[0], entry[1]);
+            }
+          }
+        }
+      } catch {
+        // ignore corrupted storage
+      }
+      return map;
+    })()
+  );
+  const playedPushIdsRef = useRef<Set<string>>(new Set(playedTimestampsRef.current.keys()));
+  const pendingMissedRef = useRef<VoiceMessage[]>([]);
+  const persistPlayedIds = () => {
+    try {
+      const cutoff = Date.now() - OFFLINE_PLAY_WINDOW_MS;
+      const entries = Array.from(playedTimestampsRef.current.entries())
+        .filter(([, ts]) => ts >= cutoff)
+        .slice(-200);
+      localStorage.setItem(PLAYED_IDS_STORAGE_KEY, JSON.stringify(entries));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+  const markPlayedId = (key: string | undefined | null) => {
+    if (!key) return;
+    playedPushIdsRef.current.add(key);
+    playedTimestampsRef.current.set(key, Date.now());
+    if (playedPushIdsRef.current.size > 300) {
+      const oldest = playedPushIdsRef.current.values().next().value;
+      if (oldest) {
+        playedPushIdsRef.current.delete(oldest);
+        playedTimestampsRef.current.delete(oldest);
+      }
+    }
+    persistPlayedIds();
+  };
+  const unmarkPlayedId = (key: string | undefined | null) => {
+    if (!key) return;
+    playedPushIdsRef.current.delete(key);
+    playedTimestampsRef.current.delete(key);
+    persistPlayedIds();
+  };
   // True when a clip is the archive copy of a live session already heard
   // here. Session-id match is exact; the recent-live window is a
   // fallback for senders on older builds that send no session id.
@@ -268,11 +335,7 @@ export default function App() {
   const claimPlayback = (key: string | undefined | null): boolean => {
     if (!key) return true;
     if (playedPushIdsRef.current.has(key)) return false;
-    playedPushIdsRef.current.add(key);
-    if (playedPushIdsRef.current.size > 300) {
-      const oldest = playedPushIdsRef.current.values().next().value;
-      if (oldest) playedPushIdsRef.current.delete(oldest);
-    }
+    markPlayedId(key);
     return true;
   };
   // In the APK with the app hidden/closed, native FCM playback is the one
@@ -574,7 +637,7 @@ export default function App() {
               coordinator.completeClip(msg.id);
             },
             () => {
-              playedPushIdsRef.current.delete(msg.id);
+              unmarkPlayedId(msg.id);
               setPlayingId((curr) => (curr === msg.id ? null : curr));
               setPlayProgress(0);
               setIncomingAlert(msg);
@@ -654,6 +717,52 @@ export default function App() {
     };
   }, [isSenderMuted, isQuietNow]);
 
+  const flushPendingMissedAlerts = useCallback(() => {
+    const pending = pendingMissedRef.current;
+    if (!pending.length) return;
+    pendingMissedRef.current = [];
+    for (const missed of pending) {
+      if (playedPushIdsRef.current.has(missed.id) || clearedIdsRef.current.has(missed.id)) continue;
+      markPlayedId(missed.id);
+      trafficRef.current?.enqueueClip({
+        id: missed.id,
+        message: missed,
+        cue: missed.kind === 'voice' ? 'alert' : 'rx-start',
+        clearAfter: true,
+      });
+    }
+  }, []);
+
+  // Passively read permission states (never prompts) so UI reflects OS state cleanly
+  const syncPermissionStatesPassively = useCallback(async () => {
+    try {
+      const all = await checkAllPermissions();
+      setNativeNotifState(all.notifications);
+      setMicPermState(all.microphone);
+      if (all.microphone === 'granted') {
+        setMicPromptKind(null);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authUser) return;
+    void syncPermissionStatesPassively();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        void syncPermissionStatesPassively();
+      }
+    };
+    window.addEventListener('focus', onVis);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('focus', onVis);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [authUser, syncPermissionStatesPassively]);
+
   // Auto-arm & keep audio unlocked whenever the user interacts while visible
   useEffect(() => {
     if (!authUser) return;
@@ -665,13 +774,20 @@ export default function App() {
         void voiceEngine
           .enableBackgroundSession(`@${authUser.userId}`, lockStandbyRef.current)
           .then((ok) => {
-            if (ok) setAudioArmed(true);
+            if (ok) {
+              setAudioArmed(true);
+              flushPendingMissedAlerts();
+            }
           })
           .finally(() => {
             armInFlight = false;
           });
       } else if (!voiceEngine.isReady()) {
-        void voiceEngine.unlockContext().catch(() => {});
+        void voiceEngine.unlockContext().then(() => {
+          flushPendingMissedAlerts();
+        }).catch(() => {});
+      } else {
+        flushPendingMissedAlerts();
       }
     };
 
@@ -679,7 +795,9 @@ export default function App() {
     window.addEventListener('keydown', ensureUnlocked);
     const onVisible = () => {
       if (document.visibilityState === 'visible' && audioArmedRef.current && !voiceEngine.isReady()) {
-        void voiceEngine.unlockContext().catch(() => {});
+        void voiceEngine.unlockContext().then(() => {
+          flushPendingMissedAlerts();
+        }).catch(() => {});
       }
     };
     document.addEventListener('visibilitychange', onVisible);
@@ -688,7 +806,7 @@ export default function App() {
       window.removeEventListener('keydown', ensureUnlocked);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [authUser]);
+  }, [authUser, flushPendingMissedAlerts]);
 
   const handlePlayMessage = useCallback(
     async (message: VoiceMessage, clearAfter = false) => {
@@ -710,6 +828,7 @@ export default function App() {
         () => {
           setPlayingId((curr) => (curr === message.id ? null : curr));
           setPlayProgress(0);
+          markPlayedId(message.id);
           deleteHeardDirectClip(message);
           if (clearAfter && autoClearRef.current) {
             markClipCleared(message.id);
@@ -837,7 +956,7 @@ export default function App() {
 
       if (payload.type === 'sw:play-voice' && payload.audioUrl) {
         const playKey = payload.msgId || 'push-clip';
-        if (payload.msgId) playedPushIdsRef.current.add(payload.msgId);
+        if (payload.msgId) markPlayedId(payload.msgId);
         if (payload.targetType === 'channel' && payload.channelCode) {
           setChannelCode(payload.channelCode);
           setTargetType('channel');
@@ -869,7 +988,7 @@ export default function App() {
             },
             () => {
               if (payload.msgId) {
-                playedPushIdsRef.current.delete(payload.msgId);
+                unmarkPlayedId(payload.msgId);
                 setPendingPlayId(payload.msgId);
               }
               setPlayingId((curr) => (curr === playKey ? null : curr));
@@ -884,7 +1003,7 @@ export default function App() {
         !playedPushIdsRef.current.has(payload.msgId)
       ) {
         const msgId = payload.msgId;
-        playedPushIdsRef.current.add(msgId);
+        markPlayedId(msgId);
         // Own echo never plays. Archive copy of a live session already
         // heard live on this device stays silent (it remains in the
         // inbox; auto-clear removes it like a heard clip).
@@ -941,10 +1060,8 @@ export default function App() {
   // Native Capacitor bridge (FCM / CallStyle / iOS CallKit actions)
   useEffect(() => {
     if (!authUser) {
-      setWizardDoneForUser(false);
       return;
     }
-    setWizardDoneForUser(hasCompletedInitialPermissions(authUser.userId));
 
     return initNativeBridge({
       onIncomingAction: (payload) => {
@@ -1299,30 +1416,37 @@ export default function App() {
               }
             }
 
-            const recentCutoff = Date.now() - 120_000;
-            const missedAlerts = incomingMsgs.filter(
-              (m) =>
-                m.senderId !== authUserId &&
-                !isSenderMuted(m.senderId) &&
-                !isQuietNow() &&
-                !busyModeRef.current &&
-                m.kind === 'voice' &&
-                m.createdAt >= recentCutoff &&
-                !clearedIdsRef.current.has(m.id) &&
-                !playedPushIdsRef.current.has(m.id)
-            );
+            const recentCutoff = Date.now() - OFFLINE_PLAY_WINDOW_MS;
+            const missedAlerts = incomingMsgs
+              .filter(
+                (m) =>
+                  m.senderId !== authUserId &&
+                  !isSenderMuted(m.senderId) &&
+                  !isQuietNow() &&
+                  !busyModeRef.current &&
+                  !isHeardLiveClip(m) &&
+                  (m.kind === 'voice' || m.kind === 'live-archive') &&
+                  m.createdAt >= recentCutoff &&
+                  !clearedIdsRef.current.has(m.id) &&
+                  !playedPushIdsRef.current.has(m.id)
+              )
+              .sort((a, b) => a.createdAt - b.createdAt);
             if (missedAlerts.length > 0) {
               setIncomingAlert(missedAlerts[missedAlerts.length - 1]);
-              if (audioArmedRef.current || voiceEngine.isReady()) {
+              if (audioArmedRef.current || voiceEngine.isReady() || isNativeCapacitor()) {
                 for (const missed of missedAlerts) {
-                  playedPushIdsRef.current.add(missed.id);
+                  markPlayedId(missed.id);
                   trafficRef.current?.enqueueClip({
                     id: missed.id,
                     message: missed,
-                    cue: 'alert',
+                    cue: missed.kind === 'voice' ? 'alert' : 'rx-start',
                     clearAfter: true,
                   });
                 }
+              } else {
+                // Browser autoplay hasn't unlocked yet: hold all missed clips
+                // (up to 24h old) and auto-play on the very first tap/key.
+                pendingMissedRef.current = missedAlerts;
               }
             }
             return;
@@ -1535,7 +1659,7 @@ export default function App() {
             const heardLiveClip =
               incoming.senderId !== authUserId && isHeardLiveClip(incoming);
             if (heardLiveClip) {
-              playedPushIdsRef.current.add(incoming.id);
+              markPlayedId(incoming.id);
               if (autoClearRef.current) {
                 markClipCleared(incoming.id);
                 deleteHeardDirectClip(incoming);
@@ -1544,7 +1668,7 @@ export default function App() {
             if (nativeWillPlay() && incoming.senderId !== authUserId) {
               // Native closed-app playback owns this clip; don't replay
               // it from the missed-alert path when the app reopens.
-              playedPushIdsRef.current.add(incoming.id);
+              markPlayedId(incoming.id);
             }
 
             if (
@@ -1559,7 +1683,7 @@ export default function App() {
               setIncomingAlert(incoming);
 
               if (!playedPushIdsRef.current.has(incoming.id)) {
-                playedPushIdsRef.current.add(incoming.id);
+                markPlayedId(incoming.id);
                 trafficRef.current?.enqueueClip({
                   id: incoming.id,
                   message: incoming,
@@ -1789,6 +1913,7 @@ export default function App() {
     setAudioArmed(ok);
     if (ok) {
       await voiceEngine.playCue('rx-start');
+      flushPendingMissedAlerts();
     }
   };
 
@@ -1929,6 +2054,41 @@ export default function App() {
     );
   };
 
+  const handleRequestNotifications = async () => {
+    const res = await requestPermissionStep('notifications', { onSubscribeWebPush: subscribePush });
+    setNativeNotifState(res.state);
+    if (res.state === 'granted') {
+      setDismissedPushBanner(true);
+    }
+  };
+
+  const handleOpenNotifSettings = async () => {
+    if (isNativeCapacitor()) {
+      await openSystemSettingsForPermission('notifications');
+    } else {
+      setSettingsOpen(true);
+    }
+  };
+
+  const handleAllowMicrophone = async () => {
+    const res = await requestPermissionStep('microphone');
+    setMicPermState(res.state);
+    if (res.state === 'granted') {
+      setMicPromptKind(null);
+      setMicError(null);
+    } else if (res.state === 'denied') {
+      setMicPromptKind('denied');
+    }
+  };
+
+  const handleOpenMicSettings = async () => {
+    if (isNativeCapacitor()) {
+      await openSystemSettingsForPermission('microphone');
+    } else {
+      setSettingsOpen(true);
+    }
+  };
+
   const startRecording = async () => {
     if (isRecordingRef.current || recordingIntentRef.current || !authUser) return;
     setMicError(null);
@@ -1958,6 +2118,21 @@ export default function App() {
     ) {
       setMicError('Direct Mic needs live connection. Use Hold Speak or Voice Rec — it will queue and send when net returns.');
       return;
+    }
+
+    // Feature-time single-ask microphone gate: explain in 1 line before first
+    // prompt; never loop or prompt again if already granted or denied.
+    if (micPermRef.current !== 'granted' && !warmMicRef.current) {
+      const latestPerms = await checkAllPermissions();
+      setMicPermState(latestPerms.microphone);
+      if (latestPerms.microphone === 'denied') {
+        setMicPromptKind('denied');
+        return;
+      }
+      if (latestPerms.microphone === 'prompt') {
+        setMicPromptKind('explain');
+        return;
+      }
     }
 
     recordingIntentRef.current = true;
@@ -2236,7 +2411,7 @@ export default function App() {
           void stopAndSendRecording();
         }
       }, 100);
-    } catch {
+    } catch (err) {
       recordingIntentRef.current = false;
       if (isStreamingMode && wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(
@@ -2253,7 +2428,13 @@ export default function App() {
       isRecordingRef.current = false;
       setIsRecording(false);
       setMicLevel(0);
-      setMicError('Microphone permission is required to speak live.');
+      const errName = (err as { name?: string })?.name || '';
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        setMicPermState('denied');
+        setMicPromptKind('denied');
+      } else {
+        setMicError('Could not access microphone on this device.');
+      }
     }
   };
 
@@ -2998,7 +3179,7 @@ export default function App() {
     );
   }
 
-  if (forceWizardOpen || !wizardDoneForUser) {
+  if (forceWizardOpen) {
     return (
       <React.Suspense
         fallback={
@@ -3011,7 +3192,6 @@ export default function App() {
         userId={authUser.userId}
         onSubscribeWebPush={subscribePush}
         onComplete={() => {
-          setWizardDoneForUser(true);
           setForceWizardOpen(false);
         }}
       />
@@ -3113,6 +3293,9 @@ export default function App() {
             pushSupported={pushSupported}
             pushSubscribed={pushSubscribed}
             pushPermission={pushPermission}
+            nativeNotifState={nativeNotifState}
+            onRequestNotifications={handleRequestNotifications}
+            onOpenNotifSettings={handleOpenNotifSettings}
             pushLoading={pushLoading}
             subscribePush={subscribePush}
             dismissedPushBanner={dismissedPushBanner}
@@ -3186,6 +3369,10 @@ export default function App() {
             setTxMode={setTxMode}
             setMicError={setMicError}
             micError={micError}
+            micPromptKind={micPromptKind}
+            onAllowMicrophone={handleAllowMicrophone}
+            onOpenMicSettings={handleOpenMicSettings}
+            onDismissMicPrompt={() => setMicPromptKind(null)}
             hasSelectedTarget={hasSelectedTarget}
             handleSendTestVoiceClip={handleSendTestVoiceClip}
             isUploading={isUploading}

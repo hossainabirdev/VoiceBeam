@@ -66,6 +66,9 @@ interface SWScope {
   registration: {
     showNotification: (title: string, options?: SWNotificationOptions) => Promise<void>;
     getNotifications?: (filter?: { tag?: string }) => Promise<Array<{ tag?: string; close: () => void }>>;
+    pushManager?: {
+      subscribe: (options: { userVisibleOnly: boolean; applicationServerKey?: ArrayBuffer | Uint8Array }) => Promise<{ toJSON: () => unknown }>;
+    };
   };
   addEventListener: (
     type: string,
@@ -456,6 +459,48 @@ sw.addEventListener('notificationclick', (event: SWNotificationEvent) => {
       }
 
       await sw.clients.openWindow(targetUrl);
+    })()
+  );
+});
+
+sw.addEventListener('pushsubscriptionchange', (event: SWExtendableEvent & {
+  oldSubscription?: { options?: { applicationServerKey?: ArrayBuffer } };
+}) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        if (!sw.registration.pushManager) return;
+        let applicationServerKey = event.oldSubscription?.options?.applicationServerKey;
+        if (!applicationServerKey) {
+          const res = await fetch('/api/push/vapid-key', { credentials: 'same-origin' });
+          if (res.ok) {
+            const data = (await res.json()) as { publicKey?: string };
+            if (data.publicKey) {
+              const pad = '='.repeat((4 - (data.publicKey.length % 4)) % 4);
+              const b64 = (data.publicKey + pad).replace(/-/g, '+').replace(/_/g, '/');
+              const raw = atob(b64);
+              const bytes = new Uint8Array(raw.length);
+              for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+              applicationServerKey = bytes.buffer;
+            }
+          }
+        }
+        const sub = await sw.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          ...(applicationServerKey ? { applicationServerKey } : {}),
+        });
+        await fetch('/api/push/subscribe', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'VoiceBeam',
+          },
+          body: JSON.stringify({ subscription: sub.toJSON() }),
+        });
+      } catch {
+        // next app open will re-sync via useWebPush heartbeat
+      }
     })()
   );
 });

@@ -29,6 +29,7 @@ export interface VoiceBeamNativePlugin {
   stopIncomingAlert(): Promise<void>;
   setReceivedVolume(options: { percent: number }): Promise<void>;
   setKeepScreenOn(options: { enabled: boolean }): Promise<{ active: boolean }>;
+  openExternalUrl(options: { url: string }): Promise<{ opened: boolean }>;
   addListener(
     eventName: 'incomingVoiceAction',
     listenerFunc: (payload: NativeIncomingActionPayload) => void
@@ -40,6 +41,19 @@ export interface VoiceBeamNativePlugin {
 }
 
 export const VoiceBeamNative = registerPlugin<VoiceBeamNativePlugin>('VoiceBeamNative');
+
+export async function openExternalUrl(url: string): Promise<boolean> {
+  if (!url.startsWith('https://')) return false;
+  if (isNativeCapacitor()) {
+    try {
+      const res = await VoiceBeamNative.openExternalUrl({ url });
+      if (res?.opened) return true;
+    } catch {
+      // older APK without openExternalUrl — fall through to browser anchor/location
+    }
+  }
+  return false;
+}
 
 export const INCOMING_VOICE_CHANNEL_ID = 'voicebeam_incoming_voice';
 const FCM_TOKEN_STORAGE_KEY = 'voicebeam_native_fcm_token';
@@ -162,12 +176,17 @@ function setNativePushSyncState(state: NativePushSyncState, error?: string | nul
 
 async function postPushRegisterOnce(
   token: string,
-  platform: 'android' | 'ios'
+  platform: 'android' | 'ios',
+  oldToken?: string | null
 ): Promise<{ ok: boolean; error: string | null; status: number }> {
   try {
     const res = await apiFetch('/api/push/register', {
       method: 'POST',
-      body: JSON.stringify({ token, platform }),
+      body: JSON.stringify({
+        token,
+        platform,
+        ...(oldToken && oldToken !== token ? { oldToken } : {}),
+      }),
     });
     if (!res.ok) {
       return {
@@ -185,7 +204,10 @@ async function postPushRegisterOnce(
   }
 }
 
-async function uploadNativePushToken(token: string): Promise<boolean> {
+async function uploadNativePushToken(
+  token: string,
+  oldToken?: string | null
+): Promise<boolean> {
   if (!token || !isNativeCapacitor()) return false;
   const platform = getRuntimePlatform();
   if (platform !== 'android' && platform !== 'ios') return false;
@@ -193,11 +215,11 @@ async function uploadNativePushToken(token: string): Promise<boolean> {
   setNativePushSyncState('pending');
   // Backoff retries: a single transient failure must not leave the phone
   // without a server token row (closed-app voice would silently miss).
-  let result = await postPushRegisterOnce(token, platform);
+  let result = await postPushRegisterOnce(token, platform, oldToken);
   for (const delayMs of [1200, 5000, 15000]) {
     if (result.ok || result.status === 401) break;
     await new Promise((resolve) => setTimeout(resolve, delayMs));
-    result = await postPushRegisterOnce(token, platform);
+    result = await postPushRegisterOnce(token, platform, oldToken);
   }
   setNativePushSyncState(result.ok ? 'confirmed' : 'failed', result.error);
   return result.ok;
@@ -209,6 +231,7 @@ export async function retryUploadNativePushToken(): Promise<boolean> {
   // Always fetch a FRESH native token first. The stored token can be stale
   // (reinstall/token rotation), and re-uploading it forever keeps a dead
   // token on the server. Stored token is only a fallback.
+  const prevToken = getStoredNativeTokens().fcmToken;
   let token: string | null = null;
   try {
     const res = await VoiceBeamNative.getFcmToken();
@@ -225,13 +248,13 @@ export async function retryUploadNativePushToken(): Promise<boolean> {
     // ignore — fall back to stored token below
   }
   if (!token) {
-    token = getStoredNativeTokens().fcmToken;
+    token = prevToken;
   }
   if (!token) {
     setNativePushSyncState('failed');
     return false;
   }
-  return uploadNativePushToken(token);
+  return uploadNativePushToken(token, prevToken);
 }
 
 let lastHeartbeatAt = 0;
@@ -248,6 +271,7 @@ export async function heartbeatNativePushToken(force = false): Promise<boolean> 
   if (!force && now - lastHeartbeatAt < 60_000) return false;
   lastHeartbeatAt = now;
   // Fresh native token first (rotation-safe); stored token as fallback.
+  const prevToken = getStoredNativeTokens().fcmToken;
   let token: string | null = null;
   try {
     const res = await VoiceBeamNative.getFcmToken();
@@ -255,7 +279,7 @@ export async function heartbeatNativePushToken(force = false): Promise<boolean> 
   } catch {
     // fall through to stored token
   }
-  if (!token) token = getStoredNativeTokens().fcmToken;
+  if (!token) token = prevToken;
   if (!token) {
     setNativePushSyncState('failed', 'No push token on this phone yet');
     return false;
@@ -265,7 +289,7 @@ export async function heartbeatNativePushToken(force = false): Promise<boolean> 
   } catch {
     // ignore
   }
-  return uploadNativePushToken(token);
+  return uploadNativePushToken(token, prevToken);
 }
 
 export async function unregisterNativePushToken(): Promise<void> {
@@ -284,13 +308,14 @@ export async function unregisterNativePushToken(): Promise<void> {
 
 function storeFcmToken(token: string): void {
   if (!token) return;
+  const prevToken = getStoredNativeTokens().fcmToken;
   try {
     localStorage.setItem(FCM_TOKEN_STORAGE_KEY, token);
   } catch {
     // ignore storage errors
   }
   window.dispatchEvent(new CustomEvent('voicebeam:fcm-token', { detail: { token } }));
-  void uploadNativePushToken(token);
+  void uploadNativePushToken(token, prevToken);
 }
 
 export interface NativeBridgeCallbacks {

@@ -1164,6 +1164,29 @@ function getTargetPushTokens(
   });
 }
 
+const FCM_RESERVED_KEYS = new Set(['from', 'message_type', 'notification', 'collapse_key']);
+
+function sanitizeFcmDataPayload(raw: Record<string, string>): Record<string, string> {
+  const clean: Record<string, string> = {};
+  if (typeof raw.from === 'string' && raw.from && !raw.fromId) {
+    clean.fromId = raw.from;
+  }
+  for (const [key, val] of Object.entries(raw)) {
+    const lower = key.toLowerCase();
+    if (
+      FCM_RESERVED_KEYS.has(lower) ||
+      lower.startsWith('google.') ||
+      lower.startsWith('gcm.')
+    ) {
+      continue;
+    }
+    if (val !== undefined && val !== null) {
+      clean[key] = String(val);
+    }
+  }
+  return clean;
+}
+
 async function dispatchFcmDataPush(
   tokens: PushTokenRecord[],
   dataPayload: Record<string, string>
@@ -1180,60 +1203,109 @@ async function dispatchFcmDataPush(
   }
   if (!accessToken) return 0;
 
-  let sent = 0;
+  const cleanData = sanitizeFcmDataPayload(dataPayload);
+  const payloadType = (cleanData.type || '').toLowerCase();
+  const ttlSeconds =
+    payloadType === 'panic'
+      ? 600
+      : payloadType === 'voice' || payloadType === 'voice:push'
+        ? 300
+        : payloadType === 'cancel'
+          ? 30
+          : 60;
+  const collapseScope =
+    cleanData.targetType === 'channel' && cleanData.channelCode
+      ? `:${cleanData.channelCode}`
+      : '';
+  const collapseKey =
+    payloadType === 'panic'
+      ? undefined
+      : payloadType === 'voice' || payloadType === 'voice:push'
+        ? `voice:${cleanData.senderId || ''}${collapseScope}`
+        : `ring:${cleanData.senderId || ''}${collapseScope}`;
+
+  const staleCutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  const liveTokens: PushTokenRecord[] = [];
   let removedAny = false;
+  for (const row of tokens) {
+    if (row.updatedAt && row.updatedAt < staleCutoff) {
+      delete store.pushTokens[row.token];
+      removedAny = true;
+    } else {
+      liveTokens.push(row);
+    }
+  }
+
+  let sent = 0;
   await Promise.all(
-    tokens.map(async (row) => {
-      try {
-        const res = await fetch(
-          `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              message: {
-                token: row.token,
-                data: dataPayload,
-                android: { priority: 'HIGH', ttl: '60s' },
-                apns: {
-                  headers: { 'apns-priority': '10', 'apns-push-type': 'background' },
-                  payload: { aps: { 'content-available': 1, sound: 'default' } },
-                },
+    liveTokens.map(async (row) => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (attempt > 0) {
+          await new Promise((resolve) => setTimeout(resolve, attempt === 1 ? 800 : 2000));
+        }
+        try {
+          const res = await fetch(
+            `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
               },
-            }),
+              body: JSON.stringify({
+                message: {
+                  token: row.token,
+                  data: cleanData,
+                  android: {
+                    priority: 'HIGH',
+                    ttl: `${ttlSeconds}s`,
+                    direct_boot_ok: true,
+                    ...(collapseKey ? { collapse_key: collapseKey } : {}),
+                  },
+                  apns: {
+                    headers: { 'apns-priority': '10', 'apns-push-type': 'background' },
+                    payload: { aps: { 'content-available': 1 } },
+                  },
+                },
+              }),
+            }
+          );
+          if (res.ok) {
+            sent += 1;
+            return;
           }
-        );
-        if (res.ok) {
-          sent += 1;
-          return;
+          const errBody = (await res.json().catch(() => ({}))) as {
+            error?: { status?: string; message?: string; details?: Array<{ errorCode?: string }> };
+          };
+          const fcmCode = errBody.error?.details?.find((d) => typeof d.errorCode === 'string')?.errorCode || '';
+          const errMsg = (errBody.error?.message || '').toLowerCase();
+          const statusStr = (errBody.error?.status || '').toUpperCase();
+          const isDeadToken =
+            res.status === 404 ||
+            statusStr === 'NOT_FOUND' ||
+            fcmCode === 'UNREGISTERED' ||
+            fcmCode === 'NOT_REGISTERED' ||
+            fcmCode === 'INVALID_REGISTRATION' ||
+            fcmCode === 'NotRegistered' ||
+            fcmCode === 'InvalidRegistration' ||
+            (res.status === 400 &&
+              (errMsg.includes('registration token is not a valid') ||
+                errMsg.includes('not a valid fcm registration token')));
+          if (isDeadToken) {
+            delete store.pushTokens[row.token];
+            removedAny = true;
+            return;
+          }
+          const transient =
+            res.status >= 500 ||
+            statusStr === 'UNAVAILABLE' ||
+            statusStr === 'RESOURCE_EXHAUSTED' ||
+            fcmCode === 'UNAVAILABLE' ||
+            fcmCode === 'QUOTA_EXCEEDED';
+          if (!transient) return;
+        } catch {
+          // transient network error: retry up to 2 times
         }
-        const errBody = (await res.json().catch(() => ({}))) as {
-          error?: { status?: string; message?: string; details?: Array<{ errorCode?: string }> };
-        };
-        const fcmCode = errBody.error?.details?.find((d) => typeof d.errorCode === 'string')?.errorCode || '';
-        const errMsg = (errBody.error?.message || '').toLowerCase();
-        const statusStr = (errBody.error?.status || '').toUpperCase();
-        if (
-          res.status === 404 ||
-          statusStr === 'NOT_FOUND' ||
-          fcmCode === 'UNREGISTERED' ||
-          fcmCode === 'NOT_REGISTERED' ||
-          fcmCode === 'INVALID_REGISTRATION' ||
-          fcmCode === 'NotRegistered' ||
-          fcmCode === 'InvalidRegistration' ||
-          (res.status === 400 &&
-            (fcmCode === 'INVALID_ARGUMENT' ||
-              errMsg.includes('registration token is not a valid') ||
-              errMsg.includes('not a valid fcm registration token')))
-        ) {
-          delete store.pushTokens[row.token];
-          removedAny = true;
-        }
-      } catch {
-        // ignore transient network errors
       }
     })
   );
@@ -2501,16 +2573,28 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid push token' });
       return;
     }
+    const cleanOldToken = typeof req.body?.oldToken === 'string' ? req.body.oldToken.trim() : '';
+    if (cleanOldToken && cleanOldToken !== cleanToken && store.pushTokens[cleanOldToken]?.userId === account.userId) {
+      delete store.pushTokens[cleanOldToken];
+    }
     const cleanPlatform: 'android' | 'ios' = req.body?.platform === 'ios' ? 'ios' : 'android';
+    const now = Date.now();
     store.pushTokens[cleanToken] = {
       token: cleanToken,
       userId: account.userId,
       platform: cleanPlatform,
-      updatedAt: Date.now(),
+      updatedAt: now,
     };
+    const staleCutoff = now - 30 * 24 * 60 * 60 * 1000;
+    for (const [k, row] of Object.entries(store.pushTokens)) {
+      if (row.userId === account.userId && row.updatedAt < staleCutoff) {
+        delete store.pushTokens[k];
+      }
+    }
+    const devices = Object.values(store.pushTokens).filter((r) => r.userId === account.userId).length;
     persistStore();
     broadcastDirectory(account.userId);
-    res.json({ ok: true, userId: account.userId, platform: cleanPlatform });
+    res.json({ ok: true, userId: account.userId, platform: cleanPlatform, verifiedAt: now, devices });
   });
 
   app.post('/api/push/unregister', requireAuth, (req: AuthedRequest, res) => {
@@ -2674,7 +2758,7 @@ async function startServer() {
       type: 'voice',
       kind: cleanKind,
       liveSessionId: cleanLiveSessionId || '',
-      from: `@${account.userId}`,
+      fromId: `@${account.userId}`,
       senderId: account.userId,
       senderName: `${account.displayName} (@${account.userId})`,
       msgId,
@@ -2818,7 +2902,7 @@ async function startServer() {
       const fcmTokens = getTargetPushTokens(account.userId, cleanTargetType, cleanChannel, cleanTargetUserId);
       const fcmSent = await dispatchFcmDataPush(fcmTokens, {
         type: 'cancel',
-        from: `@${account.userId}`,
+        fromId: `@${account.userId}`,
         senderId: account.userId,
         msgId: ringId,
         clipUrl: '',
@@ -2910,7 +2994,7 @@ async function startServer() {
     );
     const fcmSent = await dispatchFcmDataPush(fcmTokens, {
       type: 'ring',
-      from: `@${account.userId}`,
+      fromId: `@${account.userId}`,
       senderId: account.userId,
       senderName: `${account.displayName} (@${account.userId})`,
       msgId: ringId,
@@ -3003,7 +3087,7 @@ async function startServer() {
     const fcmTokens = Object.values(store.pushTokens).filter((row) => recipientSet.has(row.userId));
     const fcmSent = await dispatchFcmDataPush(fcmTokens, {
       type: 'panic',
-      from: `@${account.userId}`,
+      fromId: `@${account.userId}`,
       senderId: account.userId,
       senderName: `Emergency from ${account.displayName} (@${account.userId})`,
       msgId: panicId,
@@ -3064,7 +3148,7 @@ async function startServer() {
     const fcmTokens = getTargetPushTokens(account.userId, cleanTargetType, cleanChannel, cleanTargetUserId);
     const fcmSent = await dispatchFcmDataPush(fcmTokens, {
       type: 'cancel',
-      from: `@${account.userId}`,
+      fromId: `@${account.userId}`,
       senderId: account.userId,
       msgId: cancelId,
       clipUrl: '',

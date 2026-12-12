@@ -35,15 +35,33 @@ export function useWebPush(
       setPermission('unsupported');
       return;
     }
-    setPermission(Notification.permission);
+    const permNow = Notification.permission;
+    setPermission(permNow);
 
     if (!isAuthenticated || !userId) return;
 
     let cancelled = false;
-    (async () => {
+    let lastSyncAt = 0;
+
+    const syncPushSubscription = async (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastSyncAt < 60_000) return;
+      lastSyncAt = now;
       try {
         const reg = await navigator.serviceWorker.ready;
-        const existing = await reg.pushManager.getSubscription();
+        let existing = await reg.pushManager.getSubscription();
+        // Self-heal silently if permission is already granted but browser rotated/dropped subscription
+        if (!existing && Notification.permission === 'granted') {
+          const keyRes = await apiFetch('/api/push/vapid-key');
+          if (keyRes.ok) {
+            const { publicKey } = (await keyRes.json()) as { publicKey: string };
+            const appServerKey = urlBase64ToUint8Array(publicKey);
+            existing = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: appServerKey.buffer as ArrayBuffer,
+            });
+          }
+        }
         if (!cancelled && existing) {
           setIsSubscribed(true);
           await apiFetch('/api/push/subscribe', {
@@ -57,12 +75,36 @@ export function useWebPush(
       } catch {
         // ignore silent sync error
       }
-    })();
+    };
+
+    void syncPushSubscription(true);
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        setPermission(Notification.permission);
+        void syncPushSubscription(false);
+      }
+    };
+    const onOnline = () => {
+      void syncPushSubscription(true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    window.addEventListener('online', onOnline);
+    const heartbeatTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncPushSubscription(false);
+      }
+    }, 5 * 60_000);
 
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+      window.removeEventListener('online', onOnline);
+      window.clearInterval(heartbeatTimer);
     };
-  }, [isSupported, isAuthenticated, userId]);
+  }, [isSupported, isAuthenticated, userId, channelCode]);
 
   const subscribe = useCallback(async (): Promise<boolean> => {
     if (!isAuthenticated) return false;

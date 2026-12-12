@@ -10,6 +10,15 @@ class MainActivity : BridgeActivity() {
         window.decorView.setBackgroundColor(Color.parseColor("#09090b"))
         registerPlugin(VoiceBeamNativePlugin::class.java)
         super.onCreate(savedInstanceState)
+        bridge?.webView?.let { wv ->
+            wv.setBackgroundColor(Color.parseColor("#09090b"))
+            try {
+                wv.settings.mediaPlaybackRequiresUserGesture = false
+                wv.settings.setGeolocationEnabled(false)
+            } catch (_: Throwable) {
+                // ignore on restricted WebViews
+            }
+        }
         handleVoiceLaunchIntent(intent)
         handleDeepLink(intent)
     }

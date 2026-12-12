@@ -106,8 +106,8 @@ class VoiceBeamNativePlugin : Plugin() {
         val micGranted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         val micAsked = prefs.getBoolean("mic_asked_once", false)
-        val micRefused =
-            activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true || micAsked
+        val micRefused = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            (activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true || micAsked)
         perms.put("microphone", if (micGranted) "granted" else if (micRefused) "denied" else "prompt")
 
         // 3. Full-screen intent (Android 14+ / API 34+)
@@ -119,13 +119,21 @@ class VoiceBeamNativePlugin : Plugin() {
         }
         perms.put("full_screen_intent", if (fullScreenGranted) "granted" else "prompt")
 
-        // 4. Do Not Disturb access
-        val dndGranted = nm.isNotificationPolicyAccessGranted
+        // 4. Do Not Disturb access (API 23+)
+        val dndGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            nm.isNotificationPolicyAccessGranted
+        } else {
+            true
+        }
         perms.put("dnd_access", if (dndGranted) "granted" else "prompt")
 
-        // 5. Ignore battery optimization
+        // 5. Ignore battery optimization (API 23+)
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val batteryGranted = pm.isIgnoringBatteryOptimizations(ctx.packageName)
+        val batteryGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pm.isIgnoringBatteryOptimizations(ctx.packageName)
+        } else {
+            true
+        }
         perms.put("battery_optimization", if (batteryGranted) "granted" else "prompt")
 
         // 6. Autostart (OEM-specific). Android has no API to read OEM autostart toggle state.
@@ -181,8 +189,9 @@ class VoiceBeamNativePlugin : Plugin() {
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED || getPermissionState("microphone") == PermissionState.GRANTED
         val prefs = context.getSharedPreferences(VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE)
-        val refused = activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true ||
-            prefs.getBoolean("mic_asked_once", false)
+        val refused = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            (activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == true ||
+                prefs.getBoolean("mic_asked_once", false))
         val state = if (granted) "granted" else if (refused) "denied" else "prompt"
         call.resolve(JSObject().put("state", state))
     }
@@ -206,6 +215,24 @@ class VoiceBeamNativePlugin : Plugin() {
         val id = call.getString("id") ?: ""
         val opened = openExactSettingsScreen(id)
         call.resolve(JSObject().put("opened", opened))
+    }
+
+    @PluginMethod
+    fun openExternalUrl(call: PluginCall) {
+        val rawUrl = call.getString("url")?.trim() ?: ""
+        if (!rawUrl.startsWith("https://")) {
+            call.resolve(JSObject().put("opened", false))
+            return
+        }
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            call.resolve(JSObject().put("opened", true))
+        } catch (_: Throwable) {
+            call.resolve(JSObject().put("opened", false))
+        }
     }
 
     @PluginMethod
@@ -320,13 +347,17 @@ class VoiceBeamNativePlugin : Plugin() {
                 }
             }
             "dnd_access" -> {
-                candidates.add(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    candidates.add(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                }
             }
             "battery_optimization" -> {
-                candidates.add(
-                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).setData(pkgUri)
-                )
-                candidates.add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    candidates.add(
+                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).setData(pkgUri)
+                    )
+                    candidates.add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }
             }
             "autostart" -> {
                 candidates.addAll(buildOemAutostartIntents())
@@ -354,11 +385,15 @@ class VoiceBeamNativePlugin : Plugin() {
         return listOf(
             Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")),
             Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")),
+            Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity")),
+            Intent().setComponent(ComponentName("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerControlActivity")),
+            Intent().setComponent(ComponentName("com.coloros.oppoguardelf", "com.coloros.powermanager.fuelgaue.PowerUsageModelActivity")),
             Intent().setComponent(ComponentName("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity")),
             // Vivo family (Vivo / iQOO, FuntouchOS/OriginOS) background
             // start-up managers; resolveActivity guards every candidate.
             Intent().setComponent(ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")),
             Intent().setComponent(ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.PurviewTabActivity")),
+            Intent().setComponent(ComponentName("com.vivo.abe", "com.vivo.applicationbehaviorengine.ui.ExcessivePowerManagerActivity")),
             Intent().setComponent(ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity")),
             Intent().setComponent(ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManagerActivity")),
             Intent().setComponent(ComponentName("com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity")),
@@ -367,13 +402,12 @@ class VoiceBeamNativePlugin : Plugin() {
             Intent().setComponent(ComponentName("com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity")),
             Intent().setComponent(ComponentName("com.samsung.android.sm", "com.samsung.android.sm.battery.ui.BatteryActivity")),
             // Transsion (Infinix/Tecno/Itel) Phone Master auto-start managers.
-            // resolveActivity guards every candidate; unknown components
-            // simply fall through to the app-info settings page.
             Intent().setComponent(ComponentName("com.transsion.phonemaster", "com.transsion.phonemaster.activity.MainActivity")),
+            Intent().setComponent(ComponentName("com.transsion.phonemanager", "com.transsion.phonemanager.activity.MainActivity")),
+            Intent().setComponent(ComponentName("com.transsion.batterymanager", "com.transsion.batterymanager.BatteryManagerActivity")),
             Intent().setComponent(ComponentName("com.cyin.himgr", "com.cyin.himgr.activity.MainActivity")),
             Intent().setComponent(ComponentName("com.transsion.phonemaster", "com.phonemaster.activity.MainActivity")),
-            Intent().setComponent(ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")),
-            Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"))
+            Intent().setComponent(ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"))
         )
     }
 }

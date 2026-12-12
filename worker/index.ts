@@ -685,6 +685,29 @@ async function getFcmAccessToken(
   return { token: tokenJson.access_token, expiresAt };
 }
 
+const FCM_RESERVED_KEYS = new Set(['from', 'message_type', 'notification', 'collapse_key']);
+
+function sanitizeFcmDataPayload(raw: Record<string, string>): Record<string, string> {
+  const clean: Record<string, string> = {};
+  if (typeof raw.from === 'string' && raw.from && !raw.fromId) {
+    clean.fromId = raw.from;
+  }
+  for (const [key, val] of Object.entries(raw)) {
+    const lower = key.toLowerCase();
+    if (
+      FCM_RESERVED_KEYS.has(lower) ||
+      lower.startsWith('google.') ||
+      lower.startsWith('gcm.')
+    ) {
+      continue;
+    }
+    if (val !== undefined && val !== null) {
+      clean[key] = String(val);
+    }
+  }
+  return clean;
+}
+
 async function sendFcmV1DataMessage(
   sa: FcmServiceAccount,
   accessToken: string,
@@ -693,6 +716,7 @@ async function sendFcmV1DataMessage(
   ttlSeconds = 60,
   collapseKey?: string
 ): Promise<{ ok: boolean; removeToken: boolean; transient: boolean }> {
+  const cleanData = sanitizeFcmDataPayload(dataPayload);
   const res = await fetch(
     `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`,
     {
@@ -704,10 +728,11 @@ async function sendFcmV1DataMessage(
       body: JSON.stringify({
         message: {
           token: deviceToken,
-          data: dataPayload,
+          data: cleanData,
           android: {
             priority: 'HIGH',
             ttl: `${ttlSeconds}s`,
+            direct_boot_ok: true,
             // Collapse: a newer push with the same key replaces a still-
             // queued older one, so a phone coming back online hears the
             // latest ring/voice once instead of a stale blast stack.
@@ -723,7 +748,6 @@ async function sendFcmV1DataMessage(
             payload: {
               aps: {
                 'content-available': 1,
-                sound: 'default',
               },
             },
           },
@@ -3803,13 +3827,22 @@ export class VoiceRelayDO extends DurableObject<Env> {
     if (pathname === '/api/push/register' && request.method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as {
         token?: string;
+        oldToken?: string;
         platform?: string;
       };
       const cleanToken = typeof body.token === 'string' ? body.token.trim() : '';
       if (cleanToken.length < 16 || cleanToken.length > 4096) {
         return Response.json({ error: 'Invalid push token' }, { status: 400 });
       }
+      const cleanOldToken = typeof body.oldToken === 'string' ? body.oldToken.trim() : '';
       const cleanPlatform = body.platform === 'ios' ? 'ios' : 'android';
+      if (cleanOldToken && cleanOldToken !== cleanToken) {
+        this.sql.exec(
+          'DELETE FROM push_tokens WHERE user_id = ? AND token = ?',
+          account.user_id,
+          cleanOldToken
+        );
+      }
       this.sql.exec(
         `INSERT INTO push_tokens (token, user_id, platform, updated_at)
          VALUES (?, ?, ?, ?)
@@ -4127,6 +4160,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         senderName: `${account.display_name} (@${account.user_id})`,
         msgId,
         clipUrl: fullClipUrl,
+        audioUrl: signedRelUrl,
         clipSeconds: String(clipSeconds),
         targetType: cleanTargetType,
         channelCode: cleanChannel,

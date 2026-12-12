@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { CheckCircle2, Download, RefreshCw } from 'lucide-react';
+import { isNativeCapacitor, openExternalUrl } from '../lib/nativeBridge';
 import {
   APK_DOWNLOAD_URL,
   fetchLatestVersion,
@@ -57,6 +58,14 @@ export function CheckForUpdate() {
           href={APK_DOWNLOAD_URL}
           target="_blank"
           rel="noreferrer"
+          onClick={(e) => {
+            if (isNativeCapacitor()) {
+              e.preventDefault();
+              void openExternalUrl(APK_DOWNLOAD_URL).then((opened) => {
+                if (!opened) window.location.assign(APK_DOWNLOAD_URL);
+              });
+            }
+          }}
           className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-3 text-xs font-bold text-white hover:bg-orange-600 active:scale-[0.97] transition-all"
         >
           <Download className="w-3.5 h-3.5" />

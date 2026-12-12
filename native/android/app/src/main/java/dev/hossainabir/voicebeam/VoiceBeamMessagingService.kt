@@ -8,10 +8,14 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.PowerManager
+import android.webkit.CookieManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
 
 class VoiceBeamMessagingService : FirebaseMessagingService() {
 
@@ -25,6 +29,8 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
         const val KEY_FOREGROUND_AT = "app_foreground_at"
         const val KEY_RECEIVED_VOLUME = "received_volume_percent"
         const val KEY_PLAYED_IDS = "played_msg_ids"
+        private const val WORKER_ORIGIN = "https://voicebeam.hossainabirdev.workers.dev"
+        private val tokenExecutor = Executors.newSingleThreadExecutor()
 
         /** True only while the activity is resumed (heartbeat-fresh). */
         fun isAppForeground(context: Context): Boolean {
@@ -80,11 +86,52 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_FCM_TOKEN, token)
-            .apply()
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prevToken = prefs.getString(KEY_FCM_TOKEN, null)
+        prefs.edit().putString(KEY_FCM_TOKEN, token).apply()
         VoiceBeamNativePlugin.notifyNewToken(token)
+
+        // Upload rotated token immediately even if the app is completely closed.
+        tokenExecutor.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                val url = "$WORKER_ORIGIN/api/push/register"
+                val cookies = try {
+                    CookieManager.getInstance().getCookie(url)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (cookies.isNullOrBlank()) return@execute
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("X-Requested-With", "VoiceBeam")
+                    setRequestProperty("Cookie", cookies)
+                }
+                val safeTok = token.replace("\\", "").replace("\"", "")
+                val safeOld = if (!prevToken.isNullOrBlank() && prevToken != token) {
+                    prevToken.replace("\\", "").replace("\"", "")
+                } else ""
+                val body = if (safeOld.isNotEmpty()) {
+                    "{\"token\":\"$safeTok\",\"oldToken\":\"$safeOld\",\"platform\":\"android\"}"
+                } else {
+                    "{\"token\":\"$safeTok\",\"platform\":\"android\"}"
+                }
+                conn.outputStream.use { it.write(body.toByteArray()) }
+                conn.responseCode
+            } catch (_: Throwable) {
+                // App open heartbeat / retryUploadNativePushToken will self-heal next launch
+            } finally {
+                try {
+                    conn?.disconnect()
+                } catch (_: Throwable) {
+                    // ignore
+                }
+            }
+        }
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
@@ -93,7 +140,8 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
         if (data.isEmpty()) return
 
         val type = (data["type"] ?: "").lowercase()
-        val senderId = data["senderId"] ?: data["sender"] ?: "FRIEND"
+        val fromIdClean = data["fromId"]?.removePrefix("@")?.takeIf { it.isNotBlank() }
+        val senderId = data["senderId"] ?: fromIdClean ?: data["sender"] ?: "FRIEND"
         val senderName = data["senderName"] ?: "@$senderId"
         val targetType = if (data["targetType"] == "channel") "channel" else "direct"
         val channelCode = data["channelCode"] ?: ""

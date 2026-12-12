@@ -313,6 +313,9 @@ class VoicePlaybackForegroundService : Service() {
                 .build()
             audioFocusRequest = req
             am.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(null, stream, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
         }
         return useAlarm
     }
@@ -455,6 +458,37 @@ class VoicePlaybackForegroundService : Service() {
         }
     }
 
+    private fun detectClipExtension(url: String, contentType: String?, file: File): String {
+        val ct = (contentType ?: "").lowercase()
+        if (ct.contains("webm")) return "webm"
+        if (ct.contains("ogg")) return "ogg"
+        if (ct.contains("mp4") || ct.contains("m4a") || ct.contains("aac")) return "m4a"
+        if (ct.contains("wav")) return "wav"
+        try {
+            val head = ByteArray(12)
+            file.inputStream().use { ins ->
+                val n = ins.read(head)
+                if (n >= 4 && head[0] == 0x1a.toByte() && head[1] == 0x45.toByte() && head[2] == 0xdf.toByte() && head[3] == 0xa3.toByte()) {
+                    return "webm"
+                }
+                if (n >= 4 && head[0] == 0x4f.toByte() && head[1] == 0x67.toByte() && head[2] == 0x67.toByte() && head[3] == 0x53.toByte()) {
+                    return "ogg"
+                }
+                if (n >= 8 && head[4] == 0x66.toByte() && head[5] == 0x74.toByte() && head[6] == 0x79.toByte() && head[7] == 0x70.toByte()) {
+                    return "m4a"
+                }
+            }
+        } catch (_: Throwable) {
+            // fallback to URL inspection
+        }
+        return when {
+            url.contains(".webm") -> "webm"
+            url.contains(".ogg") -> "ogg"
+            url.contains(".m4a") -> "m4a"
+            else -> "wav"
+        }
+    }
+
     private fun playIncomingVoiceClipLoudly(rawUrl: String, toneId: String = "chime") {
         val myGen = playbackGen.incrementAndGet()
         stopPlaybackOnly()
@@ -462,47 +496,98 @@ class VoicePlaybackForegroundService : Service() {
         startShortAlertVibration()
 
         if (rawUrl.isBlank()) {
-            stopAllAndFinish()
+            Handler(Looper.getMainLooper()).post { finishItemOrAdvanceQueue() }
             return
         }
 
         val baseUrl = if (rawUrl.startsWith("http")) rawUrl else "$WORKER_ORIGIN$rawUrl"
         val resolvedUrl = baseUrl + (if (baseUrl.contains("?")) "&" else "?") + "fmt=adpcm"
         executor.execute {
-            val ext = when { baseUrl.contains(".webm") -> "webm"; baseUrl.contains(".ogg") -> "ogg"; baseUrl.contains(".m4a") -> "m4a"; else -> "wav" }
-            val tmpFile = File(cacheDir, "incoming_clip_${System.currentTimeMillis()}.$ext")
-            var conn: HttpURLConnection? = null
             try {
-                conn = (URL(resolvedUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8000
-                    readTimeout = 12000
-                    instanceFollowRedirects = true
-                    val cookies = try {
-                        CookieManager.getInstance().getCookie(resolvedUrl)
-                    } catch (_: Throwable) {
-                        null
-                    }
-                    if (!cookies.isNullOrBlank()) {
-                        setRequestProperty("Cookie", cookies)
+                val staleBefore = System.currentTimeMillis() - 3_600_000L
+                cacheDir.listFiles()?.forEach { f ->
+                    if (f.name.startsWith("incoming_clip_") && f.lastModified() < staleBefore) {
+                        f.delete()
                     }
                 }
-                val status = conn.responseCode
-                if (status !in 200..299) {
-                    throw IllegalStateException("Clip download HTTP $status")
-                }
-                conn.inputStream.use { input ->
-                    FileOutputStream(tmpFile).use { output ->
-                        input.copyTo(output, 32768)
+            } catch (_: Throwable) {
+                // ignore cache cleanup error
+            }
+            val rawTmpFile = File(cacheDir, "incoming_clip_${System.currentTimeMillis()}.tmp")
+            var playFile = rawTmpFile
+            try {
+                var downloaded = false
+                var contentType: String? = null
+                var lastErr: Throwable? = null
+                for (attempt in 0..2) {
+                    if (playbackGen.get() != myGen) {
+                        rawTmpFile.delete()
+                        return@execute
                     }
+                    if (attempt > 0) {
+                        try {
+                            Thread.sleep(if (attempt == 1) 400L else 1000L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                    var conn: HttpURLConnection? = null
+                    try {
+                        conn = (URL(resolvedUrl).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 8000
+                            readTimeout = 12000
+                            instanceFollowRedirects = true
+                            val cookies = try {
+                                CookieManager.getInstance().getCookie(resolvedUrl)
+                            } catch (_: Throwable) {
+                                null
+                            }
+                            if (!cookies.isNullOrBlank()) {
+                                setRequestProperty("Cookie", cookies)
+                            }
+                        }
+                        val status = conn.responseCode
+                        if (status in 200..299) {
+                            contentType = conn.contentType
+                            conn.inputStream.use { input ->
+                                FileOutputStream(rawTmpFile).use { output ->
+                                    input.copyTo(output, 32768)
+                                }
+                            }
+                            downloaded = true
+                            break
+                        }
+                        lastErr = IllegalStateException("Clip download HTTP $status")
+                        if (status in 400..499 && status != 429) {
+                            break
+                        }
+                    } catch (err: Throwable) {
+                        lastErr = err
+                    } finally {
+                        try {
+                            conn?.disconnect()
+                        } catch (_: Throwable) {
+                            // ignore
+                        }
+                    }
+                }
+                if (!downloaded) {
+                    throw (lastErr ?: IllegalStateException("Clip download failed"))
                 }
 
-                // Clips arrive as IMA-ADPCM WAV (~8KB/s); MediaPlayer can't
-                // play that, so decode to PCM WAV first. Old PCM clips pass
-                // through untouched.
-                decodeAdpcmWavInPlace(tmpFile)
+                val ext = detectClipExtension(baseUrl, contentType, rawTmpFile)
+                val typedFile = File(cacheDir, "incoming_clip_${System.currentTimeMillis()}.$ext")
+                if (rawTmpFile.renameTo(typedFile)) {
+                    playFile = typedFile
+                }
+
+                if (ext == "wav") {
+                    // ADPCM WAV clips decode to PCM WAV for MediaPlayer; PCM/Opus pass through.
+                    decodeAdpcmWavInPlace(playFile)
+                }
 
                 if (playbackGen.get() != myGen) {
-                    tmpFile.delete()
+                    playFile.delete()
                     return@execute
                 }
 
@@ -510,10 +595,10 @@ class VoicePlaybackForegroundService : Service() {
                 mediaPlayer = MediaPlayer().apply {
                     setAudioAttributes(attrs)
                     setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
-                    setDataSource(tmpFile.absolutePath)
+                    setDataSource(playFile.absolutePath)
                     setVolume(1.0f, 1.0f)
                     setOnCompletionListener {
-                        tmpFile.delete()
+                        playFile.delete()
                         if (playbackGen.get() == myGen) {
                             // Receiver listened (closed-app auto-play counts):
                             // direct clips disappear for both sides.
@@ -521,7 +606,7 @@ class VoicePlaybackForegroundService : Service() {
                         }
                     }
                     setOnErrorListener { _, _, _ ->
-                        tmpFile.delete()
+                        playFile.delete()
                         if (playbackGen.get() == myGen) {
                             Handler(Looper.getMainLooper()).post { finishItemOrAdvanceQueue() }
                         }
@@ -531,24 +616,18 @@ class VoicePlaybackForegroundService : Service() {
                     if (playbackGen.get() == myGen) {
                         start()
                     } else {
-                        tmpFile.delete()
+                        playFile.delete()
                         release()
                     }
                 }
             } catch (_: Throwable) {
-                // Clip download/playback failed (bad URL, HTTP error, no
-                // network, corrupt file). Do NOT go silent — fall back to the
+                // Clip download/playback failed after retries. Fall back to the
                 // selected tone, played once loudly, so the user still hears
                 // that a voice arrived even when the app is closed.
-                tmpFile.delete()
+                rawTmpFile.delete()
+                playFile.delete()
                 if (playbackGen.get() == myGen) {
                     playSelectedToneOnce(toneId)
-                }
-            } finally {
-                try {
-                    conn?.disconnect()
-                } catch (_: Throwable) {
-                    // ignore
                 }
             }
         }
@@ -648,6 +727,13 @@ class VoicePlaybackForegroundService : Service() {
                 // ignore
             }
             audioFocusRequest = null
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            try {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            } catch (_: Throwable) {
+                // ignore
+            }
         }
         try {
             savedRingVolume?.let { am.setStreamVolume(AudioManager.STREAM_RING, it, 0) }

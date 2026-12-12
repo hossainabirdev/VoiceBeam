@@ -41,6 +41,10 @@ export interface VoiceControlsProps {
   setTxMode: Setter<TxMode>;
   setMicError: Setter<string | null>;
   micError: string | null;
+  micPromptKind: 'explain' | 'denied' | null;
+  onAllowMicrophone: () => Promise<void>;
+  onOpenMicSettings: () => Promise<void>;
+  onDismissMicPrompt: () => void;
   hasSelectedTarget: boolean;
   handleSendTestVoiceClip: () => Promise<void>;
   isUploading: boolean;
@@ -68,7 +72,7 @@ export interface VoiceControlsProps {
 }
 
 export const VoiceControls = React.memo(function VoiceControls(props: VoiceControlsProps) {
-  const { targetType, selectedChannel, targetSummary, cycleReceivedVolume, receivedVolume, toggleArmSpeaker, audioArmed, toggleLockStandby, lockStandby, pushSubscribed, pushLoading, pushError, subscribePush, unsubscribePush, isRecording, txMode, setTxMode, setMicError, micError, hasSelectedTarget, isUploading, listenOnlyBlocked, authUser, audioArmedRef, lockStandbyRef, setAudioArmed, micLevel, formattedRecSec, startRecording, stopAndSendRecording, selectedRingTone, setSelectedRingTone, activeSentRing, ringSentNotice, handleSendRing, handleCancelRing } = props;
+  const { targetType, selectedChannel, targetSummary, cycleReceivedVolume, receivedVolume, toggleArmSpeaker, audioArmed, toggleLockStandby, lockStandby, pushSubscribed, pushLoading, pushError, subscribePush, unsubscribePush, isRecording, txMode, setTxMode, setMicError, micError, micPromptKind, onAllowMicrophone, onOpenMicSettings, onDismissMicPrompt, hasSelectedTarget, isUploading, listenOnlyBlocked, authUser, audioArmedRef, lockStandbyRef, setAudioArmed, micLevel, formattedRecSec, startRecording, stopAndSendRecording, selectedRingTone, setSelectedRingTone, activeSentRing, ringSentNotice, handleSendRing, handleCancelRing } = props;
   return (
     <div className="shrink-0 border-t border-zinc-200 dark:border-zinc-800/90 bg-zinc-100/95 dark:bg-zinc-900/95 acoustic-grill px-3 sm:px-4 pt-2.5 sm:pt-3 pb-safe">
       {targetType === 'channel' &&
@@ -196,6 +200,43 @@ export const VoiceControls = React.memo(function VoiceControls(props: VoiceContr
           ))}
         </div>
       </div>
+
+      {micPromptKind && txMode !== 'ring' && (
+        <div className="mb-2.5 flex items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-50 dark:bg-amber-950/35 px-3 py-2 text-xs text-amber-950 dark:text-amber-100">
+          <p className="min-w-0 leading-snug">
+            {micPromptKind === 'denied'
+              ? 'Microphone access is blocked — enable it in Settings to speak.'
+              : 'Microphone lets friends hear your voice when you speak.'}
+          </p>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {micPromptKind === 'denied' ? (
+              <button
+                type="button"
+                onClick={() => void onOpenMicSettings()}
+                className="min-h-[32px] px-3 rounded-lg bg-amber-500 text-zinc-950 font-bold hover:bg-amber-400 active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap"
+              >
+                Open Settings
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void onAllowMicrophone()}
+                className="min-h-[32px] px-3 rounded-lg bg-orange-500 text-zinc-950 font-bold hover:bg-orange-400 active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap"
+              >
+                Allow
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onDismissMicPrompt}
+              aria-label="Dismiss microphone prompt"
+              className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-amber-800 dark:text-amber-200 hover:bg-amber-500/20 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {(micError || (!isNativeCapacitor() && pushError)) && (
         <p className="mb-2 text-xs text-amber-700 dark:text-amber-400 text-center">

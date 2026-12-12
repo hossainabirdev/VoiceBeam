@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Download, X } from 'lucide-react';
-import { isNativeCapacitor } from '../lib/nativeBridge';
+import { isNativeCapacitor, openExternalUrl } from '../lib/nativeBridge';
 import {
   APK_DOWNLOAD_URL,
   DISMISSED_UPDATE_KEY,
@@ -65,6 +65,14 @@ export function UpdateBanner({ voiceBusy }: { voiceBusy: boolean }) {
           href={APK_DOWNLOAD_URL}
           target="_blank"
           rel="noreferrer"
+          onClick={(e) => {
+            if (isNativeCapacitor()) {
+              e.preventDefault();
+              void openExternalUrl(APK_DOWNLOAD_URL).then((opened) => {
+                if (!opened) window.location.assign(APK_DOWNLOAD_URL);
+              });
+            }
+          }}
           className="min-h-[32px] inline-flex items-center gap-1.5 rounded-xl bg-orange-500 px-3 text-xs font-bold text-white hover:bg-orange-600 active:scale-[0.97] transition-all"
         >
           <Download className="w-3.5 h-3.5" />

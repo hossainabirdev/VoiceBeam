@@ -10,6 +10,7 @@ import { getRuntimePlatform, isNativeCapacitor } from '../lib/nativeBridge';
 import { ToggleSwitch } from './ToggleSwitch';
 import {
   checkAllPermissions,
+  getBrandInstructions,
   getPlatformPermissions,
   isPermissionConfirmed,
   isUnqueryablePermission,
@@ -61,6 +62,11 @@ export const PermissionsHubSection: React.FC<PermissionsHubSectionProps> = ({
   useEffect(() => {
     if (!open) return;
     void refresh();
+    if (platform === 'android') {
+      void getBrandInstructions('autostart').then((guide) => {
+        if (guide) setHelpBanner((prev) => prev || guide);
+      });
+    }
 
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
@@ -73,7 +79,7 @@ export const PermissionsHubSection: React.FC<PermissionsHubSectionProps> = ({
       window.removeEventListener('focus', onVisible);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [open, refresh]);
+  }, [open, platform, refresh]);
 
   const handleAction = async (id: PermissionId) => {
     if (actionInFlightRef.current) return;
@@ -93,8 +99,11 @@ export const PermissionsHubSection: React.FC<PermissionsHubSectionProps> = ({
 
       const req = await requestPermissionStep(id, { onSubscribeWebPush });
       await refresh();
+      const brandGuide = await getBrandInstructions(id);
       if (req.webHelp) {
         setHelpBanner(req.webHelp);
+      } else if (brandGuide) {
+        setHelpBanner(brandGuide);
       } else if (req.settingsOpened) {
         setHelpBanner('Opened system settings — update the toggle, then return to refresh.');
       }
