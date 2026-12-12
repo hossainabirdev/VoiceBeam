@@ -445,6 +445,84 @@ export function createTestVoiceWavBase64(sampleRate = 16000): string {
   return encodeWavBase64([samples], sampleRate);
 }
 
+
+/** FNV-1a hash of a live session id, carried in binary chunk frames so
+ *  the receiver can drop chunks from a previous/switched session. */
+export function liveSessionHash(sessionId: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < sessionId.length; i++) {
+    h ^= sessionId.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/**
+ * Binary live-chunk frame (client -> worker): [0x01][PCM int16 LE...].
+ * Routing comes from the ptt:start the worker already authorized, so no
+ * JSON, no base64 (+33% bytes and encode cost) per 20ms chunk.
+ * Worker -> client: [0x01][sessionHash u32 LE][seq u32 LE][PCM...].
+ */
+export function encodeLiveChunkFrame(pcm: Int16Array): ArrayBuffer {
+  const buf = new ArrayBuffer(1 + pcm.byteLength);
+  const view = new DataView(buf);
+  view.setUint8(0, 0x01);
+  new Uint8Array(buf, 1).set(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+  return buf;
+}
+
+export function decodeLiveChunkFrame(
+  data: ArrayBuffer
+): { sessionHash: number; seq: number; pcm: Int16Array } | null {
+  if (data.byteLength < 9) return null;
+  const view = new DataView(data);
+  if (view.getUint8(0) !== 0x01) return null;
+  const sessionHash = view.getUint32(1, true);
+  const seq = view.getUint32(5, true);
+  const pcmBytes = new Uint8Array(data, 9);
+  const pcm = new Int16Array(pcmBytes.byteLength >> 1);
+  new Uint8Array(pcm.buffer).set(pcmBytes.subarray(0, pcm.byteLength));
+  return { sessionHash, seq, pcm };
+}
+
+/**
+ * AudioWorklet capture processor source (loaded from a Blob URL).
+ * Runs on the audio rendering thread: accumulates 1024 samples and
+ * posts them transferable to the main thread. ScriptProcessor ran the
+ * capture callback ON the main thread, so any UI work (React render,
+ * GC) delayed it and punched gaps into the voice. The worklet cannot
+ * be delayed by the UI.
+ */
+export const CAPTURE_WORKLET_SOURCE = `
+class VoiceBeamCapture extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.buf = new Float32Array(1024);
+    this.filled = 0;
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) {
+      let i = 0;
+      while (i < ch.length) {
+        const take = Math.min(ch.length - i, 1024 - this.filled);
+        this.buf.set(ch.subarray(i, i + take), this.filled);
+        this.filled += take;
+        i += take;
+        if (this.filled === 1024) {
+          const out = this.buf;
+          this.buf = new Float32Array(1024);
+          this.filled = 0;
+          this.port.postMessage(out, [out.buffer]);
+        }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('voicebeam-capture', VoiceBeamCapture);
+`;
+
 export class VoiceAudioEngine {
   private ctx: AudioContext | null = null;
   private outputBoostNode: GainNode | null = null;
@@ -459,7 +537,8 @@ export class VoiceAudioEngine {
   // Adaptive live jitter buffer: start low (90ms) for low latency,
   // grow only when underruns prove the network needs it (max 240ms),
   // decay back down when stable. Fixed 180ms was safe but laggy.
-  private jitterTargetSec = 0.09;
+  private jitterTargetSec = 0.08;
+  private lastLiveSeq = 0;
   private stableChunks = 0;
   private lastLiveBuffer: AudioBuffer | null = null;
 
@@ -893,9 +972,31 @@ export class VoiceAudioEngine {
     }
   }
 
-  public async playLivePcmChunk(pcmBase64: string, sampleRate = TARGET_SAMPLE_RATE): Promise<void> {
-    const ctx = await this.unlockContext();
-    const int16 = base64ToInt16(pcmBase64);
+  /**
+   * Schedule one live PCM chunk gaplessly.
+   *
+   * Polish rules that make live voice sound smooth instead of rough:
+   * - Contiguous chunks (next seq, scheduled exactly back-to-back) get
+   *   NO fade: the waveform is already continuous across the boundary.
+   *   The old code faded every chunk in AND out (4ms each), dipping
+   *   the level every 30ms — audible as roughness/tremolo.
+   * - A 3ms fade-in is applied only after a discontinuity (first
+   *   chunk, underrun, seq gap), where a click would otherwise occur.
+   * - Missing seq numbers are concealed with faded repeats of the
+   *   last chunk (PLC) occupying the exact gap, so timing never
+   *   slips and there is no silence hole.
+   * - Clock drift: if buffered audio runs ahead of the jitter target
+   *   (sender clock faster), playbackRate 1.02 drains it inaudibly;
+   *   if it runs thin, 0.99 stretches it. No drop, no gap.
+   * - Underrun recovery schedules at now+40ms max instead of the full
+   *   jitter target, so a stall does not add a long silence.
+   */
+  public playLivePcm(int16: Int16Array, seq = 0, sampleRate = TARGET_SAMPLE_RATE): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') {
+      void this.unlockContext();
+      if (!ctx) return;
+    }
     if (int16.length === 0) return;
 
     const buffer = ctx.createBuffer(1, int16.length, sampleRate);
@@ -905,70 +1006,93 @@ export class VoiceAudioEngine {
     }
 
     const now = ctx.currentTime;
-    // Adaptive jitter buffer: start at 90ms (low latency), grow only
-    // on underrun (max 240ms), decay toward 70ms when stable. The old
-    // fixed 180ms never crackled but always lagged.
     if (this.nextPlayTime > now + 0.6) {
-      // Latency ran away (long stall then burst): drop this chunk to
-      // pull playback back near real time instead of lagging seconds.
+      // Latency ran away (long stall then burst): drop to pull
+      // playback back near real time instead of lagging seconds.
+      this.lastLiveSeq = seq;
       return;
     }
-    if (this.nextPlayTime < now + 0.01) {
-      // Underrun (or first chunk): network needs more cushion.
-      if (this.nextPlayTime > 0) {
-        this.jitterTargetSec = Math.min(0.24, this.jitterTargetSec + 0.04);
-        // Packet-loss concealment: replay the last chunk faded out
-        // into the gap instead of a hard silence hole.
-        if (this.lastLiveBuffer) {
-          const plc = ctx.createBufferSource();
-          plc.buffer = this.lastLiveBuffer;
-          const plcGain = ctx.createGain();
-          const plcStart = Math.max(now, this.nextPlayTime);
-          plcGain.gain.setValueAtTime(0.55, plcStart);
-          plcGain.gain.linearRampToValueAtTime(
-            0,
-            plcStart + this.lastLiveBuffer.duration
-          );
-          plc.connect(plcGain);
-          plcGain.connect(this.outputBoostNode || ctx.destination);
-          plc.start(plcStart);
-        }
+
+    let discontinuity = false;
+    if (this.nextPlayTime < now + 0.005) {
+      // Underrun (or first chunk of the session).
+      discontinuity = true;
+      if (this.nextPlayTime > 0 && this.lastLiveBuffer) {
+        this.jitterTargetSec = Math.min(0.24, this.jitterTargetSec + 0.03);
+        // PLC: one faded repeat bridging into the restart.
+        this.schedulePlc(ctx, now, 0.5);
       }
       this.stableChunks = 0;
-      this.nextPlayTime = now + this.jitterTargetSec;
+      this.nextPlayTime = now + Math.min(this.jitterTargetSec, 0.04) +
+        (this.lastLiveBuffer && this.nextPlayTime > 0 ? Math.min(this.lastLiveBuffer.duration, 0.02) : 0);
+    } else if (seq > 0 && this.lastLiveSeq > 0 && seq > this.lastLiveSeq + 1) {
+      // Packet loss: conceal the exact missing span (cap 3 chunks).
+      discontinuity = true;
+      const missing = Math.min(seq - this.lastLiveSeq - 1, 3);
+      for (let m = 0; m < missing; m++) {
+        this.schedulePlc(ctx, this.nextPlayTime, 0.6 - m * 0.18);
+        this.nextPlayTime += buffer.duration;
+      }
+      this.jitterTargetSec = Math.min(0.24, this.jitterTargetSec + 0.02);
+      this.stableChunks = 0;
     } else {
       this.stableChunks++;
-      if (this.stableChunks > 100) {
-        // ~3s stable: cautiously shrink toward 70ms floor.
-        this.jitterTargetSec = Math.max(0.07, this.jitterTargetSec - 0.01);
+      if (this.stableChunks > 150) {
+        // ~3s stable at 20ms chunks: cautiously shrink toward 60ms.
+        this.jitterTargetSec = Math.max(0.06, this.jitterTargetSec - 0.01);
         this.stableChunks = 0;
       }
     }
+    if (seq > 0) this.lastLiveSeq = seq;
 
     const source = ctx.createBufferSource();
     source.buffer = buffer;
-    // 4ms fades at chunk edges kill the click/crackle where separately
-    // scheduled buffers butt against each other.
-    const fade = ctx.createGain();
-    const startAt = this.nextPlayTime;
-    const fadeDur = Math.min(0.004, buffer.duration / 4);
-    fade.gain.setValueAtTime(0, startAt);
-    fade.gain.linearRampToValueAtTime(1, startAt + fadeDur);
-    fade.gain.setValueAtTime(1, Math.max(startAt + fadeDur, startAt + buffer.duration - fadeDur));
-    fade.gain.linearRampToValueAtTime(0, startAt + buffer.duration);
-    source.connect(fade);
-    fade.connect(this.outputBoostNode || ctx.destination);
+    // Drift correction via inaudible rate trim.
+    const bufferedSec = this.nextPlayTime - now;
+    source.playbackRate.value =
+      bufferedSec > this.jitterTargetSec + 0.12 ? 1.02 :
+      bufferedSec < this.jitterTargetSec - 0.05 && bufferedSec > 0.02 ? 0.99 : 1;
 
+    const startAt = this.nextPlayTime;
+    if (discontinuity) {
+      const fade = ctx.createGain();
+      const fadeDur = Math.min(0.003, buffer.duration / 4);
+      fade.gain.setValueAtTime(0, startAt);
+      fade.gain.linearRampToValueAtTime(1, startAt + fadeDur);
+      source.connect(fade);
+      fade.connect(this.outputBoostNode || ctx.destination);
+    } else {
+      source.connect(this.outputBoostNode || ctx.destination);
+    }
     source.start(startAt);
-    this.nextPlayTime += buffer.duration;
+    this.nextPlayTime += buffer.duration / source.playbackRate.value;
     this.lastLiveBuffer = buffer;
+  }
+
+  private schedulePlc(ctx: AudioContext, startAt: number, level: number): void {
+    if (!this.lastLiveBuffer) return;
+    const plc = ctx.createBufferSource();
+    plc.buffer = this.lastLiveBuffer;
+    const gain = ctx.createGain();
+    const dur = this.lastLiveBuffer.duration;
+    gain.gain.setValueAtTime(Math.max(0, level), startAt);
+    gain.gain.linearRampToValueAtTime(0, startAt + dur);
+    plc.connect(gain);
+    gain.connect(this.outputBoostNode || ctx.destination);
+    plc.start(startAt);
+  }
+
+  public async playLivePcmChunk(pcmBase64: string, sampleRate = TARGET_SAMPLE_RATE, seq = 0): Promise<void> {
+    await this.unlockContext();
+    this.playLivePcm(base64ToInt16(pcmBase64), seq, sampleRate);
   }
 
   public resetLiveBuffer(): void {
     this.nextPlayTime = 0;
-    this.jitterTargetSec = 0.09;
+    this.jitterTargetSec = 0.08;
     this.stableChunks = 0;
     this.lastLiveBuffer = null;
+    this.lastLiveSeq = 0;
     this.scheduleIdleSuspend();
   }
 

@@ -109,6 +109,21 @@ interface WsAttachment {
   displayName: string;
   channelCode: string;
   isTalking: boolean;
+  /** Client accepts binary live-chunk frames (no base64 JSON). */
+  binaryLive?: boolean;
+  /** Authorized live session, set once at ptt:start. Chunks relay on
+   *  this cached authorization (revalidated every 5s) instead of
+   *  running friend/member/block SQL queries for every 20ms chunk. */
+  live?: {
+    targetType: VoiceTargetType;
+    targetUserId?: string;
+    channelCode: string;
+    sessionId: string;
+    mode: 'live' | 'ptt';
+    authorizedAt: number;
+    seq: number;
+    recipientIds: string[];
+  };
 }
 
 interface VapidKeyPair {
@@ -1954,6 +1969,104 @@ export class VoiceRelayDO extends DurableObject<Env> {
     );
   }
 
+
+  private liveRecipients(
+    senderId: string,
+    targetType: VoiceTargetType,
+    channelCode: string,
+    targetUserId?: string
+  ): string[] {
+    if (targetType === 'direct') {
+      if (!targetUserId || this.isBlockedBy(targetUserId, senderId)) return [];
+      return [targetUserId];
+    }
+    const rows = this.sql
+      .exec<{ user_id: string }>(
+        'SELECT user_id FROM channel_members WHERE channel_code = ? LIMIT 500',
+        channelCode
+      )
+      .toArray();
+    return rows
+      .map((r) => r.user_id)
+      .filter((id) => id !== senderId && !this.isBlockedBy(id, senderId));
+  }
+
+  /** Relay one live PCM chunk. Binary-capable recipients get a binary
+   *  frame [0x01][sessionHash u32][seq u32][PCM]; older clients get
+   *  the legacy base64 JSON. No SQL on this path. */
+  private relayLiveChunk(senderWs: WebSocket, att: WsAttachment, pcm: Uint8Array, seq: number): void {
+    const live = att.live;
+    if (!live || pcm.byteLength === 0 || pcm.byteLength > 8192) return;
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < live.sessionId.length; i++) {
+      hash ^= live.sessionId.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    const frame = new ArrayBuffer(9 + pcm.byteLength);
+    const view = new DataView(frame);
+    view.setUint8(0, 0x01);
+    view.setUint32(1, hash >>> 0, true);
+    view.setUint32(5, seq >>> 0, true);
+    new Uint8Array(frame, 9).set(pcm);
+
+    let legacyJson: string | null = null;
+    const recipientSet = new Set(live.recipientIds);
+    const sockets =
+      live.targetType === 'direct' && live.targetUserId
+        ? this.ctx.getWebSockets(live.targetUserId)
+        : this.ctx.getWebSockets();
+    for (const ws of sockets) {
+      if (ws === senderWs) continue;
+      const ratt = ws.deserializeAttachment() as WsAttachment | null;
+      if (!ratt || !recipientSet.has(ratt.userId)) continue;
+      try {
+        if (ratt.binaryLive) {
+          ws.send(frame);
+        } else {
+          if (!legacyJson) {
+            let binary = '';
+            for (let i = 0; i < pcm.byteLength; i += 0x8000) {
+              binary += String.fromCharCode(...pcm.subarray(i, i + 0x8000));
+            }
+            legacyJson = JSON.stringify({
+              type: 'live:chunk',
+              liveSessionId: live.sessionId,
+              senderId: att.userId,
+              senderName: att.displayName,
+              targetType: live.targetType,
+              targetUserId: live.targetUserId,
+              channelCode: live.channelCode,
+              pcmBase64: btoa(binary),
+              sampleRate: 16000,
+              seq,
+            });
+          }
+          ws.send(legacyJson);
+        }
+      } catch {
+        // ignore closed sockets
+      }
+    }
+  }
+
+  /** Re-check live authorization (friendship/membership/block/listen-only)
+   *  at most every 5s during a talk session; returns false to stop relay. */
+  private revalidateLive(att: WsAttachment): boolean {
+    const live = att.live;
+    if (!live) return false;
+    if (Date.now() - live.authorizedAt < 5000) return true;
+    if (live.targetType === 'direct') {
+      if (!live.targetUserId || !this.areFriends(att.userId, live.targetUserId)) return false;
+    } else {
+      if (!live.channelCode || !this.isChannelMember(att.userId, live.channelCode)) return false;
+      const chRow = this.getChannelRow(live.channelCode);
+      if (chRow && !this.canSpeakInChannel(att.userId, chRow)) return false;
+    }
+    live.recipientIds = this.liveRecipients(att.userId, live.targetType, live.channelCode, live.targetUserId);
+    live.authorizedAt = Date.now();
+    return true;
+  }
+
   private broadcastTargeted(
     targetType: VoiceTargetType,
     channelCode: string,
@@ -2007,6 +2120,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         displayName: account.display_name,
         channelCode: validChannel,
         isTalking: false,
+        binaryLive: url.searchParams.get('binaryLive') === '1',
       };
 
       this.ctx.acceptWebSocket(serverWs, [account.user_id]);
@@ -4398,9 +4512,23 @@ export class VoiceRelayDO extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (typeof message !== 'string') return;
     const att = ws.deserializeAttachment() as WsAttachment | null;
     if (!att) return;
+    if (typeof message !== 'string') {
+      // Binary live chunk: [0x01][PCM int16 LE]. Routing/authorization
+      // come from the ptt:start session cached in the attachment.
+      const bytes = new Uint8Array(message);
+      if (bytes.byteLength < 3 || bytes[0] !== 0x01 || !att.live) return;
+      if (!this.revalidateLive(att)) {
+        att.live = undefined;
+        att.isTalking = false;
+        ws.serializeAttachment(att);
+        return;
+      }
+      const seq = ++att.live.seq;
+      this.relayLiveChunk(ws, att, bytes.subarray(1), seq);
+      return;
+    }
 
     let data: Record<string, unknown>;
     try {
@@ -4416,6 +4544,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       const nextChannel =
         requested && this.isChannelMember(att.userId, requested) ? requested : '';
       att.channelCode = nextChannel;
+      if (data.binaryLive === true) att.binaryLive = true;
       ws.serializeAttachment(att);
 
       this.sql.exec(
@@ -4468,6 +4597,16 @@ export class VoiceRelayDO extends DurableObject<Env> {
 
       const liveMode = data.mode === 'ptt' ? 'ptt' : 'live';
       att.isTalking = true;
+      att.live = {
+        targetType,
+        targetUserId,
+        channelCode: activeChannel,
+        sessionId: typeof data.liveSessionId === 'string' ? data.liveSessionId.slice(0, 80) : '',
+        mode: liveMode,
+        authorizedAt: Date.now(),
+        seq: 0,
+        recipientIds: this.liveRecipients(att.userId, targetType, activeChannel, targetUserId),
+      };
       ws.serializeAttachment(att);
 
       this.broadcastTargeted(
@@ -4497,48 +4636,34 @@ export class VoiceRelayDO extends DurableObject<Env> {
     }
 
     if (type === 'ptt:chunk') {
-      if (typeof data.pcmBase64 !== 'string') return;
-      const targetType: VoiceTargetType =
-        data.targetType === 'direct' ? 'direct' : 'channel';
-      const targetUserId =
-        targetType === 'direct' && data.targetUserId
-          ? normalizeUserId(String(data.targetUserId)) || undefined
-          : undefined;
-      const activeChannel =
-        targetType === 'channel'
-          ? normalizeChannelCode(String(data.channelCode || att.channelCode || '')) || ''
-          : '';
-
-      if (targetType === 'direct') {
-        if (!targetUserId || !this.areFriends(att.userId, targetUserId)) return;
-      } else {
-        if (!activeChannel || !this.isChannelMember(att.userId, activeChannel)) return;
-        const chRow = this.getChannelRow(activeChannel);
-        if (chRow && !this.canSpeakInChannel(att.userId, chRow)) return;
+      // Legacy JSON chunk from an older client. If it matches the
+      // authorized session, relay through the same fast path.
+      if (typeof data.pcmBase64 !== 'string' || !att.live) return;
+      const sessionId = typeof data.liveSessionId === 'string' ? data.liveSessionId.slice(0, 80) : '';
+      if (sessionId && att.live.sessionId && sessionId !== att.live.sessionId) return;
+      if (!this.revalidateLive(att)) {
+        att.live = undefined;
+        att.isTalking = false;
+        ws.serializeAttachment(att);
+        return;
       }
-
-      this.broadcastTargeted(
-        targetType,
-        activeChannel,
-        {
-          type: 'live:chunk',
-          liveSessionId: typeof data.liveSessionId === 'string' ? data.liveSessionId.slice(0, 80) : '',
-          senderId: att.userId,
-          senderName: att.displayName,
-          targetType,
-          targetUserId,
-          channelCode: activeChannel,
-          pcmBase64: data.pcmBase64,
-          sampleRate: Number(data.sampleRate) || 16000,
-          seq: Number(data.seq) || 0,
-        },
-        { targetUserId, senderId: att.userId, excludeWs: ws }
-      );
+      let pcm: Uint8Array;
+      try {
+        const binary = atob(data.pcmBase64);
+        pcm = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) pcm[i] = binary.charCodeAt(i);
+      } catch {
+        return;
+      }
+      const seq = Math.max(++att.live.seq, Number(data.seq) || 0);
+      att.live.seq = seq;
+      this.relayLiveChunk(ws, att, pcm, seq);
       return;
     }
 
     if (type === 'ptt:stop') {
       att.isTalking = false;
+      att.live = undefined;
       ws.serializeAttachment(att);
 
       const targetType: VoiceTargetType =

@@ -56,12 +56,15 @@ import {
 } from './lib/nativeBridge';
 import { hasCompletedInitialPermissions } from './lib/permissions';
 import {
+  CAPTURE_WORKLET_SOURCE,
   CaptureProcessor,
   RING_TONES,
+  decodeLiveChunkFrame,
+  encodeLiveChunkFrame,
+  liveSessionHash,
   computeWaveformBars,
   createTestVoiceWavBase64,
   encodeWavBase64,
-  int16ToBase64,
   normalizeClipChunks,
   normalizeRingToneId,
   voiceEngine,
@@ -308,6 +311,9 @@ export default function App() {
   const sentGainRef = useRef(sentGain);
   const lastMicUiRef = useRef(0);
   const lastLiveRxAtRef = useRef<Map<string, number>>(new Map());
+  // Current incoming live session, for binary chunk frames (which carry
+  // only a session hash + seq + PCM; identity comes from live:start).
+  const liveRxRef = useRef<{ sessionId: string; hash: number; senderId: string } | null>(null);
   // Live sessions (Direct Mic / Hold Speak) whose audio this device
   // already played live. The archive clip saved at session end carries
   // the same liveSessionId and must NOT auto-play again on this device.
@@ -369,7 +375,14 @@ export default function App() {
   // Recording & latest-state refs
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const recordCtxRef = useRef<AudioContext | null>(null);
-  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const processorRef = useRef<AudioNode | null>(null);
+  // Warm mic cache: reopening getUserMedia on every Hold Speak press
+  // took 300-800ms and cut the first syllable. After a recording the
+  // stream+context stay warm for 30s (tracks live, nothing captured —
+  // the capture node is disconnected), so the next press sounds in
+  // <50ms. Stopped on timeout, page hide, or cancel.
+  const warmMicRef = useRef<{ stream: MediaStream; ctx: AudioContext; timer: number } | null>(null);
+  const stoppingRef = useRef(false);
   const pcmChunksRef = useRef<Int16Array[]>([]);
   const liveBatchRef = useRef<Int16Array[]>([]);
   const liveSeqRef = useRef(0);
@@ -1077,7 +1090,8 @@ export default function App() {
       setWsStatus(attempt === 0 ? 'connecting' : 'reconnecting');
 
       const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-      const ws = new WebSocket(`${proto}://${window.location.host}/ws`);
+      const ws = new WebSocket(`${proto}://${window.location.host}/ws?binaryLive=1`);
+      ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -1097,6 +1111,29 @@ export default function App() {
       };
 
       ws.onmessage = (event) => {
+        if (event.data instanceof ArrayBuffer) {
+          const frame = decodeLiveChunkFrame(event.data);
+          const rx = liveRxRef.current;
+          if (!frame || !rx || frame.sessionHash !== rx.hash) return;
+          if (
+            audioArmedRef.current &&
+            rx.senderId !== authUserId &&
+            !isSenderMuted(rx.senderId) &&
+            !isQuietNow() &&
+            !busyModeRef.current
+          ) {
+            lastLiveRxAtRef.current.set(rx.senderId, Date.now());
+            if (rx.sessionId) {
+              heardLiveSessionsRef.current.add(rx.sessionId);
+              if (heardLiveSessionsRef.current.size > 100) {
+                const oldest = heardLiveSessionsRef.current.values().next().value;
+                if (oldest) heardLiveSessionsRef.current.delete(oldest);
+              }
+            }
+            voiceEngine.playLivePcm(frame.pcm, frame.seq, 16000);
+          }
+          return;
+        }
         try {
           const data = JSON.parse(event.data);
           if (!data || typeof data.type !== 'string') return;
@@ -1420,6 +1457,11 @@ export default function App() {
               startedAt: data.startedAt || Date.now(),
             });
             voiceEngine.resetLiveBuffer();
+            liveRxRef.current = {
+              sessionId: String(data.liveSessionId || ''),
+              hash: liveSessionHash(String(data.liveSessionId || '')),
+              senderId: String(data.senderId || ''),
+            };
             if (data.senderId !== authUserId) {
               if (!isSenderMuted(data.senderId) && !isQuietNow() && !busyModeRef.current) {
                 navigator.vibrate?.([140, 60, 140]);
@@ -1460,12 +1502,13 @@ export default function App() {
                   if (oldest) heardLiveSessionsRef.current.delete(oldest);
                 }
               }
-              void voiceEngine.playLivePcmChunk(data.pcmBase64, data.sampleRate || 16000);
+              void voiceEngine.playLivePcmChunk(data.pcmBase64, data.sampleRate || 16000, Number(data.seq) || 0);
             }
             return;
           }
 
           if (data.type === 'live:stop') {
+            if (liveRxRef.current?.senderId === data.senderId) liveRxRef.current = null;
             setLiveSpeaker((curr) => (curr?.senderId === data.senderId ? null : curr));
             if (
               audioArmedRef.current &&
@@ -1872,7 +1915,15 @@ export default function App() {
     }
   };
 
-  const cleanupRecordingGraph = () => {
+  const stopWarmMic = () => {
+    if (!warmMicRef.current) return;
+    window.clearTimeout(warmMicRef.current.timer);
+    warmMicRef.current.stream.getTracks().forEach((t) => t.stop());
+    void warmMicRef.current.ctx.close().catch(() => {});
+    warmMicRef.current = null;
+  };
+
+  const cleanupRecordingGraph = (keepWarm = false) => {
     if (recordTimerRef.current) {
       window.clearInterval(recordTimerRef.current);
       recordTimerRef.current = null;
@@ -1881,14 +1932,23 @@ export default function App() {
       processorRef.current.disconnect();
       processorRef.current = null;
     }
-    if (recordCtxRef.current) {
-      void recordCtxRef.current.close();
-      recordCtxRef.current = null;
+    const stream = mediaStreamRef.current;
+    const ctx = recordCtxRef.current;
+    mediaStreamRef.current = null;
+    recordCtxRef.current = null;
+    if (
+      keepWarm &&
+      stream &&
+      ctx &&
+      stream.getTracks().some((t) => t.readyState === 'live')
+    ) {
+      stopWarmMic();
+      const timer = window.setTimeout(stopWarmMic, 30000);
+      warmMicRef.current = { stream, ctx, timer };
+      return;
     }
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-      mediaStreamRef.current = null;
-    }
+    if (ctx) void ctx.close().catch(() => {});
+    if (stream) stream.getTracks().forEach((t) => t.stop());
   };
 
   const isTargetAuthorized = (): boolean => {
@@ -1936,6 +1996,29 @@ export default function App() {
     }
 
     recordingIntentRef.current = true;
+    stoppingRef.current = false;
+
+    // Arm the receiver immediately at press, before the mic opens:
+    // ptt:start goes out first so the other phone is already listening
+    // when the first chunk lands (press-to-first-sound).
+    const isStreamingMode = txModeRef.current === 'ptt' || txModeRef.current === 'live';
+    liveSessionIdRef.current = isStreamingMode
+      ? typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `live-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
+      : '';
+    if (isStreamingMode && wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'ptt:start',
+          mode: txModeRef.current === 'ptt' ? 'ptt' : 'live',
+          liveSessionId: liveSessionIdRef.current,
+          targetType: targetTypeRef.current,
+          targetUserId: targetUserIdRef.current,
+          channelCode: channelCodeRef.current,
+        })
+      );
+    }
 
     try {
       if (!audioArmedRef.current) {
@@ -1947,33 +2030,43 @@ export default function App() {
       }
       if (!recordingIntentRef.current) return;
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          // Browser AGC OFF: CaptureProcessor runs its own slow AGC.
-          // Stacked AGCs pumped and squashed the voice.
-          autoGainControl: false,
-        },
-      });
+      // Reuse the warm mic (30s window) when available — this is what
+      // makes Hold Speak start instantly instead of cutting syllables.
+      let stream: MediaStream;
+      let ctx: AudioContext;
+      const warm = warmMicRef.current;
+      if (warm && warm.stream.getTracks().some((t) => t.readyState === 'live')) {
+        window.clearTimeout(warm.timer);
+        warmMicRef.current = null;
+        stream = warm.stream;
+        ctx = warm.ctx;
+        if (ctx.state === 'suspended') await ctx.resume();
+      } else {
+        stopWarmMic();
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            // Browser AGC OFF: CaptureProcessor runs its own slow AGC.
+            // Stacked AGCs pumped and squashed the voice.
+            autoGainControl: false,
+          },
+        });
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        ctx = new AudioCtx({ latencyHint: 'interactive' });
+      }
       if (!recordingIntentRef.current) {
         stream.getTracks().forEach((t) => t.stop());
+        void ctx.close().catch(() => {});
         return;
       }
       mediaStreamRef.current = stream;
-
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx({ latencyHint: 'interactive' });
       recordCtxRef.current = ctx;
 
       const source = ctx.createMediaStreamSource(stream);
-      // 1024-sample capture buffer (~21ms at 48kHz, was 2048/~43ms):
-      // halves capture latency; still large enough for low-end phones.
-      const processor = ctx.createScriptProcessor(1024, 1, 1);
       const capture = new CaptureProcessor(ctx.sampleRate);
-      processorRef.current = processor;
 
       pcmChunksRef.current = [];
       liveBatchRef.current = [];
@@ -1984,32 +2077,10 @@ export default function App() {
       setIsRecording(true);
       setRecordingMs(0);
       setMicLevel(0.1);
+      if (isStreamingMode) void voiceEngine.playCue('tx-start');
 
-      const isStreamingMode = txModeRef.current === 'ptt' || txModeRef.current === 'live';
-      liveSessionIdRef.current = isStreamingMode
-        ? typeof crypto !== 'undefined' && crypto.randomUUID
-          ? crypto.randomUUID()
-          : `live-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
-        : '';
-      if (isStreamingMode) {
-        void voiceEngine.playCue('tx-start');
-        if (wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(
-            JSON.stringify({
-              type: 'ptt:start',
-              mode: txModeRef.current === 'ptt' ? 'ptt' : 'live',
-              liveSessionId: liveSessionIdRef.current,
-              targetType: targetTypeRef.current,
-              targetUserId: targetUserIdRef.current,
-              channelCode: channelCodeRef.current,
-            })
-          );
-        }
-      }
-
-      processor.onaudioprocess = (ev) => {
+      const handleInput = (input: Float32Array) => {
         if (!isRecordingRef.current) return;
-        const input = ev.inputBuffer.getChannelData(0);
 
         const now = performance.now();
         if (now - lastMicUiRef.current >= 90) {
@@ -2034,9 +2105,10 @@ export default function App() {
           let batchSamples = 0;
           for (const b of liveBatchRef.current) batchSamples += b.length;
 
-          // 480 samples = 30ms live chunks (was 960/60ms): sent
-          // immediately over WS, halves stream packetization latency.
-          if (batchSamples >= 480 && wsRef.current?.readyState === WebSocket.OPEN) {
+          // 320 samples = 20ms live chunks, binary WS frame (no
+          // base64/JSON): lower packetization latency, ~30% fewer
+          // bytes than the old 30ms base64 JSON chunks.
+          if (batchSamples >= 320 && wsRef.current?.readyState === WebSocket.OPEN) {
             const merged = new Int16Array(batchSamples);
             let offset = 0;
             for (const b of liveBatchRef.current) {
@@ -2044,27 +2116,49 @@ export default function App() {
               offset += b.length;
             }
             liveBatchRef.current = [];
-            wsRef.current.send(
-              JSON.stringify({
-                type: 'ptt:chunk',
-                targetType: targetTypeRef.current,
-                targetUserId: targetUserIdRef.current,
-                channelCode: channelCodeRef.current,
-                pcmBase64: int16ToBase64(merged),
-                sampleRate: 16000,
-                liveSessionId: liveSessionIdRef.current,
-                seq: ++liveSeqRef.current,
-              })
-            );
+            liveSeqRef.current++;
+            wsRef.current.send(encodeLiveChunkFrame(merged));
           }
         }
       };
 
-      source.connect(processor);
-      const muteGain = ctx.createGain();
-      muteGain.gain.value = 0;
-      processor.connect(muteGain);
-      muteGain.connect(ctx.destination);
+      // Capture on the audio thread via AudioWorklet (ScriptProcessor
+      // ran on the main thread — UI jank punched gaps into voice).
+      // Fallback to ScriptProcessor where worklets are unavailable.
+      let wired = false;
+      try {
+        const ctxAny = ctx as AudioContext & { __vbWorklet?: boolean };
+        if (ctx.audioWorklet && !ctxAny.__vbWorklet) {
+          const blob = new Blob([CAPTURE_WORKLET_SOURCE], { type: 'application/javascript' });
+          const url = URL.createObjectURL(blob);
+          try {
+            await ctx.audioWorklet.addModule(url);
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+          ctxAny.__vbWorklet = true;
+        }
+        if (ctx.audioWorklet) {
+          const node = new AudioWorkletNode(ctx, 'voicebeam-capture');
+          node.port.onmessage = (ev: MessageEvent<Float32Array>) => handleInput(ev.data);
+          source.connect(node);
+          processorRef.current = node;
+          wired = true;
+        }
+      } catch {
+        wired = false;
+      }
+      if (!wired) {
+        const processor = ctx.createScriptProcessor(1024, 1, 1);
+        processor.onaudioprocess = (ev) =>
+          handleInput(ev.inputBuffer.getChannelData(0).slice());
+        source.connect(processor);
+        const muteGain = ctx.createGain();
+        muteGain.gain.value = 0;
+        processor.connect(muteGain);
+        muteGain.connect(ctx.destination);
+        processorRef.current = processor;
+      }
 
       recordTimerRef.current = window.setInterval(() => {
         const elapsed = Date.now() - recordStartRef.current;
@@ -2075,6 +2169,17 @@ export default function App() {
       }, 100);
     } catch {
       recordingIntentRef.current = false;
+      if (isStreamingMode && wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'ptt:stop',
+            liveSessionId: liveSessionIdRef.current,
+            targetType: targetTypeRef.current,
+            targetUserId: targetUserIdRef.current,
+            channelCode: channelCodeRef.current,
+          })
+        );
+      }
       cleanupRecordingGraph();
       isRecordingRef.current = false;
       setIsRecording(false);
@@ -2085,7 +2190,13 @@ export default function App() {
 
   const stopAndSendRecording = async (cancel = false) => {
     recordingIntentRef.current = false;
-    if (!isRecordingRef.current) return;
+    if (!isRecordingRef.current || stoppingRef.current) return;
+    stoppingRef.current = true;
+    // Release tail (Hold Speak): keep capturing 120ms after release so
+    // the last syllable is not clipped off mid-word.
+    if (!cancel && txModeRef.current === 'ptt') {
+      await new Promise((r) => window.setTimeout(r, 120));
+    }
     isRecordingRef.current = false;
 
     const elapsedMs = Date.now() - recordStartRef.current;
@@ -2105,18 +2216,8 @@ export default function App() {
           merged.set(b, offset);
           offset += b.length;
         }
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'ptt:chunk',
-            targetType: routeType,
-            targetUserId: routeTargetId,
-            channelCode: routeChannel,
-            pcmBase64: int16ToBase64(merged),
-            sampleRate: 16000,
-            liveSessionId: liveSessionIdRef.current,
-            seq: ++liveSeqRef.current,
-          })
-        );
+        liveSeqRef.current++;
+        wsRef.current.send(encodeLiveChunkFrame(merged));
       }
       if (wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(
@@ -2132,7 +2233,8 @@ export default function App() {
       void voiceEngine.playCue('tx-end');
     }
 
-    cleanupRecordingGraph();
+    // Keep the mic warm 30s for an instant next press (not on cancel).
+    cleanupRecordingGraph(!cancel);
     setIsRecording(false);
     setMicLevel(0);
     setRecordingMs(0);
