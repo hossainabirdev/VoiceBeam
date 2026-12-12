@@ -280,22 +280,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const shareInviteLink = async () => {
-    if (inviteBusy) return;
-    setInviteBusy(true);
-    let shareUrl = directUrl;
+  const getInviteUrl = async (): Promise<string> => {
     try {
       const res = await apiFetch('/api/invites/friend', { method: 'POST', body: '{}' });
       if (res.ok) {
         const data = (await res.json()) as { code?: string };
         if (data.code) {
-          shareUrl = `${window.location.origin}/?invite=${encodeURIComponent(data.code)}`;
+          return `${window.location.origin}/?invite=${encodeURIComponent(data.code)}`;
         }
       }
     } catch {
       // fall back to plain ID link
     }
+    return directUrl;
+  };
+
+  const shareInviteLink = async () => {
+    if (inviteBusy) return;
+    setInviteBusy(true);
     try {
+      const shareUrl = await getInviteUrl();
       if (navigator.share) {
         await navigator.share({
           title: 'VoiceBeam invite',
@@ -309,6 +313,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }
     } catch {
       // user cancelled share sheet
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
+  const copyInviteLink = async () => {
+    if (inviteBusy) return;
+    setInviteBusy(true);
+    try {
+      const shareUrl = await getInviteUrl();
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedIdLink(true);
+      setTimeout(() => setCopiedIdLink(false), 1800);
+    } catch {
+      // clipboard unavailable
     } finally {
       setInviteBusy(false);
     }
@@ -419,15 +438,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2.5 pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80">
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                    Friend Invite Link (signed, 7 days)
+                  <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">
+                    Invite friends
+                  </p>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    Your invite link (signed, 7 days) — whoever opens it can add you directly.
                   </p>
                   <p className="text-xs font-mono text-zinc-800 dark:text-zinc-200 truncate mt-0.5">
                     {directUrl}
                   </p>
                 </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={inviteBusy}
+                  onClick={() => void copyInviteLink()}
+                  aria-label="Copy invite link"
+                  className="min-h-[38px] px-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.97] transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {copiedIdLink ? (
+                    <Check className="w-3.5 h-3.5 text-orange-500" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedIdLink ? 'Copied' : 'Copy'}</span>
+                </button>
                 <button
                   type="button"
                   disabled={inviteBusy}
@@ -442,10 +479,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ) : (
                     <>
                       <Share2 className="w-3.5 h-3.5" />
-                      <span>{inviteBusy ? 'Making...' : 'Share Invite'}</span>
+                      <span>{inviteBusy ? 'Making...' : 'Share'}</span>
                     </>
                   )}
                 </button>
+                </div>
               </div>
 
               {channelCode && (

@@ -4,7 +4,6 @@ import {
   Bell,
   BellOff,
   BellRing,
-  Check,
   Clock,
   Download,
   Ear,
@@ -295,7 +294,6 @@ export default function App() {
     window.addEventListener('voicebeam:update-available', onUpdate);
     return () => window.removeEventListener('voicebeam:update-available', onUpdate);
   }, []);
-  const [copiedInvite, setCopiedInvite] = useState(false);
   const [forceWizardOpen, setForceWizardOpen] = useState(false);
   const [wizardDoneForUser, setWizardDoneForUser] = useState(false);
 
@@ -2821,41 +2819,6 @@ export default function App() {
     }
   };
 
-  const handleCopyDirectLink = async () => {
-    if (!authUser) return;
-    let shareUrl = `${window.location.origin}/?to=${encodeURIComponent(authUser.userId)}`;
-    try {
-      const res = await apiFetch('/api/invites/friend', { method: 'POST', body: '{}' });
-      if (res.ok) {
-        const data = (await res.json()) as { code?: string };
-        if (data.code) {
-          shareUrl = `${window.location.origin}/?invite=${encodeURIComponent(data.code)}`;
-        }
-      }
-    } catch {
-      // fall back to plain ID link
-    }
-    try {
-      if (navigator.share) {
-        await navigator.share({
-          title: 'VoiceBeam invite',
-          text: `Add me on VoiceBeam: @${authUser.userId}`,
-          url: shareUrl,
-        });
-        return;
-      }
-      throw new Error('no share');
-    } catch {
-      try {
-        await navigator.clipboard.writeText(shareUrl);
-        setCopiedInvite(true);
-        setTimeout(() => setCopiedInvite(false), 1800);
-      } catch {
-        setSettingsOpen(true);
-      }
-    }
-  };
-
   const handleClearCurrentThread = async () => {
     try {
       if (targetType === 'direct' && targetUserId) {
@@ -3397,25 +3360,6 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => void handleCopyDirectLink()}
-                aria-label="Share My ID Link"
-                className="min-h-[38px] min-w-[38px] flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-950 dark:hover:text-zinc-100 active:scale-[0.95] transition-all cursor-pointer whitespace-nowrap"
-              >
-                {copiedInvite ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-orange-500" />
-                    <span className="hidden sm:inline">Invite Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Share2 className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Invite</span>
-                  </>
-                )}
-              </button>
-
               {scopedMessages.length > 0 && (
                 <button
                   type="button"
