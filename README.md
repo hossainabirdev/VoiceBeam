@@ -153,11 +153,11 @@ For closed-app wake-up, the phone must let VoiceBeam run in the background. The 
 
 ## 👤 Author
 
-Built by **Abir Hossain** — [@hossainabirdev](https://github.com/hossainabirdev)
+Built by **Md. Abir Hossain** — [@hossainabirdev](https://github.com/hossainabirdev)
 
 ## 📄 License
 
-**Proprietary — © 2026 Abir Hossain. All Rights Reserved.**
+**Proprietary — © 2026 Md. Abir Hossain. All Rights Reserved.**
 This is **not** open source (not MIT, Apache, or GPL).
 
 - ✅ Source is visible for personal learning and evaluation only
@@ -172,13 +172,13 @@ This is **not** open source (not MIT, Apache, or GPL).
 Protected under the Copyright Act, 2000 (Bangladesh), as amended, and the
 Berne Convention. Infringing copies may face takedown and legal action.
 Any use beyond the above requires prior written permission from
-Abir Hossain. See the full terms in [LICENSE](LICENSE) and
+Md. Abir Hossain. See the full terms in [LICENSE](LICENSE) and
 [COPYRIGHT.md](COPYRIGHT.md).
 
 <div align="center">
 
 *Direct @ID routing · Your volume, your control · Offline push wake-up*
 
-© 2026 Abir Hossain
+© 2026 Md. Abir Hossain
 
 </div>

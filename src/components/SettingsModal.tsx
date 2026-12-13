@@ -1113,7 +1113,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Direct @ID routing · Max speaker boost · Offline push wake-up
                 </p>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-                  Developed by Abir Hossain · © 2026 Abir Hossain. All rights reserved.
+                  Developed by Md. Abir Hossain · © 2026 Md. Abir Hossain. All rights reserved.
                 </p>
                 <p className="text-xs mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
                   <a href="https://github.com/hossainabirdev/VoiceBeam" target="_blank" rel="noreferrer" className="text-orange-600 dark:text-orange-400 font-semibold">GitHub</a>
@@ -1153,7 +1153,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <p><strong>Your control:</strong> mute, busy mode, quiet hours, and blocking decide who can reach your speaker.</p>
                   <p><strong>Delete your account:</strong> Settings → Delete Account permanently deletes your account, voice clips, friends, channels you created, settings, and push tokens. This cannot be undone.</p>
                   <p><strong>Age:</strong> VoiceBeam is for users aged 13 or older (16 or older where local law requires it). It is not directed at children.</p>
-                  <p><strong>Contact:</strong> privacy or legal questions — developer Abir Hossain via GitHub (github.com/hossainabirdev).</p>
+                  <p><strong>Contact:</strong> privacy or legal questions — developer Md. Abir Hossain via GitHub (github.com/hossainabirdev).</p>
                 </div>
               )}
               {aboutOpen === 'terms' && (
@@ -1165,7 +1165,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <p><strong>Emergency disclaimer:</strong> the Emergency button alerts your chosen friends only. It is not a substitute for emergency services, and delivery is never guaranteed (internet, battery, and phone settings can delay or block alerts). In a real emergency call 999 (Bangladesh) or your local emergency number.</p>
                   <p><strong>Voice &amp; consent:</strong> only send voice or ring to people who have agreed to receive it. You are responsible for following recording and privacy laws where you live, and for the content you send. Do not send illegal, threatening, or non-consensual content.</p>
                   <p><strong>Age:</strong> you must be at least 13 years old (16 where local law requires it) to use VoiceBeam.</p>
-                  <p><strong>Copyright:</strong> VoiceBeam, its name, logo, tones, and design are © 2026 Abir Hossain, all rights reserved. Personal, non-commercial use only; no copying, redistribution, or commercial use without written permission.</p>
+                  <p><strong>Copyright:</strong> VoiceBeam, its name, logo, tones, and design are © 2026 Md. Abir Hossain, all rights reserved. Personal, non-commercial use only; no copying, redistribution, or commercial use without written permission.</p>
                   <p><strong>No warranty:</strong> VoiceBeam is provided "as is" without warranties. To the extent allowed by law, the developer is not liable for missed, delayed, or loud alerts or any resulting loss. Keep your volume and settings appropriate for your surroundings.</p>
                   <p><strong>Law:</strong> these terms are governed by the laws of Bangladesh. Accounts that break these rules may be restricted or removed.</p>
                 </div>

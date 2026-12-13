@@ -2,7 +2,7 @@
   "name": "voicebeam",
   "private": true,
   "license": "UNLICENSED",
-  "author": "Abir Hossain",
+  "author": "Md. Abir Hossain",
   "version": "1.0.0",
   "type": "module",
   "scripts": {
@@ -51,5 +51,5 @@
     "typescript": "^7.0.2",
     "wrangler": "^4.172.1"
   },
-  "copyright": "Copyright (c) 2026 Abir Hossain. All Rights Reserved."
+  "copyright": "Copyright (c) 2026 Md. Abir Hossain. All Rights Reserved."
 }

@@ -18,7 +18,8 @@ for (const f of files.sort()) {
   if (f === MANIFEST || skip.test(f) || !existsSync(f)) continue;
   hashes[f] = createHash('sha256').update(readFileSync(f)).digest('hex');
 }
-const manifest = { ...prev, generatedAt: new Date().toISOString(),
+const manifest = { ...prev, owner: 'Md. Abir Hossain',
+  copyright: '(c) 2026 Md. Abir Hossain. All Rights Reserved.', generatedAt: new Date().toISOString(),
   algorithm: 'SHA-256', files: hashes, signature: null,
   note: 'Unsigned until owner runs sign-manifest.mjs. Private key is never committed.' };
 writeFileSync(MANIFEST, JSON.stringify(manifest, null, 2) + '\n');

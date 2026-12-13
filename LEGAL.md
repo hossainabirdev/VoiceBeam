@@ -1,6 +1,6 @@
 # VoiceBeam — Legal & Store Compliance Notes
 
-© 2026 Abir Hossain. All Rights Reserved. Proprietary, non-commercial — see
+© 2026 Md. Abir Hossain. All Rights Reserved. Proprietary, non-commercial — see
 [LICENSE](LICENSE). This file records the facts behind the in-app Privacy
 Policy and Terms (Settings → About VoiceBeam) and the declarations needed if
 VoiceBeam is published on Google Play. It is documentation, not legal advice.
@@ -78,7 +78,7 @@ usually required for microphone FGS.
 
 ## Copyright & third-party
 
-- VoiceBeam name, logo, tones, design, and code: © 2026 Abir Hossain,
+- VoiceBeam name, logo, tones, design, and code: © 2026 Md. Abir Hossain,
   proprietary non-commercial (LICENSE, README, package.json `UNLICENSED`,
   in-app Terms all agree).
 - Ring tones are generated in-house (synthesized), logo is original.

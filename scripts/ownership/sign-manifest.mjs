@@ -11,6 +11,9 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const MANIFEST = 'OWNERSHIP-MANIFEST.json';
+const m0 = JSON.parse(readFileSync(MANIFEST, 'utf8'));
+if (!m0.files || Object.keys(m0.files).length === 0) { console.error('Refusing: manifest has no file hashes. Run generate-manifest.mjs first.'); process.exit(1); }
+if (m0.owner !== 'Md. Abir Hossain') { console.error('Refusing: manifest owner is not Md. Abir Hossain.'); process.exit(1); }
 if (process.argv[2] === '--keygen') {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const privPath = join(homedir(), 'ownership-private-key.pem');

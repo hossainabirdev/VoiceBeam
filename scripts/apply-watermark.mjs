@@ -11,11 +11,11 @@ const FINGERPRINT =
   'VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e';
 
 const HEADER = `/*!
- * VoiceBeam — Copyright (c) 2026 Abir Hossain. All Rights Reserved.
+ * VoiceBeam — Copyright (c) 2026 Md. Abir Hossain. All Rights Reserved.
  * Proprietary software. NOT open source (not MIT/Apache/GPL).
  * No copying, redistribution, modification, rewriting in any language,
  * rebranding, hosting, or commercial use without prior written
- * permission of Abir Hossain. See LICENSE in the repository root.
+ * permission of Md. Abir Hossain. See LICENSE in the repository root.
  * Protected under the Copyright Act, 2000 (Bangladesh), as amended,
  * and the Berne Convention. Do not remove this notice.
  */
@@ -23,7 +23,7 @@ const HEADER = `/*!
 
 const FINGERPRINT_SNIPPET = `
 // Embedded copyright fingerprint — evidence of origin; do not remove.
-// (c) 2026 Abir Hossain. All Rights Reserved. See LICENSE.
+// (c) 2026 Md. Abir Hossain. All Rights Reserved. See LICENSE.
 const __VOICEBEAM_COPYRIGHT_FINGERPRINT__ = '${FINGERPRINT}';
 (globalThis as Record<string, unknown>).__VOICEBEAM_COPYRIGHT__ =
   __VOICEBEAM_COPYRIGHT_FINGERPRINT__;
@@ -31,7 +31,7 @@ const __VOICEBEAM_COPYRIGHT_FINGERPRINT__ = '${FINGERPRINT}';
 
 const README_SECTION = `## 📄 License
 
-**Proprietary — © 2026 Abir Hossain. All Rights Reserved.**
+**Proprietary — © 2026 Md. Abir Hossain. All Rights Reserved.**
 This is **not** open source (not MIT, Apache, or GPL).
 
 - ✅ Source is visible for personal learning and evaluation only
@@ -46,7 +46,7 @@ This is **not** open source (not MIT, Apache, or GPL).
 Protected under the Copyright Act, 2000 (Bangladesh), as amended, and the
 Berne Convention. Infringing copies may face takedown and legal action.
 Any use beyond the above requires prior written permission from
-Abir Hossain. See the full terms in [LICENSE](LICENSE) and
+Md. Abir Hossain. See the full terms in [LICENSE](LICENSE) and
 [COPYRIGHT.md](COPYRIGHT.md).
 `;
 
@@ -71,7 +71,7 @@ function patch(path, fn) {
 for (const file of ['src/App.tsx', 'worker/index.ts', 'src/main.tsx', 'src/sw.ts']) {
   patch(file, (src) => {
     let out = src;
-    if (!out.includes('Copyright (c) 2026 Abir Hossain')) {
+    if (!out.includes('Copyright (c) 2026 Md. Abir Hossain')) {
       out = HEADER + out;
     }
     if (!out.includes(FINGERPRINT)) {
@@ -91,9 +91,9 @@ patch('package.json', (src) => {
   const indent = indentMatch ? indentMatch[1].length : 2;
   const pkg = JSON.parse(src);
   pkg.license = 'UNLICENSED';
-  pkg.author = 'Abir Hossain';
+  pkg.author = 'Md. Abir Hossain';
   pkg.private = true;
-  pkg.copyright = 'Copyright (c) 2026 Abir Hossain. All Rights Reserved.';
+  pkg.copyright = 'Copyright (c) 2026 Md. Abir Hossain. All Rights Reserved.';
   return JSON.stringify(pkg, null, indent) + '\n';
 });
 
@@ -120,8 +120,8 @@ patch('README.md', (src) => {
 patch('index.html', (src) => {
   if (src.includes('name="copyright"')) return src;
   const meta =
-    '    <meta name="author" content="Abir Hossain" />\n' +
-    '    <meta name="copyright" content="Copyright (c) 2026 Abir Hossain. All Rights Reserved. VoiceBeam is proprietary software — see LICENSE." />\n';
+    '    <meta name="author" content="Md. Abir Hossain" />\n' +
+    '    <meta name="copyright" content="Copyright (c) 2026 Md. Abir Hossain. All Rights Reserved. VoiceBeam is proprietary software — see LICENSE." />\n';
   if (/<meta charset[^>]*>/i.test(src)) {
     return src.replace(/(<meta charset[^>]*>\n?)/i, `$1${meta}`);
   }
@@ -131,11 +131,11 @@ patch('index.html', (src) => {
 // 5) Verify (do not guess-patch JSX): About attribution + LICENSE strength.
 const aboutFiles = ['src/components/SettingsModal.tsx', 'src/App.tsx'];
 const aboutOk = aboutFiles.some(
-  (p) => existsSync(p) && /Developed by Abir Hossain/.test(readFileSync(p, 'utf8')),
+  (p) => existsSync(p) && /Developed by Md. Abir Hossain/.test(readFileSync(p, 'utf8')),
 );
 if (!aboutOk) {
   warnings.push(
-    'WARNING: "Developed by Abir Hossain" About attribution NOT found in ' +
+    'WARNING: "Developed by Md. Abir Hossain" About attribution NOT found in ' +
       'SettingsModal.tsx/App.tsx — add it manually in Settings -> About.',
   );
 }
