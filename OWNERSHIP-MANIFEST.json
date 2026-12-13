@@ -146,8 +146,9 @@
     "worker/index.ts": "aaae95c6da91dead09a7b2c5168b5d6ea1a6008a834261ca2cab5c57aa93ad17",
     "wrangler.jsonc": "7ea541cc8c66b880bb705c124dcd2793e6a958f4c44109e23a52171788f59d09"
   },
-  "publicKeyPem": null,
-  "signature": null,
+  "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
+  "signature": "V8sdjEQOv99HDhvyqT0FdqNTt05sdLBVBGfqMJZ4kS5uIxUvDc0cfJ9mNW4BRme74Xg7LOT769N4ZnO7O3FwBg==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-13T03:08:09.942Z"
+  "generatedAt": "2026-12-13T03:08:09.942Z",
+  "signedAt": "2026-12-13T03:30:36.675Z"
 }
