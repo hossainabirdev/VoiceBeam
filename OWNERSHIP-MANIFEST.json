@@ -12,11 +12,11 @@
     ".env.example": "e7ce604980994681d701633c7d99bb52b113004b11678b8409d6489150014f48",
     ".github/workflows/voicebeam-android-apk.yml": "cf93455213d0fbdacdad0145a0b18bdc4d6bd6677060a9fa5b26b3a76940c20a",
     ".gitignore": "386e2d1003f664c85cabae8bc115932fe5f7e9beebd6acb623f2ed5409f10ab1",
-    "AGENTS.md": "5aee67bdfc8ca3bdd6f64e4a79452d8bb93c1e5ca65e438c805b8e3fc405abdc",
-    "AI-NOTICE.md": "8d395bfefd552ff9c176211123bb8ea3612b4a24a16037727b023caf595d4655",
+    "AGENTS.md": "15f73a144541a4d128e62a8bf3c0f407adcaeed14982244b21bc442c45b2039c",
+    "AI-NOTICE.md": "203dca1954fa0b782ef0f04c9729a5439a8af25976159de4e1dbd63e7235eaa9",
     "COPYRIGHT.md": "566d7e5cdea51464f46dd8ef5876000e3fce4bab634c4f055853b33e5f4851b9",
     "LEGAL.md": "f71100c8056d85ce27dbd51ded6f18d415e973dd8ff75b59b1594e30b2c6b17a",
-    "LICENSE": "4b59911a2b3552d4d0c23c9ef158b702420f086bd74828e1a7140f4cf2611c4f",
+    "LICENSE": "8e0fe7878f4ece6fb2d7e9cb74a8918f8bd2c58284b6bf3c8ca0d7d622c28cdd",
     "README.md": "0b598a4cbfcf44cbfc560d294c12e84af30542743e3bf4f4ae603dedfc44eca9",
     "TESTING.md": "ba6ef6fc386380b4a4d71fd4735bb2724923ac18069881b1ef42eb2bd18aedd2",
     "assets/banner.gif": "321700f1395fcdcc6a536f16485f88b8c88d4976f22d09e3407f9e524c914f75",
@@ -144,8 +144,8 @@
     "wrangler.jsonc": "7ea541cc8c66b880bb705c124dcd2793e6a958f4c44109e23a52171788f59d09"
   },
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
-  "signature": "CM799tLnica0ipzwVCanhnJapPZEWgBMIeqK3Tx+zTfvdpoQAJuysbRL3MmHAanssBQOG6w5rVB/nXDuwXGIDg==",
+  "signature": "UcUxzdFdiUzGwfp62kFwyhwRM4Mw5WHmUfa2mzXAs9sa/ObzOOvt+ViPvdoEvZLcW+pxZCuXtiVfMYV4zbJoAA==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-13T04:12:38.614Z",
-  "signedAt": "2026-12-13T04:12:47.970Z"
+  "generatedAt": "2026-12-13T04:38:41.692Z",
+  "signedAt": "2026-12-13T04:38:51.063Z"
 }
