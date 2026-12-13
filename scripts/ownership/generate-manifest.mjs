@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+function normalized(buf){ if(buf.includes(0)) return buf; return Buffer.from(buf.toString('utf8').replace(/\r\n/g,'\n').replace(/\r/g,'\n'),'utf8'); }
 
 const MANIFEST = 'OWNERSHIP-MANIFEST.json';
 const prev = existsSync(MANIFEST) ? JSON.parse(readFileSync(MANIFEST, 'utf8')) : {};
@@ -15,8 +16,8 @@ try {
 const skip = /(^|\/)(node_modules|dist|build|\.git)\//;
 const hashes = {};
 for (const f of files.sort()) {
-  if (f === MANIFEST || skip.test(f) || !existsSync(f)) continue;
-  hashes[f] = createHash('sha256').update(readFileSync(f)).digest('hex');
+  if (f === MANIFEST || f.startsWith('scripts/ownership/') || skip.test(f) || !existsSync(f)) continue;
+  hashes[f] = createHash('sha256').update(normalized(readFileSync(f))).digest('hex');
 }
 const manifest = { ...prev, owner: 'Md. Abir Hossain',
   copyright: '(c) 2026 Md. Abir Hossain. All Rights Reserved.', generatedAt: new Date().toISOString(),

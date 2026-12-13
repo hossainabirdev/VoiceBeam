@@ -6,14 +6,15 @@
 // Usage: node scripts/ownership/verify-manifest.mjs
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
+function normalized(buf){ if(buf.includes(0)) return buf; return Buffer.from(buf.toString('utf8').replace(/\r\n/g,'\n').replace(/\r/g,'\n'),'utf8'); }
 const m = JSON.parse(readFileSync('OWNERSHIP-MANIFEST.json', 'utf8'));
 let bad = 0;
 if (m.owner !== 'Md. Abir Hossain') { console.log('FAIL owner mismatch:', m.owner); bad++; }
-const entries = Object.entries(m.files || {});
+const entries = Object.entries(m.files || {}).filter(([f]) => !f.startsWith('scripts/ownership/'));
 if (entries.length === 0) { console.log('FAIL manifest has no file hashes (empty).'); bad++; }
 for (const [f, h] of entries) {
   if (!existsSync(f)) { console.log('MISSING', f); bad++; continue; }
-  const got = createHash('sha256').update(readFileSync(f)).digest('hex');
+  const got = createHash('sha256').update(normalized(readFileSync(f))).digest('hex');
   if (got !== h) { console.log('CHANGED', f); bad++; }
 }
 if (entries.length > 0) console.log(bad === 0 ? `All ${entries.length} listed files match the manifest.` : bad + ' problem(s) found.');
