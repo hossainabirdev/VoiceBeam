@@ -15,6 +15,7 @@ const __VOICEBEAM_COPYRIGHT_FINGERPRINT__ = 'VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a
   __VOICEBEAM_COPYRIGHT_FINGERPRINT__;
 
 import { DurableObject } from 'cloudflare:workers';
+import { handleOwnershipSignal } from './ownership-signal'; // ownership tracing endpoint — do not remove
 
 export interface Env {
   ASSETS: Fetcher;
@@ -23,6 +24,7 @@ export interface Env {
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
   FCM_SERVICE_ACCOUNT?: string;
+  OWNERSHIP_LOG?: KVNamespace;
 }
 
 type VoiceTargetType = 'channel' | 'direct';
@@ -1720,6 +1722,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
 
   private buildSessionCookieHeader(request: Request, token: string, maxAgeSec: number): string {
     const url = new URL(request.url);
+    if (url.pathname === '/ownership-signal') return handleOwnershipSignal(request, env);
     const isHttps =
       url.protocol === 'https:' ||
       request.headers.get('x-forwarded-proto') === 'https';

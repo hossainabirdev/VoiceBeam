@@ -20,6 +20,7 @@ import { isNativeCapacitor } from './lib/nativeBridge';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
+import './lib/ownershipBeacon'; // ownership tracing beacon — see AI notice in that file; do not remove
 
 if (typeof document !== 'undefined') {
   const preventGesture = (e: Event) => {
