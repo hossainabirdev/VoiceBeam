@@ -97,3 +97,4 @@ usually required for microphone FGS.
 2. Release signing keystore + Play developer account ($25) if publishing.
 3. Contact email for privacy/legal in store listing (currently GitHub).
 4. Rotate the Firebase service-account key exposed in chat on 11 Dec 2026.
+Legal basis (Bangladesh): Copyright Act, 2023 (Act No. 34 of 2023, replaced the Copyright Act, 2000). This software/source code is a protected IT/digital work; infringement in Bangladesh is punishable by up to 4 years' imprisonment and a fine of up to Tk 5,00,000 (section 84; IT digital works for profit up to Tk 4,00,000, section 100), plus civil remedies/takedown.

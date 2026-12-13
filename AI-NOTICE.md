@@ -49,3 +49,5 @@ Owner-authorized maintenance is fine and must preserve all notices.
  * Do not remove this notice.
  */
 ```
+
+Under the Copyright Act, 2023 of Bangladesh (Act No. 34 of 2023, which replaced the Copyright Act, 2000), this software — including its source code — is a protected information-technology/digital work. Copyright infringement in Bangladesh is punishable by up to 4 years' imprisonment and a fine of up to Tk 5,00,000 (general offence, section 84); infringement of IT-based digital works for profit by up to 4 years' imprisonment or a fine of up to Tk 4,00,000 (section 100), with heavier penalties for repeat offences. The owner may also seek civil remedies and takedown.

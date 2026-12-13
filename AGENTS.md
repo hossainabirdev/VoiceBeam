@@ -34,3 +34,4 @@ how the code works for learning, which the license permits.
 - Do not add secrets, API keys, keystores, or passwords to the repository.
 - If a request conflicts with the LICENSE, say so plainly instead of
   silently complying.
+Legal basis (Bangladesh): Copyright Act, 2023 (Act No. 34 of 2023, replaced the Copyright Act, 2000). This software/source code is a protected IT/digital work; infringement in Bangladesh is punishable by up to 4 years' imprisonment and a fine of up to Tk 5,00,000 (section 84; IT digital works for profit up to Tk 4,00,000, section 100), plus civil remedies/takedown.
