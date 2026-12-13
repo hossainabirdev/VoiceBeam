@@ -58,7 +58,9 @@ export function canAutoClearAfterPlay(
   if (!meId) return false;
   if (!clip.senderId || clip.senderId === meId) return false;
   if (clip.targetType === 'direct') {
-    return !!clip.targetUserId && clip.targetUserId === meId;
+    // Two-stage: first loud play marks Heard and the copy STAYS for one
+    // manual replay; removal happens only after that second play.
+    return false;
   }
   return true; // channel: local view clear only
 }

@@ -26,7 +26,7 @@ const direct = { targetType: 'direct' as const, senderId: 'ALIF', targetUserId: 
 
 test('receiver completed playback may delete direct clip', () => {
   assert.equal(isReceiverOfDirectClip('MR_ABIR', direct), true);
-  assert.equal(canAutoClearAfterPlay('MR_ABIR', direct), true);
+  assert.equal(canAutoClearAfterPlay('MR_ABIR', direct), false); // stays for second manual play
 });
 
 test('sender click/replay never deletes or clears own clip', () => {

@@ -131,12 +131,12 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = React.memo(({
             <span>{formatDuration(message.durationMs)}</span>
             <span aria-hidden="true">·</span>
             <span>{formatClock(message.createdAt)}</span>
-            {isOwn && message.targetType === 'direct' && (
+            {message.targetType === 'direct' && (isOwn || message.heardAt) && (
               <span
                 className={`whitespace-nowrap ${message.heardAt ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-zinc-400 dark:text-zinc-500'}`}
                 title={message.heardAt ? `Heard ${formatClock(message.heardAt)}` : 'Delivered, not heard yet'}
               >
-                {message.heardAt ? `✓✓ Heard ${formatClock(message.heardAt)}` : '✓ Delivered'}
+                {message.heardAt ? (isOwn ? `✓✓ Heard ${formatClock(message.heardAt)}` : '✓ Heard') : '✓ Delivered'}
               </span>
             )}
           </div>

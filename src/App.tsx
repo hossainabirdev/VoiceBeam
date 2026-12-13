@@ -575,24 +575,40 @@ export default function App() {
     setMessages((prev) => prev.filter((m) => m.id !== msgId));
   }, []);
 
-  // Disappearing voice (direct only): once the RECEIVER has listened, the
-  // clip is deleted server-side for both sides. The sender replaying their
-  // own clip never triggers this (senderId check), channel clips excluded.
+  // Two-stage disappearing voice (direct only):
+  // Stage 1: first loud auto-play (open or closed) completes -> Heard,
+  // copy STAYS on both sides; sender may replay own copy meanwhile.
+  // Stage 2: receiver manually plays it a second time to completion ->
+  // removed for both sides. Sender replay never triggers either stage.
   const deleteHeardDirectClip = useCallback(
     (msg: { id: string; targetType: VoiceTargetType; senderId: string; targetUserId?: string }) => {
       const me = authUserRef.current;
       if (!me) return;
-      // Receiver-only, explicit target match: sender click/replay and
-      // routing-less payloads can never delete the clip.
+      if (!isReceiverOfDirectClip(me.userId, msg)) return;
+      const heardAt = Date.now();
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msg.id && !m.heardAt ? { ...m, heardAt } : m))
+      );
+      setIncomingAlert((curr) => (curr?.id === msg.id ? null : curr));
+      void apiFetch('/api/voice/heard', {
+        method: 'POST',
+        body: JSON.stringify({ id: msg.id, phase: 'first' }),
+      }).catch(() => {});
+    },
+    []
+  );
+
+  const finalizeHeardDirectClip = useCallback(
+    (msg: { id: string; targetType: VoiceTargetType; senderId: string; targetUserId?: string }) => {
+      const me = authUserRef.current;
+      if (!me) return;
       if (!isReceiverOfDirectClip(me.userId, msg)) return;
       setMessages((prev) => prev.filter((m) => m.id !== msg.id));
       setIncomingAlert((curr) => (curr?.id === msg.id ? null : curr));
       void apiFetch('/api/voice/heard', {
         method: 'POST',
-        body: JSON.stringify({ id: msg.id }),
-      }).catch(() => {
-        // Server copy may remain until next play; local list already clean.
-      });
+        body: JSON.stringify({ id: msg.id, phase: 'final' }),
+      }).catch(() => {});
     },
     []
   );
@@ -893,7 +909,11 @@ export default function App() {
           setPlayingId((curr) => (curr === message.id ? null : curr));
           setPlayProgress(0);
           markPlayedId(message.id);
-          deleteHeardDirectClip(message);
+          if (message.heardAt) {
+            finalizeHeardDirectClip(message);
+          } else {
+            deleteHeardDirectClip(message);
+          }
           if (
             clearAfter &&
             autoClearRef.current &&
@@ -911,7 +931,7 @@ export default function App() {
         }
       );
     },
-    [playingId, markClipCleared, deleteHeardDirectClip]
+    [playingId, markClipCleared, deleteHeardDirectClip, finalizeHeardDirectClip]
   );
 
   useEffect(() => {
@@ -1100,8 +1120,7 @@ export default function App() {
             senderId: payload.senderId,
           })
         ) {
-          if (autoClearRef.current) {
-            markClipCleared(msgId);
+          {
             if (payload.senderId) {
               deleteHeardDirectClip({
                 id: msgId,
@@ -1403,14 +1422,13 @@ export default function App() {
             const incomingMsgs = (Array.isArray(data.messages) ? data.messages : []) as VoiceMessage[];
             setMessages(
               incomingMsgs.filter(
-                (m) => !m.heardAt && !clearedIdsRef.current.has(m.id)
+                (m) => !clearedIdsRef.current.has(m.id)
               )
             );
             setIncomingAlert((curr) =>
               curr &&
               (curr.senderId === authUserId ||
-                clearedIdsRef.current.has(curr.id) ||
-                incomingMsgs.some((m) => m.id === curr.id && m.heardAt))
+                clearedIdsRef.current.has(curr.id))
                 ? null
                 : curr
             );
@@ -1585,12 +1603,13 @@ export default function App() {
           }
 
           if (data.type === 'voice:heard' && data.id) {
-            trafficRef.current?.removeClip(data.id);
-            // Receiver: gone immediately. Sender: show ✓✓ Heard
-            // briefly (4s) so they know it played, then the row
-            // removes itself — heard clips never linger in the list.
-            // Heard = auto-remove immediately on BOTH sides.
-            markClearedRef.current(data.id);
+            // Stage 1 heard: row STAYS both sides marked Heard.
+            // Removal only after receiver's second manual play
+            // (server then broadcasts voice:deleted).
+            const heardAt = typeof data.heardAt === 'number' ? data.heardAt : Date.now();
+            setMessages((prev) =>
+              prev.map((m) => (m.id === data.id && !m.heardAt ? { ...m, heardAt } : m))
+            );
             setIncomingAlert((curr) => (curr?.id === data.id ? null : curr));
             return;
           }
@@ -1606,14 +1625,13 @@ export default function App() {
             const incomingMsgs = (Array.isArray(data.messages) ? data.messages : []) as VoiceMessage[];
             setMessages(
               incomingMsgs.filter(
-                (m) => !m.heardAt && !clearedIdsRef.current.has(m.id)
+                (m) => !clearedIdsRef.current.has(m.id)
               )
             );
             setIncomingAlert((curr) =>
               curr &&
               (curr.senderId === authUserId ||
-                clearedIdsRef.current.has(curr.id) ||
-                incomingMsgs.some((m) => m.id === curr.id && m.heardAt))
+                clearedIdsRef.current.has(curr.id))
                 ? null
                 : curr
             );
@@ -1789,10 +1807,7 @@ export default function App() {
               incoming.senderId !== authUserId && isHeardLiveClip(incoming);
             if (heardLiveClip) {
               markPlayedId(incoming.id);
-              if (autoClearRef.current) {
-                markClipCleared(incoming.id);
-                deleteHeardDirectClip(incoming);
-              }
+              deleteHeardDirectClip(incoming);
             }
             if (nativeWillPlay() && incoming.senderId !== authUserId) {
               // Native closed-app playback owns this clip; don't replay

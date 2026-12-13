@@ -1162,7 +1162,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {aboutOpen === 'privacy' && (
                 <div className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300 space-y-1.5">
                   <p><strong>What we store:</strong> your @ID, display name, bio, avatar colour, friend/channel lists, settings (mute, busy, quiet hours, emergency contacts), and push tokens for your devices.</p>
-                  <p><strong>Voice clips:</strong> a direct voice is deleted from the server after the receiver listens, and every voice (direct or channel) auto-deletes after 24 hours, heard or not.</p>
+                  <p><strong>Voice clips:</strong> a direct voice plays loudly once, stays marked Heard, and is removed for both sides after the receiver plays it once more in the app; every voice (direct or channel) auto-deletes after 24 hours, heard or not.</p>
                   <p><strong>Encryption:</strong> traffic is encrypted in transit (HTTPS/WSS). VoiceBeam is not end-to-end encrypted — clips pass through the server briefly so closed-app push delivery works.</p>
                   <p><strong>Push:</strong> closed-app alerts use Google Firebase Cloud Messaging (Android) or Web Push. Only alert data is sent, never your password.</p>
                   <p><strong>No ads, no tracking, no selling data.</strong> Block and report tools are built in; reports are stored for safety review.</p>

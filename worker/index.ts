@@ -1879,10 +1879,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
       .reverse();
 
     return rows
-      // Receiver: heard clip gone at once. Sender: Heard row shows
-      // only briefly (10s grace), then it leaves the list too.
-      .filter((r) => !(r.heard_at && r.target_user_id === userId))
-      .filter((r) => !(r.heard_at && r.sender_id === userId))
+      // Two-stage: heard rows stay both sides until receiver's
+      // second manual play finalizes removal.
       .filter((r) => this.canUserAccessMessage(userId, r))
       .slice(-60)
       .map((r) => this.rowToMessage(r));
@@ -4283,7 +4281,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
     // receiver can trigger it — the sender replaying their own clip cannot.
     // Idempotent: an already-deleted id returns ok.
     if (pathname === '/api/voice/heard' && request.method === 'POST') {
-      const body = (await request.json().catch(() => ({}))) as { id?: string };
+      const body = (await request.json().catch(() => ({}))) as { id?: string; phase?: string };
       const msgId = typeof body.id === 'string' ? body.id : '';
       if (!msgId) {
         return Response.json({ error: 'Missing message id' }, { status: 400 });
@@ -4303,22 +4301,34 @@ export class VoiceRelayDO extends DurableObject<Env> {
           { status: 403 }
         );
       }
-      // Audio disappears immediately; the row stays as a heard
-      // tombstone so the sender sees Delivered -> Heard. The 24h
-      // cleanup removes the row. Receiver never sees it again
-      // (filtered in getMessagesForUser + voice:heard event).
       const heardAt = row.heard_at || Date.now();
+      if (body.phase === 'final' && row.heard_at) {
+        // Stage 2: receiver's second manual play completed.
+        // Remove audio + row for BOTH sides.
+        this.sql.exec('DELETE FROM audio_clips WHERE id = ?', msgId);
+        this.sql.exec('DELETE FROM messages WHERE id = ?', msgId);
+        this.broadcastTargeted(
+          'direct',
+          '',
+          { type: 'voice:deleted', id: msgId },
+          { targetUserId: row.target_user_id || undefined, senderId: row.sender_id }
+        );
+        return Response.json({ ok: true, deleted: true, heardAt });
+      }
+      // Stage 1: first loud play heard. Audio and row STAY so the
+      // receiver can replay once manually and the sender can listen
+      // to their own copy until then. Native closed-app reports send
+      // no phase and land here. 24h cleanup still applies.
       if (!row.heard_at) {
         this.sql.exec('UPDATE messages SET heard_at = ? WHERE id = ?', heardAt, msgId);
       }
-      this.sql.exec('DELETE FROM audio_clips WHERE id = ?', msgId);
       this.broadcastTargeted(
         'direct',
         '',
         { type: 'voice:heard', id: msgId, heardAt },
         { targetUserId: row.target_user_id || undefined, senderId: row.sender_id }
       );
-      return Response.json({ ok: true, deleted: true, heardAt });
+      return Response.json({ ok: true, deleted: false, heardAt });
     }
 
     if (pathname === '/api/voice/ping' && request.method === 'POST') {
