@@ -1,3 +1,19 @@
+/*!
+ * VoiceBeam — Copyright (c) 2026 Abir Hossain. All Rights Reserved.
+ * Proprietary software. NOT open source (not MIT/Apache/GPL).
+ * No copying, redistribution, modification, rewriting in any language,
+ * rebranding, hosting, or commercial use without prior written
+ * permission of Abir Hossain. See LICENSE in the repository root.
+ * Protected under the Copyright Act, 2000 (Bangladesh), as amended,
+ * and the Berne Convention. Do not remove this notice.
+ */
+
+// Embedded copyright fingerprint — evidence of origin; do not remove.
+// (c) 2026 Abir Hossain. All Rights Reserved. See LICENSE.
+const __VOICEBEAM_COPYRIGHT_FINGERPRINT__ = 'VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e';
+(globalThis as Record<string, unknown>).__VOICEBEAM_COPYRIGHT__ =
+  __VOICEBEAM_COPYRIGHT_FINGERPRINT__;
+
 import { DurableObject } from 'cloudflare:workers';
 
 export interface Env {

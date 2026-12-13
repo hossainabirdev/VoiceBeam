@@ -158,16 +158,22 @@ Built by **Abir Hossain** — [@hossainabirdev](https://github.com/hossainabirde
 ## 📄 License
 
 **Proprietary — © 2026 Abir Hossain. All Rights Reserved.**
-This is **not** open source (not MIT).
+This is **not** open source (not MIT, Apache, or GPL).
 
 - ✅ Source is visible for personal learning and evaluation only
 - ✅ Official releases may be used for personal, non-commercial use
-- ❌ No commercial use, selling or paid services
-- ❌ No redistribution, rebranding, derivative products or hosting for others
-- ❌ No removing copyright notices
+- ❌ No commercial use, selling, or paid services
+- ❌ No copying or redistribution, in whole or in part
+- ❌ No modification, derivative work, or rewriting in another language/framework
+- ❌ No rebranding, white-labelling, or use of the VoiceBeam name/logo
+- ❌ No hosting or operating it (or a derivative) as a service for others
+- ❌ No removing copyright notices, attribution, or the embedded fingerprint
 
-Any of the above requires prior written permission from Abir Hossain.
-See the full terms in [LICENSE](LICENSE).
+Protected under the Copyright Act, 2000 (Bangladesh), as amended, and the
+Berne Convention. Infringing copies may face takedown and legal action.
+Any use beyond the above requires prior written permission from
+Abir Hossain. See the full terms in [LICENSE](LICENSE) and
+[COPYRIGHT.md](COPYRIGHT.md).
 
 <div align="center">
 
