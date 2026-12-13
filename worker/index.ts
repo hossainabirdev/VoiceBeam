@@ -4609,9 +4609,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
           { status: 400 }
         );
       }
-      if (!this.checkRateLimit(`panic:${account.user_id}`, 1, 5 * 60 * 1000)) {
+      if (!this.checkRateLimit(`panic:${account.user_id}`, 1, 3 * 60 * 1000)) {
         return Response.json(
-          { error: 'Emergency alert already sent. Wait 5 minutes before sending again.' },
+          { error: 'Emergency alert already sent. Wait 3 minutes before sending again.' },
           { status: 429 }
         );
       }

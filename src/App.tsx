@@ -2345,7 +2345,7 @@ export default function App() {
           audio: {
             sampleRate: { ideal: 48000 },
             channelCount: { ideal: 1 },
-            echoCancellation: desiredModeKey === 'duplex',
+            echoCancellation: { ideal: true },
             noiseSuppression: true,
             autoGainControl: true,
           },

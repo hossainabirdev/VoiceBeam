@@ -76,7 +76,7 @@
     "scripts/apply-native.mjs": "68aa963257a619d5a1bf67ca0bea8cde74c5e91527c02e3e7f38e2fae4845a7d",
     "scripts/apply-watermark.mjs": "59a4a9a686ea42c837970dded499e53b179a83c97458a2338af0d1ad6b7205e0",
     "server.ts": "2edce5bfaf149b17235086c8efed0254a7937929f2d3d9a4113621941af33a98",
-    "src/App.tsx": "5ade88eb887b02b74750e4d6923edbcb784911a099d203bdc1572b3f16821a49",
+    "src/App.tsx": "d6d58e7ec9efd8f35e3b8b5444cbadc977941b270823c247955abcc071c1e311",
     "src/components/AcousticVisuals.tsx": "0e1fcc8afadd26de5ac290199e31e3617d05f0eb0b6d55ad162cc2c5f56e1f83",
     "src/components/ApkDownloadButton.tsx": "704e885c34fab3e4f2898a45dfa620c93c5f7f3309d98ac414b55f5a9184b1a9",
     "src/components/AppHeader.tsx": "1d4d5f32ecd424b44fd6184e58d54dc1ef9eff57bf2239c13fbf738e9e08eb9c",
@@ -114,7 +114,7 @@
     "src/lib/nativeBridge.ts": "131653c06e1d9abdf7a470c5ad104f0fff15cf47fc58547c550a37af8441e38f",
     "src/lib/offlineQueue.ts": "9ed3292d5c7adf0ca47e4ae176addb18e988869095a7ffc695125fd4bfb6fcee",
     "src/lib/ownershipBeacon.ts": "27f4c8ee7b349e7f2c4b628f7ec48d54b4b283c9d5312f41dd5616189d52bcd1",
-    "src/lib/permissions.ts": "f4454157e69506b6c55ad1f5cafcd72aa19c58c83e716627efbbbe464e57b2f7",
+    "src/lib/permissions.ts": "7fd4f03b51b45f59c9ca7e19297ad3228482786e60cd4538e3250abdc123cda4",
     "src/lib/urlParams.ts": "b61d289708e804fdad94f2fe2e40de23f92026c0e9930e633a1c912afddd1b1d",
     "src/lib/voiceQueue.ts": "87352b980e1266c5775f59d49885fbb9dfb9fce04fdd104db2db9512cd1756ff",
     "src/main.tsx": "d4a5318c2dbfdc8c99760b12209208b76f4f6efd5a8e6222e5170ae092b35ecf",
@@ -143,13 +143,13 @@
     "tsconfig.json": "4a196b20bdede4859e2db46fca2ea4f8ac1f3cb5946aa44f60ee661cda556ab9",
     "tsconfig.worker.json": "e9374906a6b3128db7c03cee2439b873429780d81a6718927edd6b781c672570",
     "vite.config.ts": "84810b16926451c4316de183eddb674233449e997da1a606a24875f1f618b9f6",
-    "worker/index.ts": "c35a4f4478164003eae4704843d0e0ea259868ad519da71c869bc650278fced1",
+    "worker/index.ts": "0d9d9c342f0e7a5f1cbff47df14e04925d6c6f843e66babafa88a272bd5f68d0",
     "worker/ownership-signal.ts": "0129ee4a2234763ec49e43be137e79a91ea9db2ed9a6dcdcba84bd1cc54f1f6b",
     "wrangler.jsonc": "7ea541cc8c66b880bb705c124dcd2793e6a958f4c44109e23a52171788f59d09"
   },
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
-  "signature": "hcPmU5lSM9SVvnaFmbCCf1/Zy4/0yqwOzbDytXTTl/AtzNk38x/Fhi7rwJDmaUt9h43N+Ra8VaNK5OirOjugBw==",
+  "signature": "WmkcTXM212e3030C+PDvVtuZ7a9kSu1ECHfMrvU1DHxKpdYaLfHgY7pt+z/aOwao6sb4N2t87YCYQeQwDdW1AQ==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-13T16:13:20.982Z",
-  "signedAt": "2026-12-13T16:13:33.777Z"
+  "generatedAt": "2026-12-13T16:31:16.771Z",
+  "signedAt": "2026-12-13T16:31:24.448Z"
 }

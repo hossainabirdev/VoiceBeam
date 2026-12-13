@@ -431,7 +431,7 @@ export async function requestPermissionStep(
       return { state: 'unsupported', settingsOpened: false, webHelp: def?.webInstructions };
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: { ideal: true }, noiseSuppression: true, autoGainControl: true } });
       stream.getTracks().forEach((t) => t.stop());
       try {
         localStorage.setItem(MIC_GRANTED_HINT_KEY, '1');
