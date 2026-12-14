@@ -144,7 +144,11 @@ export const MessageFeed = React.memo(function MessageFeed(props: MessageFeedPro
               : `Room #${selectedChannel?.code}`}
           </h2>
           <p className="mt-1.5 max-w-sm text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-            Speak live or send a voice rec below—clips play straight out of their speaker and auto-clear after listening once.
+{targetType === 'channel' &&
+            selectedChannel?.speakMode === 'listen_only' &&
+            selectedChannel.canSpeak === false
+              ? 'Listen-only room — only admins can speak here. Their voice will play straight out of your speaker.'
+              : 'Speak live or send a voice rec below—clips play straight out of their speaker and auto-clear after listening once.'}
           </p>
         </div>
       ) : (

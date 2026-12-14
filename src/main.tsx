@@ -100,6 +100,19 @@ if (!isNativeCapacitor()) {
         () => updateSW(true);
       window.dispatchEvent(new CustomEvent('voicebeam:update-available'));
     },
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration) return;
+      // A PWA left in recents for days must still pick up new service
+      // workers (push fixes) without a manual reinstall: check on every
+      // return to foreground and hourly while open.
+      const checkForUpdate = () => {
+        void registration.update().catch(() => {});
+      };
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') checkForUpdate();
+      });
+      window.setInterval(checkForUpdate, 60 * 60 * 1000);
+    },
   });
 }
 

@@ -112,6 +112,7 @@ import {
   type QueuedLiveTask,
 } from './lib/voiceQueue';
 import { isSenderMutedIn } from './lib/mute';
+import { echoGateFactor, smoothEchoGateFactor } from './lib/echoGate';
 import { canAutoClearAfterPlay, isReceiverOfDirectClip } from './lib/disappearing';
 import type {
   AuthUser,
@@ -168,6 +169,13 @@ export default function App() {
     toneLabel?: string;
   } | null>(null);
   const [incomingAlert, setIncomingAlert] = useState<VoiceMessage | null>(null);
+  // Incoming ring banner auto-expires: a ring is a momentary alert, it
+  // must not sit on screen looking like it is still ringing.
+  useEffect(() => {
+    if (!incomingRing) return;
+    const t = window.setTimeout(() => setIncomingRing(null), 20000);
+    return () => window.clearTimeout(t);
+  }, [incomingRing]);
   const [incomingPanic, setIncomingPanic] = useState<{
     senderId: string;
     senderName: string;
@@ -290,6 +298,9 @@ export default function App() {
   const sentGainRef = useRef(sentGain);
   const lastMicUiRef = useRef(0);
   const lastLiveRxAtRef = useRef<Map<string, number>>(new Map());
+  // Echo gate: last incoming playback activity + smoothed duck factor.
+  const lastPlaybackAtRef = useRef(0);
+  const echoGateFactorRef = useRef(1);
   // Current incoming live session, for binary chunk frames (which carry
   // only a session hash + seq + PCM; identity comes from live:start).
   const liveRxRef = useRef<{ sessionId: string; hash: number; senderId: string; sampleRate?: number } | null>(null);
@@ -675,6 +686,7 @@ export default function App() {
   useEffect(() => {
     const coordinator = new VoiceTrafficCoordinator({
       onStartClip: (task: QueuedClipTask) => {
+        lastPlaybackAtRef.current = Date.now();
         const msg = task.message;
         setIncomingAlert(msg);
         setPlayingId(msg.id);
@@ -746,6 +758,7 @@ export default function App() {
         }
       },
       onPlayLiveChunk: (pcm: Int16Array, seq: number, sampleRate: number) => {
+        lastPlaybackAtRef.current = Date.now();
         const sid = liveRxRef.current?.senderId;
         if (sid && (isSenderMuted(sid) || isQuietNow() || busyModeRef.current)) return;
         voiceEngine.playLivePcm(pcm, seq, sampleRate);
@@ -1580,6 +1593,19 @@ export default function App() {
             return;
           }
 
+          if (data.type === 'channels:update') {
+            // Admin changed channel settings (e.g. listen-only on/off):
+            // refresh channel state in place so the open thread's copy
+            // and speak buttons update immediately, no reopen needed.
+            if (Array.isArray(data.channels)) {
+              setChannels(data.channels as ChannelSummary[]);
+            }
+            if (Array.isArray(data.myInvites)) {
+              setMyChannelInvites(data.myInvites as ChannelInvite[]);
+            }
+            return;
+          }
+
           if (data.type === 'users:update') {
             if (Array.isArray(data.users)) {
               const updatedFriends = data.users as UserDirectoryEntry[];
@@ -2345,13 +2371,26 @@ export default function App() {
           audio: {
             sampleRate: { ideal: 48000 },
             channelCount: { ideal: 1 },
-            echoCancellation: { ideal: true },
+            echoCancellation: true,
             noiseSuppression: true,
-            autoGainControl: true,
+            // AGC pumps speaker echo back up between words; sentGain
+            // already normalizes outgoing level without it.
+            autoGainControl: false,
           },
         });
         setMicPermState('granted');
         setMicPromptKind(null);
+        // Some browsers silently downgrade AEC from the initial
+        // constraints; re-assert it on the live track.
+        try {
+          await stream.getAudioTracks()[0]?.applyConstraints({
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: false,
+          });
+        } catch {
+          // track keeps initial constraints
+        }
         const AudioCtx =
           window.AudioContext ||
           (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -2500,7 +2539,25 @@ export default function App() {
           setMicLevel(Math.min(1, peak * 2.2));
         }
 
-        const downsampled = capture.process(input, sentGainRef.current);
+        let framePeak = 0;
+        for (let i = 0; i < input.length; i += 4) {
+          const abs = Math.abs(input[i]);
+          if (abs > framePeak) framePeak = abs;
+        }
+        const gateTarget = echoGateFactor({
+          nowMs: Date.now(),
+          lastPlaybackAtMs: lastPlaybackAtRef.current,
+          playbackActive: Boolean(trafficRef.current?.isBusy()),
+          micPeak: framePeak,
+        });
+        echoGateFactorRef.current = smoothEchoGateFactor(
+          echoGateFactorRef.current,
+          gateTarget
+        );
+        const downsampled = capture.process(
+          input,
+          sentGainRef.current * echoGateFactorRef.current
+        );
 
         pcmChunksRef.current.push(downsampled);
         if (txModeRef.current === 'live' && pcmChunksRef.current.length > 2800) {
@@ -3061,6 +3118,7 @@ export default function App() {
     };
     const ringLabel = effectiveType === 'direct' ? `@${effectiveUserId}` : `#${effectiveChannel}`;
     const queueThisRing = async () => {
+      setActiveSentRing(null);
       await enqueueSend({
         id: ringClientId,
         kind: 'ring',
@@ -3080,6 +3138,20 @@ export default function App() {
       return queueThisRing();
     }
     setIsUploading(true);
+    // Optimistic: show Stop Ring immediately with the client ring id.
+    // The server response waits on push/FCM dispatch, so waiting for it
+    // made Stop appear (and work) seconds late.
+    setActiveSentRing({
+      id: ringClientId,
+      targetLabel: ringLabel,
+      targetType: effectiveType,
+      targetUserId: effectiveType === 'direct' ? effectiveUserId : undefined,
+      channelCode: effectiveChannel,
+    });
+    if (sentRingTimerRef.current) window.clearTimeout(sentRingTimerRef.current);
+    sentRingTimerRef.current = window.setTimeout(() => {
+      setActiveSentRing(null);
+    }, 15000);
     try {
       void voiceEngine.playCue('ring-out');
       const res = await apiFetch('/api/voice/ping', {
@@ -3087,6 +3159,7 @@ export default function App() {
         body: JSON.stringify(ringPayload),
       });
       if (res.status === 401) {
+        setActiveSentRing(null);
         setAuthUser(null);
         return { ok: false, error: 'Session expired.' };
       }
@@ -3099,6 +3172,7 @@ export default function App() {
       };
       if (!res.ok) {
         if (res.status >= 500 || res.status === 429) return queueThisRing();
+        setActiveSentRing(null);
         const errMsg = data.error || 'Could not ring this target.';
         setMicError(errMsg);
         return { ok: false, error: errMsg };
@@ -3159,21 +3233,21 @@ export default function App() {
       window.clearTimeout(sentRingTimerRef.current);
       sentRingTimerRef.current = null;
     }
-    try {
-      await apiFetch('/api/voice/cancel', {
-        method: 'POST',
-        body: JSON.stringify({
-          msgId: current.id,
-          targetType: current.targetType,
-          targetUserId: current.targetUserId,
-          channelCode: current.channelCode,
-        }),
-      });
-      setRingSentNotice(`Stopped ring for ${current.targetLabel}`);
-      window.setTimeout(() => setRingSentNotice(null), 2000);
-    } catch {
+    // Stop is instant in the UI; the server cancel (WS broadcast + FCM)
+    // runs in the background and never blocks the button.
+    setRingSentNotice(`Stopped ring for ${current.targetLabel}`);
+    window.setTimeout(() => setRingSentNotice(null), 2000);
+    void apiFetch('/api/voice/cancel', {
+      method: 'POST',
+      body: JSON.stringify({
+        msgId: current.id,
+        targetType: current.targetType,
+        targetUserId: current.targetUserId,
+        channelCode: current.channelCode,
+      }),
+    }).catch(() => {
       // ignore transient errors
-    }
+    });
   };
 
   const handleQuickVoice = async (userId: string) => {

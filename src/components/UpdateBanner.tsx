@@ -76,7 +76,7 @@ export function UpdateBanner({ voiceBusy }: { voiceBusy: boolean }) {
       className="shrink-0 mx-3 sm:mx-4 mt-3 rounded-2xl border border-orange-500/50 bg-orange-50 dark:bg-orange-500/15 px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5"
       role="status"
     >
-      <p className="text-xs sm:text-sm font-semibold text-orange-950 dark:text-orange-100 truncate">
+      <p className="text-xs sm:text-sm font-semibold text-orange-950 dark:text-orange-100 leading-snug break-words">
         New version v{latest} available
       </p>
       <div className="flex items-center gap-1.5 shrink-0">

@@ -884,6 +884,9 @@ export class VoiceAudioEngine {
   private idleSuspendTimer: number | null = null;
   private activePlaybackEl: HTMLAudioElement | null = null;
   private activeBufferSource: AudioBufferSourceNode | null = null;
+  // Ring/emergency oscillators currently scheduled, so Stop can silence
+  // them instantly instead of waiting for the tone pattern to finish.
+  private activeToneOscillators = new Set<OscillatorNode>();
   private progressTimer: number | null = null;
   // Adaptive live jitter buffer: start low (75ms) for snappy response,
   // grow only when real underruns prove the network needs it (max 240ms),
@@ -1178,6 +1181,8 @@ export class VoiceAudioEngine {
         gain.gain.exponentialRampToValueAtTime(0.001, base + n.offset + n.dur);
         osc.connect(gain);
         gain.connect(this.outputBoostNode || ctx.destination);
+        this.activeToneOscillators.add(osc);
+        osc.onended = () => this.activeToneOscillators.delete(osc);
         osc.start(base + n.offset);
         osc.stop(base + n.offset + n.dur + 0.03);
       }
@@ -1226,6 +1231,8 @@ export class VoiceAudioEngine {
           gain.gain.exponentialRampToValueAtTime(0.001, t0 + off + 0.31);
           osc.connect(gain);
           gain.connect(this.outputBoostNode || ctx.destination);
+          this.activeToneOscillators.add(osc);
+          osc.onended = () => this.activeToneOscillators.delete(osc);
           osc.start(t0 + off);
           osc.stop(t0 + off + 0.33);
         }
@@ -1633,6 +1640,14 @@ export class VoiceAudioEngine {
   }
 
   public stopAudioPlayback(): void {
+    for (const osc of this.activeToneOscillators) {
+      try {
+        osc.stop();
+      } catch {
+        // already stopped
+      }
+    }
+    this.activeToneOscillators.clear();
     if (this.progressTimer) {
       window.clearInterval(this.progressTimer);
       this.progressTimer = null;

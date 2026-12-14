@@ -214,7 +214,6 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
   onChannelAdminAction,
 }) => {
   const [searchId, setSearchId] = useState('');
-  const [friendQuery, setFriendQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [requestBusyId, setRequestBusyId] = useState<string | null>(null);
   const [ringBusyId, setRingBusyId] = useState<string | null>(null);
@@ -235,7 +234,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
 
   // Friend search: filter inbox contacts by name or @ID (channel search
   // intentionally not included).
-  const friendQueryClean = friendQuery.trim().toLowerCase().replace(/^@/, '');
+  const friendQueryClean = searchId.trim().toLowerCase().replace(/^@/, '');
   const filteredFriends = friendQueryClean
     ? friends.filter(
         (f) =>
@@ -502,7 +501,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
           prev && prev.userId === uid ? { ...prev, relationStatus: 'blocked' } : prev
         );
         setSafetyId(null);
-        showTimedOk(`Reported @${uid}. Thank you — our team will review.`);
+        showTimedOk(`Reported & blocked @${uid} — they can no longer reach you. Our team will review.`);
       } else {
         setFeedbackError(res?.error || 'Could not report.');
       }
@@ -606,7 +605,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
             <Users className="w-4 h-4 text-orange-500 shrink-0" />
             <span className="truncate">Voice Inbox</span>
           </h2>
-          <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 shrink-0 tabular-nums">
+          <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 shrink-0 tabular-nums">
             {friends.length} {friends.length === 1 ? 'friend' : 'friends'} · {channels.length}{' '}
             {channels.length === 1 ? 'room' : 'rooms'}
           </p>
@@ -614,28 +613,28 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
 
         <form onSubmit={handleSearch} className="flex items-center gap-2">
           <div className="flex-1 min-w-0 flex items-center overflow-hidden rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 transition-shadow focus-within:border-orange-500 focus-within:ring-2 focus-within:ring-orange-500/25">
-            <span className="shrink-0 pl-2.5 sm:pl-3 font-mono text-xs font-bold leading-none text-orange-600 dark:text-orange-400 select-none">
-              @
+            <span className="shrink-0 pl-2.5 sm:pl-3 text-orange-600 dark:text-orange-400 select-none flex items-center">
+              <Search className="w-4 h-4" />
             </span>
             <input
               type="text"
               value={searchId}
               onChange={(e) => {
-                setSearchId(e.target.value.toUpperCase());
+                setSearchId(e.target.value);
                 setFeedbackError(null);
                 setFeedbackOk(null);
               }}
-              placeholder="Find @username"
-              maxLength={20}
-              aria-label="Search exact real username"
-              className="w-full min-w-0 min-h-[42px] vb-bare-input border-0 bg-transparent px-1.5 py-2 font-mono text-xs shadow-none ring-0 outline-none font-semibold text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus-visible:outline-none"
+              placeholder="Search friends or find @username"
+              maxLength={40}
+              aria-label="Search friends by name or ID, or find exact username"
+              className="w-full min-w-0 min-h-[42px] vb-bare-input border-0 bg-transparent px-1.5 py-2 text-sm shadow-none ring-0 outline-none font-semibold text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus-visible:outline-none"
             />
             {(searchId.length > 0 || lookupResult) && (
               <button
                 type="button"
                 onClick={handleClearSearch}
                 aria-label="Clear username search"
-                className="min-h-[36px] min-w-[36px] mr-0.5 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer shrink-0"
+                className="min-h-[40px] min-w-[40px] mr-0.5 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -747,7 +746,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                   disabled={requestBusyId === lookupResult.userId}
                   onClick={() => void handleDeclineOrCancel(lookupResult.userId, true)}
                   aria-label="Decline friend request"
-                  className="min-h-[38px] min-w-[38px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 flex items-center justify-center cursor-pointer disabled:opacity-60"
+                  className="min-h-[44px] min-w-[44px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 flex items-center justify-center cursor-pointer disabled:opacity-60"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -769,7 +768,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                   onClick={() => void handleBlock(lookupResult.userId)}
                   aria-label={`Block @${lookupResult.userId}`}
                   title="Block"
-                  className="min-h-[38px] min-w-[38px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center cursor-pointer disabled:opacity-60"
+                  className="min-h-[44px] min-w-[44px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center cursor-pointer disabled:opacity-60"
                 >
                   <Ban className="w-3.5 h-3.5" />
                 </button>
@@ -795,7 +794,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
               className="flex-1 min-w-0 flex items-center gap-1 overflow-hidden cursor-pointer text-left"
             >
               {emergencyContactIds.length === 0 ? (
-                <span className="truncate text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                <span className="truncate text-xs font-medium text-zinc-500 dark:text-zinc-400">
                   No contacts chosen yet
                 </span>
               ) : (
@@ -907,7 +906,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                         disabled={requestBusyId === req.userId}
                         onClick={() => void handleDeclineOrCancel(req.userId)}
                         aria-label={`Decline @${req.userId}`}
-                        className="min-h-[36px] min-w-[36px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center cursor-pointer disabled:opacity-60"
+                        className="min-h-[40px] min-w-[40px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center cursor-pointer disabled:opacity-60"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -917,7 +916,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                         onClick={() => void handleBlock(req.userId)}
                         aria-label={`Block @${req.userId}`}
                         title="Block"
-                        className="min-h-[36px] min-w-[36px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center cursor-pointer disabled:opacity-60"
+                        className="min-h-[40px] min-w-[40px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-red-600 dark:hover:text-red-400 flex items-center justify-center cursor-pointer disabled:opacity-60"
                       >
                         <Ban className="w-3.5 h-3.5" />
                       </button>
@@ -929,7 +928,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
 
             {outgoingRequests.length > 0 && (
               <div className="space-y-1.5">
-                <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                <p className="px-1 text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                   Sent Requests ({outgoingRequests.length})
                 </p>
                 {outgoingRequests.map((req) => (
@@ -971,39 +970,15 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
         {/* 3. Friends List — Consistent Layout Per Friend */}
         <div className="space-y-2">
           <div className="flex items-center justify-between px-1">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+            <p className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
               Friends ({friends.length})
             </p>
             {friends.length > 0 && (
-              <p className="text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums">
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
                 {friends.filter((f) => f.online || f.isTalking).length} online
               </p>
             )}
           </div>
-
-          {friends.length > 1 && (
-            <div className="relative">
-              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
-              <input
-                type="text"
-                value={friendQuery}
-                onChange={(e) => setFriendQuery(e.target.value)}
-                placeholder="Search friends by name or @ID"
-                aria-label="Search friends by name or ID"
-                className="w-full min-w-0 min-h-[42px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 pl-9 pr-10 py-2 text-sm text-zinc-950 dark:text-zinc-100 focus:border-orange-500 focus:outline-none"
-              />
-              {friendQuery.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setFriendQuery('')}
-                  aria-label="Clear friend search"
-                  className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          )}
 
           {friends.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 p-4 text-center space-y-1.5">
@@ -1017,7 +992,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
             </div>
           ) : filteredFriends.length === 0 ? (
             <p className="text-xs text-zinc-500 dark:text-zinc-400 text-center py-3">
-              No friend matches &ldquo;{friendQuery.trim()}&rdquo;
+              No friend matches &ldquo;{searchId.trim()}&rdquo; — press Find to look up an exact @username.
             </p>
           ) : (
             filteredFriends.map((u) => {
@@ -1149,7 +1124,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                           ? `Muted · ${formatMuteRemaining(mutedUntil, nowMs)} — tap to unmute @${u.userId}`
                           : `Mute @${u.userId} voice (ring still plays)`
                       }
-                      className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 disabled:opacity-60 ${
+                      className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 disabled:opacity-60 ${
                         mutedUntil
                           ? 'bg-orange-500 text-white shadow-sm hover:bg-orange-600'
                           : isMutePickerOpen
@@ -1158,9 +1133,9 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                       }`}
                     >
                       {mutedUntil ? (
-                        <BellOff className="w-3.5 h-3.5" />
+                        <BellOff className="w-5 h-5" />
                       ) : (
-                        <Bell className="w-3.5 h-3.5" />
+                        <Bell className="w-5 h-5" />
                       )}
                     </button>
 
@@ -1173,13 +1148,13 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                       }}
                       aria-label={`Safety actions for @${u.userId}`}
                       title="Report, block or remove"
-                      className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 ${
+                      className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 ${
                         safetyId === u.userId
                           ? 'bg-red-500/15 text-red-600 dark:text-red-400'
                           : 'text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
                       }`}
                     >
-                      <ShieldAlert className="w-3.5 h-3.5" />
+                      <ShieldAlert className="w-5 h-5" />
                     </button>
                   </div>
 
@@ -1213,8 +1188,11 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
 
                   {safetyId === u.userId && (
                     <div className="space-y-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/70 px-2.5 py-2.5">
-                      <p className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">
+                      <p className="text-xs font-semibold text-zinc-600 dark:text-zinc-300">
                         Report @{u.userId}
+                        <span className="block font-normal text-zinc-500 dark:text-zinc-400">
+                          Reporting also blocks them — they cannot voice, ring, or request you again.
+                        </span>
                       </p>
                       <div className="flex flex-wrap gap-1.5">
                         {(
@@ -1363,7 +1341,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
         {/* 3b. Channel Invites */}
         {myChannelInvites.length > 0 && (
           <div className="space-y-2 pt-1">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 px-1">
+            <p className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 px-1">
               Channel Invites ({myChannelInvites.length})
             </p>
             {myChannelInvites.map((inv) => (
@@ -1415,7 +1393,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
         {/* 4. Private Channels */}
         <div className="space-y-2 pt-1">
           <div className="flex items-center justify-between px-1">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+            <p className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
               Private Channels ({channels.length})
             </p>
             <button
@@ -1571,7 +1549,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                       }}
                       aria-label={`Manage channel #${ch.code}`}
                       title="Members & channel control"
-                      className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 ${
+                      className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 ${
                         manageCode === ch.code
                           ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400'
                           : 'text-zinc-400 hover:text-orange-600 dark:hover:text-orange-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
@@ -1589,7 +1567,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                       }
                       aria-label={`Leave channel #${ch.code}`}
                       title="Leave channel"
-                      className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 ${
+                      className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0 ${
                         isConfirmingLeave
                           ? 'bg-red-500/15 text-red-600 dark:text-red-400'
                           : 'text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
@@ -1692,7 +1670,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
 
                       {/* Members */}
                       <div className="space-y-1">
-                        <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                        <p className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                           Members ({ch.memberCount})
                         </p>
                         {(ch.members || []).map((m) => {
@@ -1798,7 +1776,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                       {(ch.myRole === 'owner' || ch.myRole === 'admin') &&
                         (ch.pendingRequests || []).length > 0 && (
                           <div className="space-y-1">
-                            <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                            <p className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                               Join Requests ({(ch.pendingRequests || []).length})
                             </p>
                             {(ch.pendingRequests || []).map((r) => (
@@ -1869,7 +1847,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                                   [ch.code]: normalizeInputId(e.target.value),
                                 }))
                               }
-                              maxLength={20}
+                              maxLength={40}
                               placeholder="Invite by @ID"
                               aria-label={`Invite user to #${ch.code} by ID`}
                               className="w-full min-w-0 min-h-[38px] bg-transparent px-1.5 py-1.5 text-xs font-semibold text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none"

@@ -297,8 +297,10 @@ export const VoiceControls = React.memo(function VoiceControls(props: VoiceContr
             className={`w-full max-w-xs min-h-[54px] rounded-2xl px-5 text-sm font-bold transition-all flex items-center justify-center gap-3 cursor-pointer shadow-lg ${
               isRecording
                 ? 'bg-red-500 text-white hover:bg-red-400 shadow-red-500/20'
-                : 'bg-orange-500 text-zinc-950 hover:bg-orange-400 active:scale-[0.98] shadow-orange-500/20'
-            } disabled:opacity-50 disabled:cursor-not-allowed`}
+                : listenOnlyBlocked
+                  ? 'bg-zinc-300 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 shadow-none'
+                  : 'bg-orange-500 text-zinc-950 hover:bg-orange-400 active:scale-[0.98] shadow-orange-500/20'
+            } disabled:cursor-not-allowed`}
           >
             {isRecording ? (
               <>
@@ -313,11 +315,13 @@ export const VoiceControls = React.memo(function VoiceControls(props: VoiceContr
             )}
           </button>
           <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 text-center">
-            {isUploading
-              ? 'Saving & sending offline push...'
-              : isRecording
-                ? `Live open mic to ${targetSummary} — tap again to stop`
-                : 'Hands-free open mic: streams live as you speak & saves a clip on stop'}
+            {listenOnlyBlocked && !isRecording
+              ? 'Listen-only room — only admins can speak here'
+              : isUploading
+                ? 'Saving & sending offline push...'
+                : isRecording
+                  ? `Live open mic to ${targetSummary} — tap again to stop`
+                  : 'Hands-free open mic: streams live as you speak & saves a clip on stop'}
           </p>
         </div>
       ) : txMode === 'ptt' ? (
@@ -366,7 +370,9 @@ export const VoiceControls = React.memo(function VoiceControls(props: VoiceContr
               className={`relative z-10 h-20 w-20 sm:h-22 sm:w-22 rounded-full flex flex-col items-center justify-center select-none transition-transform duration-100 cursor-pointer ${
                 isRecording
                   ? 'bg-orange-500 text-zinc-950 scale-95 shadow-lg shadow-orange-500/30'
-                  : 'bg-zinc-900 dark:bg-zinc-800 hover:bg-zinc-800 dark:hover:bg-zinc-700 text-white dark:text-zinc-100 border border-zinc-700 shadow-lg'
+                  : listenOnlyBlocked
+                    ? 'bg-zinc-200 dark:bg-zinc-900 text-zinc-400 dark:text-zinc-500 border border-zinc-300 dark:border-zinc-800 shadow-none cursor-not-allowed'
+                    : 'bg-zinc-900 dark:bg-zinc-800 hover:bg-zinc-800 dark:hover:bg-zinc-700 text-white dark:text-zinc-100 border border-zinc-700 shadow-lg'
               }`}
             >
               <Mic className="w-6 h-6" />
@@ -376,11 +382,13 @@ export const VoiceControls = React.memo(function VoiceControls(props: VoiceContr
             </button>
           </div>
           <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400 text-center">
-            {isUploading
-              ? 'Sending push wake-up...'
-              : isRecording
-                ? `Walkie-talkie live to ${targetSummary} — release to send`
-                : 'Walkie-talkie PTT: hold button (or Spacebar) to talk live, release to end'}
+            {listenOnlyBlocked && !isRecording
+              ? 'Listen-only room — only admins can speak here'
+              : isUploading
+                ? 'Sending push wake-up...'
+                : isRecording
+                  ? `Walkie-talkie live to ${targetSummary} — release to send`
+                  : 'Walkie-talkie PTT: hold button (or Spacebar) to talk live, release to end'}
           </p>
         </div>
       ) : txMode === 'note' ? (
@@ -418,7 +426,7 @@ export const VoiceControls = React.memo(function VoiceControls(props: VoiceContr
                 type="button"
                 onClick={() => void startRecording()}
                 disabled={isUploading || listenOnlyBlocked}
-                className="w-full max-w-xs min-h-[54px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
+                className={`w-full max-w-xs min-h-[54px] rounded-2xl px-5 text-sm font-bold transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:cursor-not-allowed ${listenOnlyBlocked ? 'bg-zinc-300 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400' : 'bg-orange-500 text-zinc-950 hover:bg-orange-400 active:scale-[0.98] disabled:opacity-60'}`}
               >
                 <Mic className="w-5 h-5" />
                 <span>{listenOnlyBlocked ? 'Listen-only — admins only' : isUploading ? 'Delivering...' : 'Record Voice Rec'}</span>
@@ -426,9 +434,11 @@ export const VoiceControls = React.memo(function VoiceControls(props: VoiceContr
             )}
           </div>
           <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 text-center">
-            {isRecording
-              ? 'Recording privately — tap Send to chime, wake & auto-play loudly (or X to cancel)'
-              : 'Record first (cancelable), then send an urgent alert that auto-plays loudly'}
+            {listenOnlyBlocked && !isRecording
+              ? 'Listen-only room — only admins can speak here'
+              : isRecording
+                ? 'Recording privately — tap Send to chime, wake & auto-play loudly (or X to cancel)'
+                : 'Record first (cancelable), then send a voice clip that auto-plays loudly'}
           </p>
         </div>
       ) : (
@@ -486,7 +496,7 @@ export const VoiceControls = React.memo(function VoiceControls(props: VoiceContr
               type="button"
               onClick={() => void handleSendRing()}
               disabled={isUploading || listenOnlyBlocked}
-              className="flex-1 min-w-[160px] min-h-[50px] rounded-2xl bg-amber-500 px-3.5 sm:px-4 text-sm font-bold text-zinc-950 hover:bg-amber-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-amber-500/20 disabled:opacity-60"
+              className={`flex-1 min-w-[160px] min-h-[50px] rounded-2xl px-3.5 sm:px-4 text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed ${listenOnlyBlocked ? 'bg-zinc-300 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 shadow-none' : 'bg-amber-500 text-zinc-950 hover:bg-amber-400 active:scale-[0.98] shadow-lg shadow-amber-500/20 disabled:opacity-60'}`}
             >
               <BellRing className="w-4 h-4 shrink-0" />
               <span className="truncate">
@@ -513,7 +523,7 @@ export const VoiceControls = React.memo(function VoiceControls(props: VoiceContr
               disabled={listenOnlyBlocked}
               onClick={() => setTxMode('live')}
               title="Switch to Direct Mic to talk right after ringing"
-              className="min-h-[50px] px-3 sm:px-3.5 rounded-2xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 active:scale-[0.97] transition-all flex items-center gap-1.5 shrink-0 cursor-pointer"
+              className={`min-h-[50px] px-3 sm:px-3.5 rounded-2xl border text-xs font-semibold transition-all flex items-center gap-1.5 shrink-0 cursor-pointer disabled:cursor-not-allowed ${listenOnlyBlocked ? 'border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 text-zinc-400 dark:text-zinc-500' : 'border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-zinc-800 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 active:scale-[0.97]'}`}
             >
               <Mic className="w-3.5 h-3.5 text-orange-500" />
               <span>Talk Live</span>

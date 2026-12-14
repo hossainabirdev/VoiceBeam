@@ -33,6 +33,30 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
 
 export type PushPermissionState = NotificationPermission | 'unsupported';
 
+/** True when an existing subscription was created with a different
+ *  VAPID key than the server now uses — pushes to it fail silently, so
+ *  it must be dropped and re-subscribed. */
+function subscriptionKeyMismatch(
+  sub: PushSubscription,
+  publicKeyBytes: Uint8Array
+): boolean {
+  const existing = sub.options?.applicationServerKey;
+  if (!existing) return false;
+  const existingBytes = new Uint8Array(existing as ArrayBuffer);
+  if (existingBytes.length !== publicKeyBytes.length) return true;
+  for (let i = 0; i < existingBytes.length; i++) {
+    if (existingBytes[i] !== publicKeyBytes[i]) return true;
+  }
+  return false;
+}
+
+async function fetchVapidKeyBytes(): Promise<Uint8Array | null> {
+  const keyRes = await apiFetch('/api/push/vapid-key');
+  if (!keyRes.ok) return null;
+  const { publicKey } = (await keyRes.json()) as { publicKey: string };
+  return urlBase64ToUint8Array(publicKey);
+}
+
 export function useWebPush(
   isAuthenticated: boolean,
   channelCode: string,
@@ -69,16 +93,22 @@ export function useWebPush(
       try {
         const reg = await navigator.serviceWorker.ready;
         let existing = await reg.pushManager.getSubscription();
-        // Self-heal silently if permission is already granted but browser rotated/dropped subscription
-        if (!existing && Notification.permission === 'granted') {
-          const keyRes = await apiFetch('/api/push/vapid-key');
-          if (keyRes.ok) {
-            const { publicKey } = (await keyRes.json()) as { publicKey: string };
-            const appServerKey = urlBase64ToUint8Array(publicKey);
-            existing = await reg.pushManager.subscribe({
-              userVisibleOnly: true,
-              applicationServerKey: appServerKey.buffer as ArrayBuffer,
-            });
+        // Self-heal silently if permission is already granted but the
+        // browser rotated/dropped the subscription, or it was created
+        // with an old VAPID key (server pushes then fail silently).
+        if (Notification.permission === 'granted') {
+          const appServerKey = await fetchVapidKeyBytes();
+          if (appServerKey) {
+            if (existing && subscriptionKeyMismatch(existing, appServerKey)) {
+              await existing.unsubscribe().catch(() => false);
+              existing = null;
+            }
+            if (!existing) {
+              existing = await reg.pushManager.subscribe({
+                userVisibleOnly: true,
+                applicationServerKey: appServerKey.buffer as ArrayBuffer,
+              });
+            }
           }
         }
         if (!cancelled && existing) {
@@ -150,8 +180,12 @@ export function useWebPush(
 
       const reg = await navigator.serviceWorker.ready;
       let sub = await reg.pushManager.getSubscription();
+      const appServerKey = urlBase64ToUint8Array(publicKey);
+      if (sub && subscriptionKeyMismatch(sub, appServerKey)) {
+        await sub.unsubscribe().catch(() => false);
+        sub = null;
+      }
       if (!sub) {
-        const appServerKey = urlBase64ToUint8Array(publicKey);
         sub = await reg.pushManager.subscribe({
           userVisibleOnly: true,
           applicationServerKey: appServerKey.buffer as ArrayBuffer,
@@ -184,12 +218,13 @@ export function useWebPush(
     try {
       const reg = await navigator.serviceWorker.ready;
       const sub = await reg.pushManager.getSubscription();
+      const endpoint = sub?.endpoint;
       if (sub) {
         await sub.unsubscribe();
       }
       await apiFetch('/api/push/unsubscribe', {
         method: 'POST',
-        body: JSON.stringify({}),
+        body: JSON.stringify(endpoint ? { endpoint } : {}),
       });
       setIsSubscribed(false);
     } catch {

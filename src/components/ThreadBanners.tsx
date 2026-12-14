@@ -111,11 +111,11 @@ export function ThreadBanners(props: ThreadBannersProps) {
       {/* Single-ask Closed-App Notification Prompt / Settings Fallback */}
       {showNotifBanner && (
         <div className="shrink-0 mx-3 sm:mx-4 mt-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/90 dark:bg-zinc-900/80 px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <div className="w-7 h-7 rounded-lg bg-orange-500/15 border border-orange-500/30 flex items-center justify-center shrink-0">
               <Bell className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
             </div>
-            <p className="text-xs text-zinc-700 dark:text-zinc-300 truncate">
+            <p className="text-[13px] text-zinc-700 dark:text-zinc-300 leading-snug break-words">
               {notifDenied
                 ? 'Notifications are blocked — allow in Settings so voice & rings play when closed.'
                 : 'Notifications wake your phone when incoming voice or rings arrive while closed.'}
@@ -163,7 +163,7 @@ export function ThreadBanners(props: ThreadBannersProps) {
       {updateAvailable && (
         <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-orange-500/50 bg-orange-50 dark:bg-orange-500/15 px-4 py-3 flex items-center justify-between gap-3" role="status">
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-orange-950 dark:text-orange-100 truncate">
+            <p className="text-sm font-semibold text-orange-950 dark:text-orange-100 leading-snug break-words">
               New VoiceBeam version available
             </p>
             <p className="text-xs text-orange-700 dark:text-orange-300/90">
@@ -198,7 +198,7 @@ export function ThreadBanners(props: ThreadBannersProps) {
       {busyReply && (
         <div className="shrink-0 mx-4 mt-3 rounded-2xl border border-amber-500/50 bg-amber-50 dark:bg-amber-500/15 px-4 py-3 flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-amber-950 dark:text-amber-100 truncate">
+            <p className="text-sm font-semibold text-amber-950 dark:text-amber-100 leading-snug break-words">
               {busyReply.senderName} (@{busyReply.senderId}) is busy
             </p>
             <p className="text-xs text-amber-700 dark:text-amber-300/90">
@@ -224,7 +224,7 @@ export function ThreadBanners(props: ThreadBannersProps) {
               <Siren className="w-4 h-4 text-red-600 dark:text-red-400" />
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-bold text-red-950 dark:text-red-100 truncate">
+              <p className="text-sm font-bold text-red-950 dark:text-red-100 leading-snug break-words">
                 Emergency from {incomingPanic.senderName}
                 {incomingPanic.senderId ? ` (@${incomingPanic.senderId})` : ''}
               </p>
@@ -269,7 +269,7 @@ export function ThreadBanners(props: ThreadBannersProps) {
               <Radio className="w-4 h-4 text-orange-600 dark:text-orange-400" />
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-semibold text-orange-950 dark:text-orange-100 truncate">
+              <p className="text-sm font-semibold text-orange-950 dark:text-orange-100 leading-snug break-words">
                 {liveSpeaker.senderName} (@{liveSpeaker.senderId}) ·{' '}
                 {liveSpeaker.mode === 'ptt' ? 'Hold Speak' : 'Direct Mic'} ·{' '}
                 {liveSpeaker.targetType === 'direct'
@@ -319,7 +319,7 @@ export function ThreadBanners(props: ThreadBannersProps) {
               <Bell className="w-4 h-4 text-orange-600 dark:text-orange-400" />
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-semibold text-orange-950 dark:text-orange-100 truncate">
+              <p className="text-sm font-semibold text-orange-950 dark:text-orange-100 leading-snug break-words">
                 Voice Rec from {incomingAlert.senderName} (@{incomingAlert.senderId})
               </p>
               <p className="text-xs text-orange-700 dark:text-orange-300/90">
@@ -381,7 +381,7 @@ export function ThreadBanners(props: ThreadBannersProps) {
               <BellRing className="w-4 h-4 text-amber-600 dark:text-amber-400" />
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-semibold text-amber-950 dark:text-amber-100 truncate">
+              <p className="text-sm font-semibold text-amber-950 dark:text-amber-100 leading-snug break-words">
                 {incomingRing.senderName}
                 {incomingRing.senderId ? ` (@${incomingRing.senderId})` : ''} sent{' '}
                 {incomingRing.toneLabel || 'a ring alert'}

@@ -400,7 +400,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <h2 className="font-display text-base sm:text-lg font-bold truncate">
               Settings &amp; Controls
             </h2>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+            <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300 truncate">
               Account, alerts, permissions, audio, and privacy
             </p>
           </div>
@@ -418,7 +418,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Section 1: Account */}
           <section className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+              <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
                 <User className="w-3.5 h-3.5 text-orange-500 shrink-0" />
                 <span>Account</span>
               </h3>
@@ -432,7 +432,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="flex items-center justify-between gap-2.5">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold">Appearance</p>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
                     Light or Dark display
                   </p>
                 </div>
@@ -469,7 +469,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">
                     Invite friends
                   </p>
-                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                     Your invite link (signed, 7 days) — whoever opens it can add you directly.
                   </p>
                   <p className="text-xs font-mono text-zinc-800 dark:text-zinc-200 truncate mt-0.5">
@@ -601,378 +601,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          {/* Section 2: Push & Wake Alerts */}
+          {/* Section 2: Emergency Contacts (max 5 chosen friends) */}
           <section className="space-y-3">
-            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
-              <Bell className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-              <span>Push &amp; Wake Alerts</span>
-            </h3>
-
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3.5">
-              {isNative ? (
-                <div className="space-y-2.5">
-                  <div className="flex items-start justify-between gap-2.5">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        {fcmToken ? (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                        ) : (
-                          <ShieldAlert className="w-3.5 h-3.5 text-red-500 shrink-0" />
-                        )}
-                        <p className="text-sm font-semibold">Closed-App Push (FCM)</p>
-                      </div>
-                      <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-snug break-all">
-                        {fcmToken
-                          ? `Device token: ${fcmToken.slice(0, 14)}…`
-                          : 'No FCM token yet — closed-app voice/ring cannot reach this phone.'}
-                      </p>
-                    </div>
-                    <span
-                      className={`min-h-[30px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center shrink-0 ${
-                        fcmToken
-                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                          : 'bg-red-500/15 text-red-700 dark:text-red-300'
-                      }`}
-                    >
-                      {fcmToken ? 'Registered' : 'Missing'}
-                    </span>
-                  </div>
-
-                  {/* Server-Verified FCM Registration Status + Tap-to-Retry */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2">
-                    <span
-                      className={`text-xs font-semibold ${
-                        fcmSyncState === 'confirmed'
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : fcmSyncState === 'pending'
-                            ? 'text-zinc-600 dark:text-zinc-300'
-                            : 'text-amber-600 dark:text-amber-400'
-                      }`}
-                    >
-                      {retryingSync || fcmSyncState === 'pending'
-                        ? 'Server: checking...'
-                        : fcmSyncState === 'confirmed'
-                          ? `Server: confirmed${fcmVerifiedAt ? ` · verified ${new Date(fcmVerifiedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}`
-                          : `Server: not confirmed${fcmSyncError ? ` · ${fcmSyncError}` : ''}`}
-                    </span>
-
-                    <button
-                      type="button"
-                      disabled={retryingSync}
-                      onClick={() => void handleRetrySync()}
-                      className={`min-h-[30px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-60 ${
-                        fcmSyncState === 'confirmed'
-                          ? 'border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-                          : 'bg-orange-500 text-zinc-950 hover:bg-orange-400'
-                      }`}
-                    >
-                      <RefreshCw className={`w-3 h-3 ${retryingSync ? 'animate-spin' : ''}`} />
-                      <span>
-                        {fcmSyncState === 'confirmed' ? 'Re-sync' : 'Tap to retry'}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex items-center justify-between gap-2.5">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold">Closed-App Web Push</p>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      Permission: <span className="font-mono">{pushPermission}</span>
-                    </p>
-                    {pushError && (
-                      <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">{pushError}</p>
-                    )}
-                  </div>
-                  <ToggleSwitch
-                    checked={pushSubscribed}
-                    onClick={onTogglePush}
-                    ariaLabel={pushSubscribed ? 'Closed-app web push on — tap to turn off' : 'Closed-app web push off — tap to turn on'}
-                  />
-                </div>
-              )}
-
-              {/* Last Send fcmSent Readout */}
-              <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                    Last Outgoing FCM Delivery
-                  </p>
-                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-                    {lastFcmSend
-                      ? `${lastFcmSend.kind === 'ring' ? 'Ring' : 'Voice'} to ${lastFcmSend.targetLabel} · ${formatClockTime(lastFcmSend.at)}`
-                      : 'Send a voice clip or ring to see server fcmSent count'}
-                  </p>
-                </div>
-                <span
-                  className={`min-h-[28px] px-2.5 rounded-lg font-mono text-xs font-semibold inline-flex items-center shrink-0 ${
-                    !lastFcmSend
-                      ? 'bg-zinc-200/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'
-                      : lastFcmSend.fcmSent > 0
-                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                  }`}
-                >
-                  {lastFcmSend ? `fcmSent: ${lastFcmSend.fcmSent}` : 'No send'}
-                </span>
-              </div>
-
-              {/* Keep Screen Awake */}
-              <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between gap-2.5">
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold">Keep Screen Awake</p>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Prevents screen sleep while VoiceBeam is open
-                  </p>
-                  {wakeLockError && (
-                    <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
-                      {wakeLockError}
-                    </p>
-                  )}
-                </div>
-                <ToggleSwitch
-                  checked={wakeLockActive}
-                  onClick={onToggleWakeLock}
-                  ariaLabel={wakeLockActive ? 'Keep screen awake on — tap to turn off' : 'Keep screen awake off — tap to turn on'}
-                />
-              </div>
-
-              {/* Lock-Screen Standby */}
-              <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between gap-2.5">
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold">Lock-Screen Standby</p>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    {isNative
-                      ? 'Keeps audio session alive when locked (FCM still wakes closed apps)'
-                      : 'Keeps audio session alive when locked (Web Push still wakes closed apps)'}
-                  </p>
-                </div>
-                <ToggleSwitch
-                  checked={lockStandby}
-                  onClick={onToggleLockStandby}
-                  ariaLabel={lockStandby ? 'Lock-screen standby on — tap to turn off' : 'Lock-screen standby off — tap to turn on'}
-                />
-              </div>
-            </div>
-          </section>
-
-          {/* Section 3: Permissions */}
-          <PermissionsHubSection
-            open={open}
-            onSubscribeWebPush={onSubscribeWebPush}
-            onOpenWizard={onOpenPermissionWizard}
-          />
-
-          {/* Section 4: Audio & Loudness */}
-          <section className="space-y-3">
-            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
-              <Volume2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-              <span>Audio &amp; Loudness</span>
-            </h3>
-
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3.5">
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold">Received Voice Volume</p>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                      How loud incoming voice and rings are. Works together with your phone volume, open or closed.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onTestSpeaker}
-                    className="min-h-[34px] rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs font-semibold text-orange-600 dark:text-orange-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.97] transition-all cursor-pointer shrink-0"
-                  >
-                    Test Sound
-                  </button>
-                </div>
-                <div className="flex items-center gap-2.5">
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={receivedVolume}
-                    onChange={(e) => onChangeReceivedVolume(Number(e.target.value))}
-                    aria-label="Received voice volume"
-                    className="flex-1 min-w-0 accent-orange-500 cursor-pointer"
-                  />
-                  <span className="font-mono text-xs font-semibold text-orange-600 dark:text-orange-400 w-10 text-right shrink-0">
-                    {receivedVolume}%
-                  </span>
-                </div>
-              </div>
-
-              <div className="space-y-2.5 pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80">
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold">Sent Voice Volume</p>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    How loud your voice is for the other side
-                  </p>
-                </div>
-                <div className="flex items-center gap-2.5">
-                  <input
-                    type="range"
-                    min={0.5}
-                    max={3}
-                    step={0.1}
-                    value={sentGain}
-                    onChange={(e) => onChangeSentGain(Number(e.target.value))}
-                    aria-label="Sent voice volume"
-                    className="flex-1 min-w-0 accent-orange-500 cursor-pointer"
-                  />
-                  <span className="font-mono text-xs font-semibold text-orange-600 dark:text-orange-400 w-10 text-right shrink-0">
-                    {sentGain.toFixed(1)}x
-                  </span>
-                </div>
-              </div>
-
-              <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between gap-2.5">
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold">Live Speaker Auto-Play</p>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Auto-plays incoming live voice and alerts while the app is open
-                  </p>
-                </div>
-                <ToggleSwitch
-                  checked={audioArmed}
-                  onClick={onToggleAudioArmed}
-                  ariaLabel={audioArmed ? 'Live speaker auto-play on — tap to mute' : 'Live speaker auto-play muted — tap to turn on'}
-                />
-              </div>
-            </div>
-          </section>
-
-          {/* Section 5: Privacy & Auto-Clear */}
-          <section className="space-y-3">
-            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-              <span>Privacy &amp; Auto-Clear</span>
-            </h3>
-
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3.5">
-              <div className="flex items-center justify-between gap-2.5">
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold">Auto-clear after playback</p>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Hide incoming clips locally right after they finish playing
-                  </p>
-                </div>
-                <ToggleSwitch
-                  checked={autoClearPlayed}
-                  onClick={onToggleAutoClear}
-                  ariaLabel={autoClearPlayed ? 'Auto-clear after playback on — tap to turn off' : 'Auto-clear after playback off — tap to turn on'}
-                />
-              </div>
-
-              <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80 flex items-start gap-2.5 text-xs text-zinc-600 dark:text-zinc-400">
-                <ShieldCheck className="w-4 h-4 text-orange-500 shrink-0 mt-0.5" />
-                <p>
-                  <strong>Strict Privacy &amp; Auto-Clear:</strong> Accounts are searchable only by exact real <span className="font-mono">@username</span>, voice unlocks only after a friend request is accepted, and private channels are only joined via exact full name.
-                </p>
-              </div>
-            </div>
-          </section>
-
-          {/* Section: Busy Mode auto-reply */}
-          <section className="space-y-3">
-            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
-              <OctagonPause className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              <span>Busy Mode</span>
-            </h3>
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4">
-              <div className="flex items-center justify-between gap-2.5">
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold">Busy auto-reply</p>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Voice &amp; ring stay silent in inbox; sender is told you
-                    are busy. Emergency still blasts.
-                  </p>
-                </div>
-                <ToggleSwitch
-                  checked={busyMode}
-                  onClick={() => onToggleBusyMode(!busyMode)}
-                  ariaLabel={
-                    busyMode
-                      ? 'Busy mode on — tap to turn off'
-                      : 'Busy mode off — tap to turn on'
-                  }
-                />
-              </div>
-            </div>
-          </section>
-
-          {/* Section 6: Quiet Hours */}
-          <section className="space-y-3">
-            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
-              <MoonStar className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-              <span>Quiet Hours</span>
-            </h3>
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3.5">
-              <div className="flex items-center justify-between gap-2.5">
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold">Quiet hours</p>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Voice &amp; ring stay silent in inbox. Emergency still blasts.
-                  </p>
-                </div>
-                <ToggleSwitch
-                  checked={quietHours.enabled}
-                  onClick={() =>
-                    onChangeQuietHours({ ...quietHours, enabled: !quietHours.enabled })
-                  }
-                  ariaLabel={
-                    quietHours.enabled
-                      ? 'Quiet hours on — tap to turn off'
-                      : 'Quiet hours off — tap to turn on'
-                  }
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <label className="min-w-0">
-                  <span className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                    From
-                  </span>
-                  <input
-                    type="time"
-                    value={minToTime(quietHours.startMin)}
-                    disabled={!quietHours.enabled}
-                    onChange={(e) =>
-                      onChangeQuietHours({
-                        ...quietHours,
-                        startMin: timeToMin(e.target.value, quietHours.startMin),
-                      })
-                    }
-                    aria-label="Quiet hours start time"
-                    className="w-full min-w-0 min-h-[42px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-zinc-950 dark:text-zinc-100 focus:border-orange-500 focus:outline-none disabled:opacity-50"
-                  />
-                </label>
-                <label className="min-w-0">
-                  <span className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
-                    Until
-                  </span>
-                  <input
-                    type="time"
-                    value={minToTime(quietHours.endMin)}
-                    disabled={!quietHours.enabled}
-                    onChange={(e) =>
-                      onChangeQuietHours({
-                        ...quietHours,
-                        endMin: timeToMin(e.target.value, quietHours.endMin),
-                      })
-                    }
-                    aria-label="Quiet hours end time"
-                    className="w-full min-w-0 min-h-[42px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-zinc-950 dark:text-zinc-100 focus:border-orange-500 focus:outline-none disabled:opacity-50"
-                  />
-                </label>
-              </div>
-            </div>
-          </section>
-
-          {/* Section: Emergency Contacts (max 5 chosen friends) */}
-          <section className="space-y-3">
-            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
               <Siren className="w-3.5 h-3.5 text-red-500 shrink-0" />
               <span>Emergency Button</span>
             </h3>
@@ -980,7 +611,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="flex items-center justify-between gap-2.5">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold">Show emergency button</p>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
                     Optional. Turn on to show the Hold for Emergency button
                     in your inbox.
                   </p>
@@ -997,17 +628,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
               {emergencyEnabled && (
                 <>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
                 Hold for Emergency alerts only these chosen friends (max 5) —
                 even if they muted you or it is quiet hours.
               </p>
-                <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+                <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-300">
                   Emergency alerts go to your chosen friends only — this is not an
                   emergency service and delivery is not guaranteed. In a real
                   emergency, call 999 (Bangladesh) or your local emergency number.
                 </p>
               {friends.length === 0 ? (
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
                   Add an accepted friend first, then choose them here.
                 </p>
               ) : (
@@ -1018,7 +649,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div key={f.userId} className="flex items-center gap-2 min-w-0 py-0.5">
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-semibold truncate">{f.displayName}</p>
-                        <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">
+                        <p className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate">
                           @{f.userId}
                         </p>
                       </div>
@@ -1085,15 +716,385 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          {/* Section 7: Blocked Users */}
+          {/* Section 3: Push & Wake Alerts */}
           <section className="space-y-3">
-            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+              <Bell className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+              <span>Push &amp; Wake Alerts</span>
+            </h3>
+
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3.5">
+              {isNative ? (
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        {fcmToken ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        ) : (
+                          <ShieldAlert className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                        )}
+                        <p className="text-sm font-semibold">Closed-App Push (FCM)</p>
+                      </div>
+                      <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300 mt-0.5 leading-snug break-all">
+                        {fcmToken
+                          ? `Device token: ${fcmToken.slice(0, 14)}…`
+                          : 'No FCM token yet — closed-app voice/ring cannot reach this phone.'}
+                      </p>
+                    </div>
+                    <span
+                      className={`min-h-[30px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center shrink-0 ${
+                        fcmToken
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-red-500/15 text-red-700 dark:text-red-300'
+                      }`}
+                    >
+                      {fcmToken ? 'Registered' : 'Missing'}
+                    </span>
+                  </div>
+
+                  {/* Server-Verified FCM Registration Status + Tap-to-Retry */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2">
+                    <span
+                      className={`text-xs font-semibold ${
+                        fcmSyncState === 'confirmed'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : fcmSyncState === 'pending'
+                            ? 'text-zinc-600 dark:text-zinc-300'
+                            : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {retryingSync || fcmSyncState === 'pending'
+                        ? 'Server: checking...'
+                        : fcmSyncState === 'confirmed'
+                          ? `Server: confirmed${fcmVerifiedAt ? ` · verified ${new Date(fcmVerifiedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}`
+                          : `Server: not confirmed${fcmSyncError ? ` · ${fcmSyncError}` : ''}`}
+                    </span>
+
+                    <button
+                      type="button"
+                      disabled={retryingSync}
+                      onClick={() => void handleRetrySync()}
+                      className={`min-h-[30px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-60 ${
+                        fcmSyncState === 'confirmed'
+                          ? 'border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                          : 'bg-orange-500 text-zinc-950 hover:bg-orange-400'
+                      }`}
+                    >
+                      <RefreshCw className={`w-3 h-3 ${retryingSync ? 'animate-spin' : ''}`} />
+                      <span>
+                        {fcmSyncState === 'confirmed' ? 'Re-sync' : 'Tap to retry'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold">Closed-App Web Push</p>
+                    <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                      Permission: <span className="font-mono">{pushPermission}</span>
+                    </p>
+                    {pushError && (
+                      <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">{pushError}</p>
+                    )}
+                  </div>
+                  <ToggleSwitch
+                    checked={pushSubscribed}
+                    onClick={onTogglePush}
+                    ariaLabel={pushSubscribed ? 'Closed-app web push on — tap to turn off' : 'Closed-app web push off — tap to turn on'}
+                  />
+                </div>
+              )}
+
+              {/* Last Send fcmSent Readout */}
+              <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                    Last Outgoing FCM Delivery
+                  </p>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                    {lastFcmSend
+                      ? `${lastFcmSend.kind === 'ring' ? 'Ring' : 'Voice'} to ${lastFcmSend.targetLabel} · ${formatClockTime(lastFcmSend.at)}`
+                      : 'Send a voice clip or ring to see server fcmSent count'}
+                  </p>
+                </div>
+                <span
+                  className={`min-h-[28px] px-2.5 rounded-lg font-mono text-xs font-semibold inline-flex items-center shrink-0 ${
+                    !lastFcmSend
+                      ? 'bg-zinc-200/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'
+                      : lastFcmSend.fcmSent > 0
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {lastFcmSend ? `fcmSent: ${lastFcmSend.fcmSent}` : 'No send'}
+                </span>
+              </div>
+
+              {/* Keep Screen Awake */}
+              <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">Keep Screen Awake</p>
+                  <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                    Prevents screen sleep while VoiceBeam is open
+                  </p>
+                  {wakeLockError && (
+                    <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
+                      {wakeLockError}
+                    </p>
+                  )}
+                </div>
+                <ToggleSwitch
+                  checked={wakeLockActive}
+                  onClick={onToggleWakeLock}
+                  ariaLabel={wakeLockActive ? 'Keep screen awake on — tap to turn off' : 'Keep screen awake off — tap to turn on'}
+                />
+              </div>
+
+              {/* Lock-Screen Standby */}
+              <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">Lock-Screen Standby</p>
+                  <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                    {isNative
+                      ? 'Keeps audio session alive when locked (FCM still wakes closed apps)'
+                      : 'Keeps audio session alive when locked (Web Push still wakes closed apps)'}
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={lockStandby}
+                  onClick={onToggleLockStandby}
+                  ariaLabel={lockStandby ? 'Lock-screen standby on — tap to turn off' : 'Lock-screen standby off — tap to turn on'}
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Section 4: Permissions */}
+          <PermissionsHubSection
+            open={open}
+            onSubscribeWebPush={onSubscribeWebPush}
+            onOpenWizard={onOpenPermissionWizard}
+          />
+
+          {/* Section 5: Audio & Loudness */}
+          <section className="space-y-3">
+            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+              <Volume2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+              <span>Audio &amp; Loudness</span>
+            </h3>
+
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3.5">
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold">Received Voice Volume</p>
+                    <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                      How loud incoming voice and rings are. Works together with your phone volume, open or closed.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onTestSpeaker}
+                    className="min-h-[34px] rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs font-semibold text-orange-600 dark:text-orange-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 active:scale-[0.97] transition-all cursor-pointer shrink-0"
+                  >
+                    Test Sound
+                  </button>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={receivedVolume}
+                    onChange={(e) => onChangeReceivedVolume(Number(e.target.value))}
+                    aria-label="Received voice volume"
+                    className="flex-1 min-w-0 accent-orange-500 cursor-pointer"
+                  />
+                  <span className="font-mono text-xs font-semibold text-orange-600 dark:text-orange-400 w-10 text-right shrink-0">
+                    {receivedVolume}%
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2.5 pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">Sent Voice Volume</p>
+                  <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                    How loud your voice is for the other side
+                  </p>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={3}
+                    step={0.1}
+                    value={sentGain}
+                    onChange={(e) => onChangeSentGain(Number(e.target.value))}
+                    aria-label="Sent voice volume"
+                    className="flex-1 min-w-0 accent-orange-500 cursor-pointer"
+                  />
+                  <span className="font-mono text-xs font-semibold text-orange-600 dark:text-orange-400 w-10 text-right shrink-0">
+                    {sentGain.toFixed(1)}x
+                  </span>
+                </div>
+              </div>
+
+              <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80 flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">Live Speaker Auto-Play</p>
+                  <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                    Auto-plays incoming live voice and alerts while the app is open
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={audioArmed}
+                  onClick={onToggleAudioArmed}
+                  ariaLabel={audioArmed ? 'Live speaker auto-play on — tap to mute' : 'Live speaker auto-play muted — tap to turn on'}
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Section 6: Privacy & Auto-Clear */}
+          <section className="space-y-3">
+            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+              <span>Privacy &amp; Auto-Clear</span>
+            </h3>
+
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3.5">
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">Auto-clear after playback</p>
+                  <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                    Hide incoming clips locally right after they finish playing
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={autoClearPlayed}
+                  onClick={onToggleAutoClear}
+                  ariaLabel={autoClearPlayed ? 'Auto-clear after playback on — tap to turn off' : 'Auto-clear after playback off — tap to turn on'}
+                />
+              </div>
+
+              <div className="pt-2.5 border-t border-zinc-200 dark:border-zinc-800/80 flex items-start gap-2.5 text-xs text-zinc-600 dark:text-zinc-400">
+                <ShieldCheck className="w-4 h-4 text-orange-500 shrink-0 mt-0.5" />
+                <p>
+                  <strong>Strict Privacy &amp; Auto-Clear:</strong> Accounts are searchable only by exact real <span className="font-mono">@username</span>, voice unlocks only after a friend request is accepted, and private channels are only joined via exact full name.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* Section: Busy Mode auto-reply */}
+          <section className="space-y-3">
+            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+              <OctagonPause className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span>Busy Mode</span>
+            </h3>
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4">
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">Busy auto-reply</p>
+                  <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                    Voice &amp; ring stay silent in inbox; sender is told you
+                    are busy. Emergency still blasts.
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={busyMode}
+                  onClick={() => onToggleBusyMode(!busyMode)}
+                  ariaLabel={
+                    busyMode
+                      ? 'Busy mode on — tap to turn off'
+                      : 'Busy mode off — tap to turn on'
+                  }
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Section 7: Quiet Hours */}
+          <section className="space-y-3">
+            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+              <MoonStar className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+              <span>Quiet Hours</span>
+            </h3>
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3.5">
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">Quiet hours</p>
+                  <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                    Voice &amp; ring stay silent in inbox. Emergency still blasts.
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={quietHours.enabled}
+                  onClick={() =>
+                    onChangeQuietHours({ ...quietHours, enabled: !quietHours.enabled })
+                  }
+                  ariaLabel={
+                    quietHours.enabled
+                      ? 'Quiet hours on — tap to turn off'
+                      : 'Quiet hours off — tap to turn on'
+                  }
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="min-w-0">
+                  <span className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                    From
+                  </span>
+                  <input
+                    type="time"
+                    value={minToTime(quietHours.startMin)}
+                    disabled={!quietHours.enabled}
+                    onChange={(e) =>
+                      onChangeQuietHours({
+                        ...quietHours,
+                        startMin: timeToMin(e.target.value, quietHours.startMin),
+                      })
+                    }
+                    aria-label="Quiet hours start time"
+                    className="w-full min-w-0 min-h-[42px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-zinc-950 dark:text-zinc-100 focus:border-orange-500 focus:outline-none disabled:opacity-50"
+                  />
+                </label>
+                <label className="min-w-0">
+                  <span className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                    Until
+                  </span>
+                  <input
+                    type="time"
+                    value={minToTime(quietHours.endMin)}
+                    disabled={!quietHours.enabled}
+                    onChange={(e) =>
+                      onChangeQuietHours({
+                        ...quietHours,
+                        endMin: timeToMin(e.target.value, quietHours.endMin),
+                      })
+                    }
+                    aria-label="Quiet hours end time"
+                    className="w-full min-w-0 min-h-[42px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm text-zinc-950 dark:text-zinc-100 focus:border-orange-500 focus:outline-none disabled:opacity-50"
+                  />
+                </label>
+              </div>
+            </div>
+          </section>
+
+
+          {/* Section 8: Blocked Users */}
+          <section className="space-y-3">
+            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
               <Ban className="w-3.5 h-3.5 text-orange-500 shrink-0" />
               <span>Blocked Users ({blockedUsers.length})</span>
             </h3>
             <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-2">
               {blockedUsers.length === 0 ? (
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
                   Nobody blocked. Blocked users cannot voice, ring, or request you.
                 </p>
               ) : (
@@ -1101,7 +1102,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div key={b.userId} className="flex items-center gap-2 min-w-0 py-0.5">
                     <div className="flex-1 min-w-0">
                       <p className="text-sm font-semibold truncate">{b.displayName}</p>
-                      <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">
+                      <p className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate">
                         @{b.userId}
                       </p>
                     </div>
@@ -1121,17 +1122,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* Section: About, Privacy, Terms */}
           <section className="space-y-3">
-            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-orange-500 shrink-0" />
               <span>About VoiceBeam</span>
             </h3>
             <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3">
               <div className="min-w-0">
                 <p className="text-sm font-bold">VoiceBeam</p>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300 mt-0.5">
                   Direct @ID routing · Max speaker boost · Offline push wake-up
                 </p>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+                <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300 mt-1">
                   Developed by Md. Abir Hossain · © 2026 Md. Abir Hossain. All rights reserved.
                 </p>
                 <p className="text-xs mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
@@ -1192,9 +1193,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onLogout();
+            }}
+            className="w-full min-h-[46px] rounded-xl border border-red-300 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-sm font-semibold text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950/60 active:scale-[0.98] flex items-center justify-center gap-2 transition-all cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Sign Out of @{userId}</span>
+          </button>
+
           {/* Section: Delete Account */}
           <section className="space-y-3">
-            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
               <ShieldAlert className="w-3.5 h-3.5 text-red-500 shrink-0" />
               <span>Delete Account</span>
             </h3>
@@ -1259,17 +1272,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onLogout();
-            }}
-            className="w-full min-h-[46px] rounded-xl border border-red-300 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-sm font-semibold text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950/60 active:scale-[0.98] flex items-center justify-center gap-2 transition-all cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            <span>Sign Out of @{userId}</span>
-          </button>
         </div>
       </div>
     </div>

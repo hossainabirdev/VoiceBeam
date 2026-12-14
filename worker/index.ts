@@ -613,12 +613,29 @@ async function sendWebPushNotification(
   const idLen = new Uint8Array([asPublic.length]);
   const body = concatBytes(salt, rs, idLen, asPublic, ciphertext);
 
+  // TTL by payload type (mirrors FCM): voice clips stay deliverable
+  // while the phone is briefly offline/asleep, rings expire fast,
+  // cancels fastest so no stale ring blasts later.
+  let payloadType = '';
+  try {
+    payloadType = String((JSON.parse(payloadText) as { type?: string }).type || '');
+  } catch {
+    payloadType = '';
+  }
+  const ttlSeconds =
+    payloadType === 'panic:push'
+      ? '600'
+      : payloadType === 'voice:push'
+        ? '300'
+        : payloadType === 'ring:cancel' || payloadType === 'cancel'
+          ? '30'
+          : '60';
   const pushRes = await fetch(sub.endpoint, {
     method: 'POST',
     headers: {
       'Content-Encoding': 'aes128gcm',
       'Content-Type': 'application/octet-stream',
-      TTL: '120',
+      TTL: ttlSeconds,
       Urgency: 'high',
       Authorization: `vapid t=${jwt}, k=${vapid.publicKey}`,
     },
@@ -909,10 +926,10 @@ export class VoiceRelayDO extends DurableObject<Env> {
         last_seen_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS subscriptions (
-        user_id TEXT PRIMARY KEY,
+        endpoint TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
         display_name TEXT NOT NULL,
         channel_code TEXT NOT NULL,
-        endpoint TEXT NOT NULL,
         p256dh TEXT NOT NULL,
         auth TEXT NOT NULL,
         updated_at INTEGER NOT NULL
@@ -1083,6 +1100,41 @@ export class VoiceRelayDO extends DurableObject<Env> {
       this.sql.exec('ALTER TABLE messages ADD COLUMN heard_at INTEGER');
     } catch {
       // column already present
+    }
+    // Multi-device web push: subscriptions used to be keyed by user_id,
+    // so signing in on PC overwrote the phone PWA subscription (and vice
+    // versa) — mobile PWA voice push silently stopped arriving. Rebuild
+    // keyed by endpoint so every device keeps its own subscription.
+    try {
+      const cols = this.sql
+        .exec<{ name: string; pk: number }>('PRAGMA table_info(subscriptions)')
+        .toArray();
+      const userPk = cols.some((c) => c.name === 'user_id' && c.pk > 0);
+      if (userPk) {
+        this.sql.exec(`
+          CREATE TABLE subscriptions_v2 (
+            endpoint TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            channel_code TEXT NOT NULL,
+            p256dh TEXT NOT NULL,
+            auth TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+          );
+          INSERT OR IGNORE INTO subscriptions_v2
+            (endpoint, user_id, display_name, channel_code, p256dh, auth, updated_at)
+            SELECT endpoint, user_id, display_name, channel_code, p256dh, auth, updated_at
+            FROM subscriptions;
+          DROP TABLE subscriptions;
+          ALTER TABLE subscriptions_v2 RENAME TO subscriptions;
+        `);
+      }
+      this.sql.exec(
+        'CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id)'
+      );
+    } catch {
+      // migration already applied or table shape unexpected; subscribe
+      // path still works with whichever shape is present
     }
   }
 
@@ -1338,7 +1390,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         try {
           const status = await sendWebPushNotification(sub, payload, vapid);
           if (status === 404 || status === 410) {
-            this.sql.exec('DELETE FROM subscriptions WHERE user_id = ?', sub.user_id);
+            this.sql.exec('DELETE FROM subscriptions WHERE endpoint = ?', sub.endpoint);
           }
         } catch {
           // ignore transient push delivery errors
@@ -2045,6 +2097,34 @@ export class VoiceRelayDO extends DurableObject<Env> {
             users: state.friends,
             incomingRequests: state.incoming,
             outgoingRequests: state.outgoing,
+          })
+        );
+      } catch {
+        // ignore closed sockets
+      }
+    }
+  }
+
+  /** Push fresh channel state to every online member of a channel so
+   *  admin changes (listen-only on/off, join mode) update open threads
+   *  immediately instead of waiting for reconnect/session:init. */
+  private broadcastChannelsForMembers(channelCode: string): void {
+    const memberIds = this.sql
+      .exec<{ user_id: string }>(
+        'SELECT user_id FROM channel_members WHERE channel_code = ?',
+        channelCode
+      )
+      .toArray()
+      .map((r) => r.user_id);
+    const memberSet = new Set(memberIds);
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as WsAttachment | null;
+      if (!att || !memberSet.has(att.userId)) continue;
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'channels:update',
+            ...this.channelsStateForUser(att.userId),
           })
         );
       } catch {
@@ -3128,7 +3208,19 @@ export class VoiceRelayDO extends DurableObject<Env> {
         'open',
         Date.now()
       );
-      return Response.json({ ok: true });
+      // Reporter protection: reporting also blocks the reported account
+      // for the reporter (same cut-off as the Block button), so a report
+      // immediately stops further voice/ring/requests reaching them.
+      this.sql.exec(
+        'INSERT OR IGNORE INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        account.user_id,
+        cleanId,
+        Date.now()
+      );
+      this.sql.exec('DELETE FROM friendships WHERE pair_key = ?', this.getPairKey(account.user_id, cleanId));
+      this.sql.exec('DELETE FROM mutes WHERE user_id = ? AND muted_id = ?', account.user_id, cleanId);
+      this.broadcastFriendsForAffected([account.user_id, cleanId]);
+      return Response.json({ ok: true, blocked: true });
     }
 
     // Emergency button visibility (optional feature, per user).
@@ -3718,12 +3810,14 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (action === 'mode') {
         const joinMode = body.joinMode === 'approval' ? 'approval' : 'open';
         this.sql.exec('UPDATE channels SET join_mode = ? WHERE code = ?', joinMode, cleanCode);
+        this.broadcastChannelsForMembers(cleanCode);
         return Response.json({ ok: true, channelCode: cleanCode, ...state() });
       }
 
       if (action === 'speakmode') {
         const speakMode = body.speakMode === 'listen_only' ? 'listen_only' : 'normal';
         this.sql.exec('UPDATE channels SET speak_mode = ? WHERE code = ?', speakMode, cleanCode);
+        this.broadcastChannelsForMembers(cleanCode);
         return Response.json({ ok: true, channelCode: cleanCode, ...state() });
       }
 
@@ -3904,12 +3998,30 @@ export class VoiceRelayDO extends DurableObject<Env> {
         body.subscription.keys.auth,
         Date.now()
       );
+      // Keep at most 8 device subscriptions per account (oldest pruned).
+      this.sql.exec(
+        `DELETE FROM subscriptions WHERE user_id = ? AND endpoint NOT IN
+           (SELECT endpoint FROM subscriptions WHERE user_id = ?
+            ORDER BY updated_at DESC LIMIT 8)`,
+        account.user_id,
+        account.user_id
+      );
       this.broadcastDirectory(account.user_id);
       return Response.json({ ok: true, userId: account.user_id, channelCode: cleanChannel });
     }
 
     if (pathname === '/api/push/unsubscribe' && request.method === 'POST') {
-      this.sql.exec('DELETE FROM subscriptions WHERE user_id = ?', account.user_id);
+      const body = (await request.json().catch(() => ({}))) as { endpoint?: string };
+      if (typeof body.endpoint === 'string' && body.endpoint) {
+        // Remove only this device; other devices keep receiving push.
+        this.sql.exec(
+          'DELETE FROM subscriptions WHERE user_id = ? AND endpoint = ?',
+          account.user_id,
+          body.endpoint
+        );
+      } else {
+        this.sql.exec('DELETE FROM subscriptions WHERE user_id = ?', account.user_id);
+      }
       this.broadcastDirectory(account.user_id);
       return Response.json({ ok: true });
     }
@@ -4222,7 +4334,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
               if (status >= 200 && status < 300) {
                 pushSent += 1;
               } else if (status === 404 || status === 410) {
-                this.sql.exec('DELETE FROM subscriptions WHERE user_id = ?', sub.user_id);
+                this.sql.exec('DELETE FROM subscriptions WHERE endpoint = ?', sub.endpoint);
               }
             } catch {
               // ignore transient push delivery errors
@@ -4532,7 +4644,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
               if (status >= 200 && status < 300) {
                 pushSent += 1;
               } else if (status === 404 || status === 410) {
-                this.sql.exec('DELETE FROM subscriptions WHERE user_id = ?', sub.user_id);
+                this.sql.exec('DELETE FROM subscriptions WHERE endpoint = ?', sub.endpoint);
               }
             } catch {
               // ignore transient push delivery errors
@@ -4662,7 +4774,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
               if (status >= 200 && status < 300) {
                 pushSent += 1;
               } else if (status === 404 || status === 410) {
-                this.sql.exec('DELETE FROM subscriptions WHERE user_id = ?', sub.user_id);
+                this.sql.exec('DELETE FROM subscriptions WHERE endpoint = ?', sub.endpoint);
               }
             } catch {
               // ignore transient push delivery errors
@@ -4762,7 +4874,40 @@ export class VoiceRelayDO extends DurableObject<Env> {
         channelCode: cleanChannel,
       });
 
-      return Response.json({ ok: true, msgId: cancelId, fcmSent });
+      // Web Push cancel too: without it a PWA ring notification stayed
+      // on screen after Stop (SW handler existed but was never fed).
+      const cancelSubs = this.getTargetSubs(
+        cleanTargetType,
+        cleanChannel,
+        cleanTargetUserId
+      ).filter((s) => s.user_id !== account.user_id);
+      let webCancelSent = 0;
+      if (cancelSubs.length > 0) {
+        const vapid = await this.getVapidPair();
+        const cancelPayload = JSON.stringify({
+          type: 'ring:cancel',
+          msgId: cancelId,
+          senderId: account.user_id,
+          targetType: cleanTargetType,
+          channelCode: cleanChannel,
+          createdAt: Date.now(),
+        });
+        await Promise.all(
+          cancelSubs.map(async (sub) => {
+            try {
+              const status = await sendWebPushNotification(sub, cancelPayload, vapid);
+              if (status >= 200 && status < 300) webCancelSent += 1;
+              else if (status === 404 || status === 410) {
+                this.sql.exec('DELETE FROM subscriptions WHERE endpoint = ?', sub.endpoint);
+              }
+            } catch {
+              // ignore transient push delivery errors
+            }
+          })
+        );
+      }
+
+      return Response.json({ ok: true, msgId: cancelId, fcmSent, webCancelSent });
     }
 
     if (pathname === '/api/messages' && request.method === 'DELETE') {

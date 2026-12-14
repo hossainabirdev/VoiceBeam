@@ -300,8 +300,10 @@ sw.addEventListener('push', (event: SWPushEvent) => {
       const toneLabel = data.toneLabel || 'Soft Chime';
       const liveMode = data.mode === 'ptt' ? 'ptt' : 'live';
 
-      // Pre-cache audio immediately in background with signed URL fallback and cap cache size
-      if (fetchAudioUrl) {
+      // Pre-cache audio in background (never block the notification on
+      // a slow fetch — the alert must appear first).
+      const precacheAudio = (async () => {
+        if (!fetchAudioUrl) return;
         try {
           const audioCache = await caches.open(AUDIO_CACHE);
           const audioRes = await fetch(fetchAudioUrl, { credentials: 'same-origin' });
@@ -315,7 +317,7 @@ sw.addEventListener('push', (event: SWPushEvent) => {
         } catch {
           // ignore if offline or transient error
         }
-      }
+      })();
 
       const windowClients = await sw.clients.matchAll({
         type: 'window',
@@ -328,7 +330,8 @@ sw.addEventListener('push', (event: SWPushEvent) => {
 
       // Notify backgrounded, sleeping, or closed clients
       if (!hasVisibleClient) {
-        await sw.registration.showNotification(
+        try {
+          await sw.registration.showNotification(
           isPanic ? `Emergency from ${senderName}` : `${senderName} · ${scopeLabel}`,
           {
           body: isPanic
@@ -377,7 +380,10 @@ sw.addEventListener('push', (event: SWPushEvent) => {
               title: isPanic ? 'Open Now' : isRing ? 'Reply Live' : isLive ? 'Listen Live' : isAlert ? 'Play Loudly' : 'Play Voice',
             },
           ],
-        });
+          });
+        } catch {
+          // Permission revoked etc. — still postMessage open clients below.
+        }
       }
 
       // Also notify any open background/sleeping tabs so they can auto-play immediately
@@ -403,6 +409,7 @@ sw.addEventListener('push', (event: SWPushEvent) => {
           toneLabel,
         });
       }
+      await precacheAudio;
     })()
   );
 });
