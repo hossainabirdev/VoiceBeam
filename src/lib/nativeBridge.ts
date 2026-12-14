@@ -21,6 +21,7 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import { PushNotifications, type ActionPerformed, type PushNotificationSchema, type Token } from '@capacitor/push-notifications';
 import { apiFetch } from './api';
 import type { VoiceTargetType } from '../types';
+import type { TranslatePrefs } from './voiceTranslate';
 
 export type RuntimePlatform = 'android' | 'ios' | 'web';
 
@@ -48,6 +49,17 @@ export interface VoiceBeamNativePlugin {
   getPendingLaunchAction(): Promise<NativeIncomingActionPayload | null>;
   stopIncomingAlert(): Promise<void>;
   setReceivedVolume(options: { percent: number }): Promise<void>;
+  /** Session-only per-friend translate prefs (friendId -> language code).
+   *  Native keeps them in memory only; cleared on plugin load (auto-off). */
+  setTranslatePrefs(options: { prefs: TranslatePrefs }): Promise<void>;
+  /** Warm ML Kit model + TTS engine for a target language (best effort). */
+  preloadTranslate(options: { targetLang: string }): Promise<void>;
+  /** On-device transcribe -> translate -> speak. spoken=false means the
+   *  caller must play the original voice instead. */
+  translateAndSpeak(options: {
+    audioUrl: string;
+    targetLang: string;
+  }): Promise<{ spoken: boolean; sourceLang?: string; reason?: string }>;
   setKeepScreenOn(options: { enabled: boolean }): Promise<{ active: boolean }>;
   openExternalUrl(options: { url: string }): Promise<{ opened: boolean }>;
   addListener(
@@ -73,6 +85,44 @@ export interface PushDiagnostics {
 }
 
 export const VoiceBeamNative = registerPlugin<VoiceBeamNativePlugin>('VoiceBeamNative');
+
+/** Push session translate prefs to native (no-op on web / older APK). */
+export async function syncNativeTranslatePrefs(prefs: TranslatePrefs): Promise<void> {
+  if (!isNativeCapacitor()) return;
+  try {
+    await VoiceBeamNative.setTranslatePrefs({ prefs });
+  } catch {
+    // older APK without voice translate — original voice always plays
+  }
+}
+
+/** Warm model + TTS early (picker open / language chosen); no-op on web. */
+export async function preloadNativeTranslate(targetLang: string | null): Promise<void> {
+  if (!isNativeCapacitor() || !targetLang) return;
+  try {
+    await VoiceBeamNative.preloadTranslate({ targetLang });
+  } catch {
+    // older APK without preload — translate-time download still works
+  }
+}
+
+/** Ask native to speak the clip translated; false = play original. */
+export async function nativeTranslateAndSpeak(
+  audioUrl: string,
+  targetLang: string
+): Promise<{ spoken: boolean; sourceLang?: string; reason?: string }> {
+  if (!isNativeCapacitor() || !audioUrl || !targetLang) {
+    return { spoken: false, reason: 'not-native' };
+  }
+  try {
+    const res = await VoiceBeamNative.translateAndSpeak({ audioUrl, targetLang });
+    return res && typeof res.spoken === 'boolean'
+      ? res
+      : { spoken: false, reason: 'bad-result' };
+  } catch {
+    return { spoken: false, reason: 'plugin-error' };
+  }
+}
 
 /** Push status for Settings; null on web/older APK (never throws). */
 export async function getPushDiagnostics(): Promise<PushDiagnostics | null> {

@@ -71,8 +71,14 @@ import {
   VoiceBeamNative,
   initNativeBridge,
   isNativeCapacitor,
+  nativeTranslateAndSpeak,
   unregisterNativePushToken,
 } from './lib/nativeBridge';
+import {
+  TRANSLATE_TIMEOUT_MS,
+  getSessionTranslatePrefs,
+  translateTargetFor,
+} from './lib/voiceTranslate';
 import {
   checkAllPermissions,
   openSystemSettingsForPermission,
@@ -756,33 +762,68 @@ export default function App() {
             ? voiceEngine.playCue(task.cue)
             : Promise.resolve();
         void prep.then(() => {
-          void voiceEngine.playAudioUrl(
-            msg.audioUrl,
-            (prog) => setPlayProgress(prog),
-            () => {
-              setPlayingId((curr) => (curr === msg.id ? null : curr));
-              setPlayProgress(0);
-              setIncomingAlert((curr) => (curr?.id === msg.id ? null : curr));
-              deleteHeardRef.current(msg);
-              if (
-                task.clearAfter &&
-                autoClearRef.current &&
-                canAutoClearAfterPlay(authUserRef.current?.userId, msg)
-              ) {
-                markClearedRef.current(msg.id);
-              }
-              coordinator.completeClip(msg.id);
-            },
-            () => {
-              unmarkPlayedId(msg.id);
-              setPlayingId((curr) => (curr === msg.id ? null : curr));
-              setPlayProgress(0);
-              setIncomingAlert(msg);
-              setMicError('Voice could not play on this device — tap the voice to try again.');
-              window.setTimeout(() => setMicError(null), 6000);
-              coordinator.completeClip(msg.id);
+          const finishHeard = () => {
+            setPlayingId((curr) => (curr === msg.id ? null : curr));
+            setPlayProgress(0);
+            setIncomingAlert((curr) => (curr?.id === msg.id ? null : curr));
+            deleteHeardRef.current(msg);
+            if (
+              task.clearAfter &&
+              autoClearRef.current &&
+              canAutoClearAfterPlay(authUserRef.current?.userId, msg)
+            ) {
+              markClearedRef.current(msg.id);
             }
+            coordinator.completeClip(msg.id);
+          };
+          const playOriginal = () => {
+            void voiceEngine.playAudioUrl(
+              msg.audioUrl,
+              (prog) => setPlayProgress(prog),
+              finishHeard,
+              () => {
+                unmarkPlayedId(msg.id);
+                setPlayingId((curr) => (curr === msg.id ? null : curr));
+                setPlayProgress(0);
+                setIncomingAlert(msg);
+                setMicError('Voice could not play on this device — tap the voice to try again.');
+                window.setTimeout(() => setMicError(null), 6000);
+                coordinator.completeClip(msg.id);
+              }
+            );
+          };
+          // AI voice translate (globe, per-friend, session-only, default
+          // OFF): direct voice clips only — emergency/channel/live-archive/
+          // own never translate. Any failure/timeout plays the original.
+          const translateTarget = translateTargetFor(
+            getSessionTranslatePrefs(),
+            msg,
+            authUserRef.current?.userId
           );
+          if (!translateTarget) {
+            playOriginal();
+            return;
+          }
+          let settled = false;
+          const timeout = window.setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            playOriginal();
+          }, TRANSLATE_TIMEOUT_MS);
+          void nativeTranslateAndSpeak(msg.audioUrl, translateTarget)
+            .then((res) => {
+              if (settled) return;
+              settled = true;
+              window.clearTimeout(timeout);
+              if (res.spoken) finishHeard();
+              else playOriginal();
+            })
+            .catch(() => {
+              if (settled) return;
+              settled = true;
+              window.clearTimeout(timeout);
+              playOriginal();
+            });
         });
       },
       onStartLive: (session: QueuedLiveTask) => {

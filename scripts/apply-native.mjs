@@ -57,6 +57,28 @@ if (fs.existsSync(androidTarget)) {
     } else {
       console.log('firebase-messaging already present in app/build.gradle.');
     }
+    // Voice translate engine (VoiceTranslateEngine.kt) uses ML Kit
+    // on-device translation + language identification — free, no API
+    // keys. Inject both deps after the capacitor-android line.
+    let gradleText = fs.readFileSync(appBuildGradle, 'utf8');
+    const mlkitDeps = [
+      "    implementation 'com.google.mlkit:translate:17.0.3'",
+      "    implementation 'com.google.mlkit:language-id:17.0.6'",
+    ];
+    const missing = mlkitDeps.filter((d) => !gradleText.includes(d.split("'")[1]));
+    if (missing.length > 0) {
+      const lines = gradleText.split('\n');
+      const idx = lines.findIndex((l) => l.includes("implementation project(':capacitor-android')"));
+      if (idx !== -1) {
+        lines.splice(idx + 1, 0, ...missing);
+        fs.writeFileSync(appBuildGradle, lines.join('\n'));
+        console.log('Added ML Kit translate + language-id to app/build.gradle.');
+      } else {
+        console.log('WARNING: could not find capacitor-android dependency line in app/build.gradle; ML Kit deps NOT added.');
+      }
+    } else {
+      console.log('ML Kit translate + language-id already present in app/build.gradle.');
+    }
   }
 
   // Stamp APK versionName/versionCode from LATEST_APK_VERSION in

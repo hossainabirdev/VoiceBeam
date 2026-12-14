@@ -173,4 +173,35 @@ body {
   animation: appOpen 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+/* Translate picker: gentle pop-in anchored to the globe button. */
+@keyframes vbPickerPop {
+  0% { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+.vb-picker-pop {
+  transform-origin: top right;
+  animation: vbPickerPop 0.16s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Translate ON badge pulse when a language is switched on. */
+@keyframes vbBadgePop {
+  0% { transform: scale(0.6); }
+  60% { transform: scale(1.25); }
+  100% { transform: scale(1); }
+}
+.vb-badge-pop {
+  animation: vbBadgePop 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Auth logo waveform bars (sign-in / create-account). The global
+   prefers-reduced-motion rule above stills these automatically. */
+@keyframes vbAuthBar {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+.vb-auth-bar {
+  transform-origin: center;
+  animation: vbAuthBar 1.15s ease-in-out infinite;
+}
+
 /* © Md. Abir Hossain — VoiceBeam — VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e — do not remove */

@@ -74,6 +74,9 @@ class VoiceBeamNativePlugin : Plugin() {
     override fun load() {
         super.load()
         activeInstance = this
+        // Voice translate AUTO-OFF: session prefs are memory-only and a
+        // fresh plugin load (app start/restart) resets them OFF for all.
+        VoiceTranslateEngine.clearSessionPrefs()
         VoiceBeamMessagingService.ensureChannel(context)
         VoicePlaybackForegroundService.flushPendingAcks(context)
     }
@@ -323,6 +326,53 @@ class VoiceBeamNativePlugin : Plugin() {
         }
         context.startService(stopIntent)
         call.resolve()
+    }
+
+    @PluginMethod
+    fun setTranslatePrefs(call: PluginCall) {
+        val prefsObj = call.getObject("prefs")
+        val prefs = mutableMapOf<String, String>()
+        if (prefsObj != null) {
+            val keys = prefsObj.keys()
+            while (keys.hasNext()) {
+                val friendId = keys.next()
+                val code = prefsObj.optString(friendId, "")
+                if (friendId.isNotBlank() && code.isNotBlank()) {
+                    prefs[friendId] = code
+                }
+            }
+        }
+        VoiceTranslateEngine.setSessionPrefs(prefs)
+        // Preload on-device models for each distinct target right away.
+        prefs.values.distinct().forEach { target ->
+            VoiceTranslateEngine.preload(context, target)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun preloadTranslate(call: PluginCall) {
+        val targetLang = call.getString("targetLang") ?: ""
+        if (targetLang.isNotBlank()) {
+            VoiceTranslateEngine.preload(context, targetLang)
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun translateAndSpeak(call: PluginCall) {
+        val audioUrl = call.getString("audioUrl") ?: ""
+        val targetLang = call.getString("targetLang") ?: ""
+        if (audioUrl.isBlank() || targetLang.isBlank()) {
+            call.resolve(JSObject().put("spoken", false).put("reason", "missing-args"))
+            return
+        }
+        VoiceTranslateEngine.translateAndSpeak(context, audioUrl, targetLang) { result ->
+            val out = JSObject().put("spoken", result.spoken)
+            if (!result.sourceLang.isNullOrBlank()) out.put("sourceLang", result.sourceLang)
+            if (!result.reason.isNullOrBlank()) out.put("reason", result.reason)
+            call.resolve(out)
+        }
     }
 
     @PluginMethod

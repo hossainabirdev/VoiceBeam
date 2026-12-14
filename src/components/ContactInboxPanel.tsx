@@ -27,6 +27,7 @@ import {
   ChevronDown,
   Ear,
   Flag,
+  Globe,
   Hash,
   LogOut,
   MessageSquare,
@@ -45,6 +46,23 @@ import {
   X,
 } from 'lucide-react';
 import { ToggleSwitch } from './ToggleSwitch';
+import {
+  filterTranslateLanguages,
+  shouldShowTranslateButton,
+  loadLastTranslatePick,
+  loadTranslatePrefs,
+  resetSessionTranslatePrefs,
+  saveLastTranslatePick,
+  setSessionTranslatePrefs,
+  translateLanguageLabel,
+  withTranslateChoice,
+  type TranslatePrefs,
+} from '../lib/voiceTranslate';
+import {
+  isNativeCapacitor,
+  preloadNativeTranslate,
+  syncNativeTranslatePrefs,
+} from '../lib/nativeBridge';
 import {
   INBOX_INITIAL_FRIEND_COUNT,
   filterInboxFriends,
@@ -231,6 +249,61 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
   const [panicProgress, setPanicProgress] = useState(0);
   const [panicBusy, setPanicBusy] = useState(false);
   const [mutePickerId, setMutePickerId] = useState<string | null>(null);
+  // AI voice translate: per-friend, DEFAULT OFF, session-only (auto-off
+  // on app close/restart — loadTranslatePrefs() always returns {}).
+  const [translatePrefs, setTranslatePrefs] = useState<TranslatePrefs>(() =>
+    loadTranslatePrefs()
+  );
+  const [translatePickerId, setTranslatePickerId] = useState<string | null>(null);
+  const [translateSearch, setTranslateSearch] = useState('');
+  // Translate is native-APK only: on PWA/web/desktop the globe button is
+  // not rendered at all (no layout gap beside bell/shield).
+  const [showTranslateButton] = useState(() =>
+    shouldShowTranslateButton(isNativeCapacitor())
+  );
+  const [lastTranslatePick, setLastTranslatePick] = useState<string | null>(() =>
+    loadLastTranslatePick()
+  );
+  useEffect(() => {
+    // Inbox mount = fresh session: translate OFF everywhere, web + native.
+    resetSessionTranslatePrefs();
+    setTranslatePrefs(loadTranslatePrefs());
+    void syncNativeTranslatePrefs({});
+  }, []);
+  const closeTranslatePicker = (friendId?: string) => {
+    setTranslatePickerId(null);
+    setTranslateSearch('');
+    if (friendId) {
+      document.getElementById(`vb-translate-btn-${friendId}`)?.focus();
+    }
+  };
+  const toggleTranslatePicker = (friendId: string) => {
+    if (translatePickerId === friendId) {
+      closeTranslatePicker(friendId);
+      return;
+    }
+    setTranslateSearch('');
+    setTranslatePickerId(friendId);
+    // Warm model + TTS for the likely choice while the user decides.
+    void preloadNativeTranslate(translatePrefs[friendId] || lastTranslatePick);
+  };
+  const chooseTranslate = (friendId: string, code: string | null) => {
+    const next = withTranslateChoice(translatePrefs, friendId, code);
+    setTranslatePrefs(next);
+    setSessionTranslatePrefs(next);
+    void syncNativeTranslatePrefs(next);
+    if (code) {
+      saveLastTranslatePick(code);
+      setLastTranslatePick(code);
+      void preloadNativeTranslate(code);
+    }
+    try {
+      navigator.vibrate?.(code ? 20 : 10);
+    } catch {
+      // haptics are best-effort only
+    }
+    closeTranslatePicker(friendId);
+  };
   const [muteBusyId, setMuteBusyId] = useState<string | null>(null);
   const [confirmLeaveCode, setConfirmLeaveCode] = useState<string | null>(null);
   const [lookupResult, setLookupResult] = useState<UserLookupResult | null>(null);
@@ -1110,6 +1183,8 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
               const mutedUntil =
                 u.mutedUntil && u.mutedUntil > nowMs ? u.mutedUntil : null;
               const isMutePickerOpen = mutePickerId === u.userId;
+              const translateCode = translatePrefs[u.userId] || null;
+              const isTranslatePickerOpen = translatePickerId === u.userId;
 
               const threadMsgs = messages.filter(
                 (m) =>
@@ -1245,6 +1320,131 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                         <Bell className="w-5 h-5" />
                       )}
                     </button>
+
+                    {showTranslateButton && (
+                    <div className="relative shrink-0">
+                      <button
+                        type="button"
+                        id={`vb-translate-btn-${u.userId}`}
+                        onClick={() => toggleTranslatePicker(u.userId)}
+                        aria-label={
+                          translateCode
+                            ? `Voice translate on for @${u.userId}: ${translateLanguageLabel(translateCode)} — tap to change`
+                            : `Turn on voice translate for @${u.userId}`
+                        }
+                        aria-pressed={Boolean(translateCode)}
+                        aria-haspopup="listbox"
+                        aria-expanded={isTranslatePickerOpen}
+                        title={
+                          translateCode
+                            ? `Hearing @${u.userId} translated to ${translateLanguageLabel(translateCode)} (this session only)`
+                            : 'AI voice translate — hear this friend in your language'
+                        }
+                        className={`relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                          translateCode
+                            ? 'bg-orange-500 text-white shadow-sm hover:bg-orange-600'
+                            : isTranslatePickerOpen
+                              ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200'
+                              : 'text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                        }`}
+                      >
+                        <Globe className="w-5 h-5" fill={translateCode ? 'currentColor' : 'none'} />
+                        {translateCode && (
+                          <span
+                            key={translateCode}
+                            className="vb-badge-pop absolute -bottom-1 -right-1 rounded-full bg-zinc-950 text-white text-[9px] font-extrabold leading-none px-1.5 py-0.5 uppercase ring-2 ring-white dark:ring-zinc-950"
+                          >
+                            {translateCode}
+                          </span>
+                        )}
+                      </button>
+                      {isTranslatePickerOpen && (
+                        <>
+                          <button
+                            type="button"
+                            aria-label="Close language picker"
+                            onClick={() => closeTranslatePicker()}
+                            className="fixed inset-0 z-40 bg-transparent cursor-default"
+                          />
+                          <div
+                            role="listbox"
+                            aria-label={`Hear @${u.userId} in`}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') closeTranslatePicker(u.userId);
+                            }}
+                            className="vb-picker-pop absolute right-0 top-full z-50 mt-1 w-[min(15rem,calc(100vw-3rem))] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-xl p-1.5"
+                          >
+                            <p className="px-2 py-1 text-[11px] font-bold text-zinc-500 dark:text-zinc-400">
+                              Hear @{u.userId} in… (this session only)
+                            </p>
+                            <input
+                              type="search"
+                              value={translateSearch}
+                              onChange={(e) => setTranslateSearch(e.target.value)}
+                              placeholder="Search language…"
+                              aria-label="Search language"
+                              autoFocus
+                              className="mb-1 w-full min-h-[40px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 px-2.5 text-xs text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 focus:border-orange-500 focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              role="option"
+                              aria-selected={!translateCode}
+                              onClick={() => chooseTranslate(u.userId, null)}
+                              className={`w-full min-h-[40px] flex items-center gap-2 rounded-xl px-2.5 text-left text-xs font-semibold cursor-pointer ${
+                                !translateCode
+                                  ? 'bg-orange-500/15 text-orange-700 dark:text-orange-300'
+                                  : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900'
+                              }`}
+                            >
+                              <span className="flex-1">Off — original voice</span>
+                              {!translateCode && <Check className="w-4 h-4 shrink-0" />}
+                            </button>
+                            <div className="max-h-64 overflow-y-auto">
+                            {filterTranslateLanguages(translateSearch).length === 0 && (
+                              <p className="px-2.5 py-2 text-xs text-zinc-500 dark:text-zinc-400">
+                                No language matches “{translateSearch.trim()}”
+                              </p>
+                            )}
+                            {filterTranslateLanguages(translateSearch).map((lang) => (
+                              <button
+                                key={lang.code}
+                                type="button"
+                                role="option"
+                                ref={
+                                  translateCode === lang.code && !translateSearch
+                                    ? (el) => el?.scrollIntoView({ block: 'nearest' })
+                                    : undefined
+                                }
+                                aria-selected={translateCode === lang.code}
+                                onClick={() => chooseTranslate(u.userId, lang.code)}
+                                className={`w-full min-h-[40px] flex items-center gap-2 rounded-xl px-2.5 text-left text-xs font-semibold cursor-pointer ${
+                                  translateCode === lang.code
+                                    ? 'bg-orange-500 text-white'
+                                    : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900'
+                                }`}
+                              >
+                                <span className="flex-1 min-w-0 truncate">
+                                  {lang.nativeName}
+                                  <span className="font-normal opacity-70"> · {lang.name}</span>
+                                  {lastTranslatePick === lang.code && translateCode !== lang.code
+                                    ? ' · last used'
+                                    : ''}
+                                </span>
+                                <span className="font-mono text-[10px] uppercase opacity-70 shrink-0">
+                                  {lang.code}
+                                </span>
+                                {translateCode === lang.code && (
+                                  <Check className="w-4 h-4 shrink-0" />
+                                )}
+                              </button>
+                            ))}
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                    )}
 
                     <button
                       type="button"

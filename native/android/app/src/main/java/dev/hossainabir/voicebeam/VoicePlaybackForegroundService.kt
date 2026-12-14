@@ -134,6 +134,7 @@ class VoicePlaybackForegroundService : Service() {
 
     private data class PendingPlayback(
         val isVoiceClip: Boolean,
+        val senderId: String,
         val senderName: String,
         val audioUrl: String,
         val toneId: String,
@@ -177,6 +178,7 @@ class VoicePlaybackForegroundService : Service() {
         val isVoiceClip = action == ACTION_PLAY_VOICE_CLIP
         val item = PendingPlayback(
             isVoiceClip = isVoiceClip,
+            senderId = intent?.getStringExtra(EXTRA_SENDER_ID) ?: "",
             senderName = senderName,
             audioUrl = intent?.getStringExtra(EXTRA_AUDIO_URL) ?: "",
             toneId = intent?.getStringExtra(EXTRA_TONE_ID) ?: "chime",
@@ -212,7 +214,35 @@ class VoicePlaybackForegroundService : Service() {
         if (item.isVoiceClip) {
             currentMsgId = item.msgId
             currentTargetType = item.targetType
-            playIncomingVoiceClipLoudly(item.audioUrl, item.toneId)
+            // AI voice translate (globe, per-friend, session-only, default
+            // OFF): direct voice clips only — emergency/channel never
+            // translate. Failure/timeout falls back to the original voice.
+            val translateTarget =
+                if (item.targetType == "direct" && item.toneId.lowercase() != "emergency") {
+                    VoiceTranslateEngine.targetFor(item.senderId)
+                } else null
+            if (translateTarget != null && item.audioUrl.isNotBlank()) {
+                val myGen = playbackGen.incrementAndGet()
+                stopPlaybackOnly()
+                boostSpeakerAndAcquireFocus(useRingStream = false, forceAlarmStream = true)
+                startShortAlertVibration()
+                VoiceTranslateEngine.translateAndSpeak(
+                    applicationContext, item.audioUrl, translateTarget
+                ) { result ->
+                    if (playbackGen.get() != myGen) return@translateAndSpeak
+                    if (result.spoken) {
+                        val deliveredMsgId = currentMsgId
+                        if (currentTargetType == "direct" && deliveredMsgId.isNotBlank()) {
+                            executor.execute { postAck(deliveredMsgId, "delivered") }
+                        }
+                        reportHeardAndFinish()
+                    } else {
+                        playIncomingVoiceClipLoudly(item.audioUrl, item.toneId)
+                    }
+                }
+            } else {
+                playIncomingVoiceClipLoudly(item.audioUrl, item.toneId)
+            }
         } else {
             currentMsgId = ""
             currentTargetType = item.targetType

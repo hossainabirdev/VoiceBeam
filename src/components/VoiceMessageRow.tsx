@@ -96,7 +96,8 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = React.memo(({
       <button
         type="button"
         onClick={() => onTogglePlay(message)}
-        aria-label={isPlaying ? `Stop voice from ${message.senderName}` : `Play voice from ${message.senderName}`}
+        aria-label={isPlaying ? `Stop voice from ${message.senderName}` : `Play original voice from ${message.senderName}`}
+        title={isPlaying ? 'Stop' : 'Play original voice'}
         className={`min-h-[40px] min-w-[40px] h-10 w-10 shrink-0 rounded-lg flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
           isPlaying
             ? 'bg-orange-500 text-zinc-950 shadow-sm shadow-orange-500/20'
@@ -168,7 +169,8 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = React.memo(({
           type="button"
           onClick={() => onTogglePlay(message)}
           className="mt-1 w-full h-4 flex items-center gap-[2px] cursor-pointer focus:outline-none"
-          aria-label="Waveform playback control"
+          aria-label={`Play original voice from ${message.senderName}`}
+          title="Play original voice"
         >
           {bars.map((amp, idx) => {
             const played = isPlaying && idx <= activeBarCutoff;

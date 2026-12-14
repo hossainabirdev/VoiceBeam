@@ -46,6 +46,7 @@ like a speaker box in the room.
 | 👥 **Friends & channels** | Friend requests, a contact inbox, private group channels with admin roles, join approval and listen-only mode. No public channels, ever. |
 | 🕐 **Disappearing voice** | A clip deletes itself after it is heard; all voice auto-removes after 24 hours. |
 | 🔇 **Mute, Busy, Quiet Hours** | Temporary per-friend mute (ring still rings), busy auto-reply, and scheduled quiet hours. |
+| 🌐 **AI voice translate** | Android app only (the globe button is hidden on web/PWA/desktop): tap the globe on a friend's card, search and pick from 50+ languages, and hear their direct voice clips spoken aloud in your language — fully on-device (free, no API keys), voice matched to the sender, models and voice preloaded when you pick and warmed while the clip arrives. Default OFF and auto-off: closing the app resets it for everyone. Uncertain transcription plays the original voice instead of guessing, the original voice stays replayable ("Play original voice"), and Emergency is never translated. |
 | 🚨 **Emergency button** | Optional. Hold to alert up to 5 contacts you chose — loud siren, overrides mute/busy/quiet. |
 | 🔗 **Invite links** | Signed friend and channel invite links that open straight in the app. |
 | 🛡️ **Block & report** | Block or report anyone; blocked users cannot reach you at all. |
