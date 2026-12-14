@@ -82,7 +82,7 @@ test('J2 fallback chain: original first, ADPCM then PCM fallbacks', () => {
   ]);
   assert.match(engine, /decodeAudioDataCompat/);
   assert.match(app, /audioFallbackBase64/);
-  assert.match(app, /encodeAdpcmWavBase64\(\[pcm24\], VOICE_SAMPLE_RATE\)/);
+  assert.match(app, /encodeAdpcmWavBase64\(normalized, VOICE_SAMPLE_RATE\)/); // loudness-normalized fallback
   assert.match(worker, /fmt === 'fallback' \|\| fmt === 'fallbackpcm'/);
   assert.match(worker, /__fb/);
   // failures surface, never silent

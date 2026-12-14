@@ -132,7 +132,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   return (
     <div className="h-dvh w-full flex flex-col bg-zinc-50 dark:bg-zinc-950 acoustic-grill text-zinc-950 dark:text-zinc-100 overflow-hidden animate-app-open">
-      <header className="shrink-0 pt-safe border-b border-zinc-200 dark:border-zinc-800/80 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md px-3 sm:px-6">
+      <header className="shrink-0 pt-safe border-b border-zinc-200 dark:border-zinc-800/80 bg-white dark:bg-zinc-950 px-3 sm:px-6">
         <div className="min-h-14 py-1.5 max-w-5xl w-full mx-auto flex items-center justify-between gap-2">
           <div className="font-display text-base sm:text-lg font-extrabold tracking-tight text-zinc-950 dark:text-zinc-100 flex items-center gap-2 whitespace-nowrap shrink-0">
             <VoiceBeamMark className="w-6 h-6 sm:w-7 sm:h-7 shrink-0" />
@@ -153,20 +153,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         </div>
       </header>
 
-      <main className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center px-3 sm:px-4 py-3 sm:py-6 pb-safe">
+      <main className="vb-auth-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-4 pb-safe">
+        <div className="mx-auto flex min-h-full w-full max-w-md flex-col items-center justify-center py-3 sm:py-6">
         <div
           data-auth-mode={mode}
-          className="my-auto w-full max-w-md overflow-hidden rounded-2xl sm:rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/95 shadow-xl dark:shadow-2xl dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
+          className="w-full shrink-0 overflow-hidden rounded-2xl sm:rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/95 shadow-xl dark:shadow-2xl dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
         >
           <div aria-hidden="true" className={`h-1.5 w-full ${accent.strip}`} />
           <div className="p-4 sm:p-8">
           {/* Animated VoiceBeam logo — shown on BOTH sign-in and
               create-account; bars still under prefers-reduced-motion. */}
-          <div className="mb-4 sm:mb-5 flex flex-col items-center gap-2.5">
+          <div className="vb-auth-logo-wrap mb-3 sm:mb-5 flex flex-col items-center gap-2 sm:gap-2.5">
             <div
               className={`rounded-[26%] ring-4 ${accent.ring} shadow-lg`}
             >
-              <VoiceBeamMark className="w-16 h-16 sm:w-20 sm:h-20 block" />
+              <VoiceBeamMark className="vb-auth-logo w-14 h-14 sm:w-20 sm:h-20 block" />
             </div>
             <div aria-hidden="true" className="flex h-5 items-center gap-1">
               {[0.45, 0.8, 1, 0.65, 0.9, 0.55, 0.75].map((h, i) => (
@@ -321,6 +322,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         <p className="mt-3 sm:mt-5 px-2 text-[11px] sm:text-xs text-zinc-500 dark:text-zinc-400 text-center max-w-md">
           Exact username search · Friend requests · Private channels · Auto-clears after listening
         </p>
+        </div>
       </main>
     </div>
   );

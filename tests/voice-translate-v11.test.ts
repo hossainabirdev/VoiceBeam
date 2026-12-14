@@ -162,10 +162,10 @@ test('web coordinator + bridge: translate race, original fallback, manual untouc
   assert.match(bridge, /export async function nativeTranslateAndSpeak/);
 });
 
-test('native engine: on-device, in-memory prefs only, hard cap, fallbacks', () => {
+test('native engine: on-device, native mirror for closed-app, hard cap, fallbacks', () => {
   const engine = read(`${KT}/VoiceTranslateEngine.kt`);
-  assert.doesNotMatch(engine, /getSharedPreferences/);
-  assert.match(engine, /clearSessionPrefs\(\)/);
+  assert.match(engine, /getSharedPreferences/); // closed-app mirror
+  assert.match(engine, /clearSessionPrefs\(context: Context\)/);
   assert.match(engine, /fun preloadModels\(targetLang: String, onReady:/);
   assert.match(engine, /listOf\("en", "bn", "es", "hi", "ur", "ar"\)/);
   assert.match(engine, /fmt=adpcm/);
@@ -199,7 +199,7 @@ test('native engine: on-device, in-memory prefs only, hard cap, fallbacks', () =
 
 test('plugin + FGS wiring: clear on load, prefs+preload, spoken/fallback paths', () => {
   const plugin = read(`${KT}/VoiceBeamNativePlugin.kt`);
-  assert.match(plugin, /override fun load\(\) \{[\s\S]*?VoiceTranslateEngine\.clearSessionPrefs\(\)/);
+  assert.match(plugin, /override fun load\(\) \{[\s\S]*?VoiceTranslateEngine\.clearSessionPrefs\(context\)/);
   assert.match(plugin, /fun setTranslatePrefs\(call: PluginCall\)/);
   assert.match(plugin, /VoiceTranslateEngine\.preload\(context, target\)/);
   assert.match(plugin, /fun translateAndSpeak\(call: PluginCall\)/);
@@ -207,7 +207,7 @@ test('plugin + FGS wiring: clear on load, prefs+preload, spoken/fallback paths',
   const fgs = read(`${KT}/VoicePlaybackForegroundService.kt`);
   assert.match(fgs, /val senderId: String/);
   assert.match(fgs, /senderId = intent\?\.getStringExtra\(EXTRA_SENDER_ID\)/);
-  assert.match(fgs, /VoiceTranslateEngine\.targetFor\(item\.senderId\)/);
+  assert.match(fgs, /VoiceTranslateEngine\.targetFor\(applicationContext, item\.senderId\)/);
   assert.match(fgs, /item\.targetType == "direct"/);
   assert.match(fgs, /boostSpeakerAndAcquireFocus/);
   assert.match(fgs, /startShortAlertVibration\(\)/);
@@ -216,13 +216,13 @@ test('plugin + FGS wiring: clear on load, prefs+preload, spoken/fallback paths',
   assert.match(fgs, /playbackGen\.get\(\) != myGen/); // generation guard
 });
 
-test('apply-native ML Kit deps + version 0.1.13 + README row', () => {
+test('apply-native ML Kit deps + version 0.1.14 + README row', () => {
   const apply = read('scripts/apply-native.mjs');
   assert.match(apply, /com\.google\.mlkit:translate:17\.0\.3/);
   assert.match(apply, /play-services-mlkit-language-id:17\.0\.0/);
   assert.match(apply, /capacitor-android/);
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.13'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.13'/);
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.14'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.14'/);
   const readme = read('README.md');
   assert.match(readme, /AI voice translate/);
   assert.match(readme, /12 top languages/);

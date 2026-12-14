@@ -77,7 +77,10 @@ import {
 import {
   TRANSLATE_TIMEOUT_MS,
   getSessionTranslatePrefs,
+  translateFailureMessage,
+  translateOutcomeBadge,
   translateTargetFor,
+  type TranslateOutcome,
 } from './lib/voiceTranslate';
 import {
   checkAllPermissions,
@@ -106,6 +109,7 @@ import {
   computeWaveformBars,
   downsampleTo16kHz,
   encodeWavBase64,
+  HOLD_SPEAK_CAPTURE_GAIN,
   normalizeClipChunks,
   normalizeRingToneId,
   pickVoiceMimeType,
@@ -279,6 +283,12 @@ export default function App() {
   const [lastFcmSend, setLastFcmSend] = useState<LastFcmSendStatus | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [playProgress, setPlayProgress] = useState(0);
+  // AI translate outcome per clip (badge on the voice row) + banner
+  // text. NO silent fallback: failure/same-language/success all show.
+  const [translateOutcomes, setTranslateOutcomes] = useState<
+    Record<string, TranslateOutcome>
+  >({});
+  const [translateNotice, setTranslateNotice] = useState<string | null>(null);
   const [pendingPlayId, setPendingPlayId] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('play');
@@ -794,7 +804,8 @@ export default function App() {
           };
           // AI voice translate (globe, per-friend, session-only, default
           // OFF): direct voice clips only — emergency/channel/live-archive/
-          // own never translate. Any failure/timeout plays the original.
+          // own never translate. Any failure/timeout plays the original
+          // AND shows why (banner + voice-row badge) — never silent.
           const translateTarget = translateTargetFor(
             getSessionTranslatePrefs(),
             msg,
@@ -804,10 +815,24 @@ export default function App() {
             playOriginal();
             return;
           }
+          const showOutcome = (outcome: TranslateOutcome) => {
+            setTranslateOutcomes((cur) => ({ ...cur, [msg.id]: outcome }));
+            setTranslateNotice(
+              outcome.spoken
+                ? `${translateOutcomeBadge(outcome)} — @${msg.senderId}`
+                : translateFailureMessage(
+                    outcome.reason,
+                    outcome.sourceLang,
+                    outcome.targetLang
+                  )
+            );
+            window.setTimeout(() => setTranslateNotice(null), 9000);
+          };
           let settled = false;
           const timeout = window.setTimeout(() => {
             if (settled) return;
             settled = true;
+            showOutcome({ spoken: false, targetLang: translateTarget, reason: 'timeout' });
             playOriginal();
           }, TRANSLATE_TIMEOUT_MS);
           void nativeTranslateAndSpeak(msg.audioUrl, translateTarget)
@@ -815,6 +840,12 @@ export default function App() {
               if (settled) return;
               settled = true;
               window.clearTimeout(timeout);
+              showOutcome({
+                spoken: res.spoken,
+                sourceLang: res.sourceLang,
+                targetLang: translateTarget,
+                reason: res.reason,
+              });
               if (res.spoken) finishHeard();
               else playOriginal();
             })
@@ -822,6 +853,11 @@ export default function App() {
               if (settled) return;
               settled = true;
               window.clearTimeout(timeout);
+              showOutcome({
+                spoken: false,
+                targetLang: translateTarget,
+                reason: 'plugin-error',
+              });
               playOriginal();
             });
         });
@@ -2583,7 +2619,32 @@ export default function App() {
       let usingMediaRecorder = false;
       if ((currentMode === 'note' || currentMode === 'ptt') && voiceMime && typeof MediaRecorder !== 'undefined') {
         try {
-          const rec = new MediaRecorder(stream, {
+          // Hold Speak loudness fix: this path used to record the RAW
+          // mic stream with browser AGC off and no sentGain/normalize,
+          // so quiet clips shipped quiet. Route Hold Speak through a
+          // fixed makeup gain + limiter into the recorder (Opus
+          // quality preserved, peaks limited — no clipping crackle).
+          let recorderStream = stream;
+          if (currentMode === 'ptt') {
+            try {
+              const makeup = ctx.createGain();
+              makeup.gain.value = HOLD_SPEAK_CAPTURE_GAIN;
+              const limiter = ctx.createDynamicsCompressor();
+              limiter.threshold.value = -18;
+              limiter.knee.value = 12;
+              limiter.ratio.value = 8;
+              limiter.attack.value = 0.003;
+              limiter.release.value = 0.25;
+              const dest = ctx.createMediaStreamDestination();
+              source.connect(makeup);
+              makeup.connect(limiter);
+              limiter.connect(dest);
+              recorderStream = dest.stream;
+            } catch {
+              recorderStream = stream; // raw fallback still records
+            }
+          }
+          const rec = new MediaRecorder(recorderStream, {
             mimeType: voiceMime,
             audioBitsPerSecond: 64000,
           });
@@ -2886,7 +2947,12 @@ export default function App() {
         const mono = decoded.getChannelData(0);
         const pcm24 = downsampleTo16kHz(mono, decoded.sampleRate);
         if (pcm24.length > 0) {
-          audioFallbackBase64 = encodeAdpcmWavBase64([pcm24], VOICE_SAMPLE_RATE);
+          // Loudness-normalize the compatibility copy (quiet Hold
+          // Speak clips arrive loud on native/closed-app/old devices
+          // that play this ADPCM copy at fixed volume).
+          const normalized = normalizeClipChunks([pcm24]);
+          audioFallbackBase64 = encodeAdpcmWavBase64(normalized, VOICE_SAMPLE_RATE);
+          waveform = computeWaveformBars(normalized, 28);
         }
       } catch (err) {
         console.warn('[VoiceBeam] fallback clip encode failed; sending Opus only', err);
@@ -3613,7 +3679,7 @@ export default function App() {
   const formattedRecSec = (recordingMs / 1000).toFixed(1);
 
   return (
-    <div className="h-dvh w-full flex flex-col bg-zinc-50 dark:bg-zinc-950 text-zinc-950 dark:text-zinc-100 overflow-hidden animate-app-open">
+    <div className="h-dvh w-full flex flex-col bg-zinc-50 dark:bg-zinc-950 vb-shell text-zinc-950 dark:text-zinc-100 overflow-hidden animate-app-open">
       <OfflineIndicator />
 
       <AppHeader
@@ -3630,7 +3696,7 @@ export default function App() {
         <aside
           className={`${
             mobilePane === 'inbox' ? 'flex' : 'hidden lg:flex'
-          } flex-1 lg:flex-none min-h-0 flex-col lg:col-span-5 lg:rounded-3xl lg:border border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/60 overflow-hidden shadow-xs dark:shadow-none`}
+          } flex-1 lg:flex-none min-h-0 flex-col lg:col-span-5 lg:rounded-3xl lg:border border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/60 overflow-hidden vb-panel`}
         >
           <ContactInboxPanel
             currentUserId={currentUserId}
@@ -3678,7 +3744,7 @@ export default function App() {
         <section
           className={`${
             mobilePane === 'thread' ? 'flex' : 'hidden lg:flex'
-          } flex-1 min-h-0 flex-col lg:col-span-7 lg:rounded-3xl lg:border border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/40 overflow-hidden shadow-xs dark:shadow-none`}
+          } flex-1 min-h-0 flex-col lg:col-span-7 lg:rounded-3xl lg:border border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/40 overflow-hidden vb-panel`}
         >
           <ThreadHeader
             targetType={targetType}
@@ -3734,7 +3800,25 @@ export default function App() {
             wsRef={wsRef}
             audioArmedRef={audioArmedRef}
           />
+          {translateNotice && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mx-2.5 sm:mx-5 mt-2 rounded-xl border border-orange-300/60 dark:border-orange-800 bg-orange-50 dark:bg-orange-950/40 px-3 py-2 text-xs font-semibold text-orange-800 dark:text-orange-200 flex items-center gap-2"
+            >
+              <span className="flex-1 min-w-0">{translateNotice}</span>
+              <button
+                type="button"
+                aria-label="Dismiss translate notice"
+                onClick={() => setTranslateNotice(null)}
+                className="shrink-0 min-h-[32px] min-w-[32px] rounded-lg hover:bg-orange-100 dark:hover:bg-orange-900 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          )}
           <MessageFeed
+            translateOutcomes={translateOutcomes}
             queuedSends={queuedSends}
             currentUserId={currentUserId}
             cancelQueuedSend={cancelQueuedSend}

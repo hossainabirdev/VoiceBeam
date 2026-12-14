@@ -20,6 +20,7 @@
 import React, { useCallback } from 'react';
 import { Clock, Mic, Radio, Siren, Trash2 } from 'lucide-react';
 import { VoiceMessageRow, senderColor } from './VoiceMessageRow';
+import type { TranslateOutcome } from '../lib/voiceTranslate';
 import type { QueuedSend } from '../lib/offlineQueue';
 import type {
   ChannelSummary,
@@ -31,6 +32,7 @@ import type {
 type Setter<T> = React.Dispatch<React.SetStateAction<T>>;
 
 export interface MessageFeedProps {
+  translateOutcomes?: Record<string, TranslateOutcome>;
   queuedSends: QueuedSend[];
   currentUserId: string;
   cancelQueuedSend: (id: string) => Promise<void>;
@@ -49,7 +51,7 @@ export interface MessageFeedProps {
 }
 
 export const MessageFeed = React.memo(function MessageFeed(props: MessageFeedProps) {
-  const { queuedSends, currentUserId, cancelQueuedSend, scopedMessages, autoClearPlayed, setAutoClearPlayed, hasSelectedTarget, targetType, selectedFriend, selectedChannel, setMobilePane, playingId, playProgress, handlePlayMessage, feedBottomRef } = props;
+  const { translateOutcomes, queuedSends, currentUserId, cancelQueuedSend, scopedMessages, autoClearPlayed, setAutoClearPlayed, hasSelectedTarget, targetType, selectedFriend, selectedChannel, setMobilePane, playingId, playProgress, handlePlayMessage, feedBottomRef } = props;
   const onToggleRowPlay = useCallback((m: VoiceMessage) => {
     void handlePlayMessage(m, true);
   }, [handlePlayMessage]);
@@ -155,6 +157,7 @@ export const MessageFeed = React.memo(function MessageFeed(props: MessageFeedPro
         scopedMessages.map((msg) => (
           <VoiceMessageRow
             key={msg.id}
+            translateOutcome={translateOutcomes?.[msg.id]}
             message={msg}
             currentUserId={currentUserId}
             isPlaying={playingId === msg.id}

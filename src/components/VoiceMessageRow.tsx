@@ -21,8 +21,14 @@ import React from 'react';
 import { Bell, Download, Play, Radio, Square } from 'lucide-react';
 import type { VoiceMessage } from '../types';
 import { voiceAckState } from '../lib/ackQueue';
+import {
+  translateFailureMessage,
+  translateOutcomeBadge,
+  type TranslateOutcome,
+} from '../lib/voiceTranslate';
 
 interface VoiceMessageRowProps {
+  translateOutcome?: TranslateOutcome;
   message: VoiceMessage;
   currentUserId: string;
   isPlaying: boolean;
@@ -63,6 +69,7 @@ function formatClock(ts: number): string {
 }
 
 export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = React.memo(({
+  translateOutcome,
   message,
   currentUserId,
   isPlaying,
@@ -192,6 +199,32 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = React.memo(({
             );
           })}
         </button>
+        {translateOutcome && (
+          <p
+            role="status"
+            title={
+              translateOutcome.spoken
+                ? translateOutcomeBadge(translateOutcome)
+                : translateFailureMessage(
+                    translateOutcome.reason,
+                    translateOutcome.sourceLang,
+                    translateOutcome.targetLang
+                  )
+            }
+            className={`mt-1 inline-flex max-w-full truncate rounded-full px-2 py-0.5 text-[10px] font-bold ${
+              translateOutcome.spoken
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : translateOutcome.reason === 'same-language'
+                  ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+            }`}
+          >
+            {translateOutcomeBadge(translateOutcome)}
+            {!translateOutcome.spoken &&
+              translateOutcome.reason !== 'same-language' &&
+              ` — ${translateFailureMessage(translateOutcome.reason, translateOutcome.sourceLang, translateOutcome.targetLang)}`}
+          </p>
+        )}
       </div>
       <a
         href={`${message.audioUrl}${message.audioUrl.includes('?') ? '&' : '?'}download=1`}

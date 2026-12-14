@@ -37,7 +37,7 @@ export interface AppHeaderProps {
 export const AppHeader = React.memo(function AppHeader(props: AppHeaderProps) {
   const { channelCode, queuedSends, theme, toggleTheme, currentUserId, onOpenSettings } = props;
   return (
-    <header className="shrink-0 pt-safe border-b border-zinc-200 dark:border-zinc-800/80 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md z-30">
+    <header className="shrink-0 pt-safe border-b border-zinc-200 dark:border-zinc-800/80 bg-white dark:bg-zinc-950 vb-header z-30">
       <div className="max-w-6xl mx-auto min-h-14 py-1.5 px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-2">
         <a
           href={channelCode ? `/?channel=${encodeURIComponent(channelCode)}` : '/'}

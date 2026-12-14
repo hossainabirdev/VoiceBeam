@@ -1560,7 +1560,7 @@ async function startServer() {
 
   app.get('/api/version', (_req, res) => {
     res.json({
-      latestVersion: '0.1.13',
+      latestVersion: '0.1.14',
       downloadUrl:
         'https://github.com/hossainabirdev/VoiceBeam/releases/latest/download/VoiceBeam.apk',
     });

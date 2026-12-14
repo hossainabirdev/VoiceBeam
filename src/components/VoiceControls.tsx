@@ -187,7 +187,7 @@ export const VoiceControls = React.memo(function VoiceControls(props: VoiceContr
 
       {/* 4-Mode Transmission Switcher */}
       <div className="space-y-1.5 mb-2.5">
-        <div className="grid grid-cols-4 gap-0.5 rounded-xl bg-zinc-200/80 dark:bg-zinc-950 p-1 border border-zinc-300/70 dark:border-zinc-800">
+        <div className="vb-mode-bar grid grid-cols-4 gap-0.5 rounded-xl bg-zinc-200/80 dark:bg-zinc-950 p-1 border border-orange-500/25 dark:border-orange-500/20">
           {(
             [
               { id: 'live', label: 'Direct Mic' },

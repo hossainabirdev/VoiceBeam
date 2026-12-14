@@ -79,10 +79,61 @@ export function normalizeRingToneId(raw: unknown): RingToneId {
 
 // Soft limiter: linear for normal voice, smoothly compresses peaks so a
 // high sent-voice gain gets louder without hard-clipping crackle.
-function softLimit(x: number): number {
+// Output magnitude is always <= 0.99 (asymptote), so boosted quiet
+// clips get loud without clipping distortion.
+export function softLimitSample(x: number): number {
   const ax = Math.abs(x);
   if (ax <= 0.75) return x;
-  return Math.sign(x) * (0.75 + 0.25 * Math.tanh((ax - 0.75) / 0.25));
+  return Math.sign(x) * (0.75 + 0.24 * Math.tanh((ax - 0.75) / 0.25));
+}
+
+function softLimit(x: number): number {
+  return softLimitSample(x);
+}
+
+/**
+ * Loudness normalization gain (Hold Speak fix). Root cause of the
+ * quiet Hold Speak clips: that path records through MediaRecorder
+ * with browser AGC OFF and sentGain/normalize never applied, so a
+ * raw quiet clip shipped as-is; closed-app native playback then
+ * played it at fixed volume with no makeup gain. This pure gain
+ * logic is shared by send-side normalize and open-app playback
+ * makeup (native mirrors the same constants):
+ *  - voiced RMS is lifted toward LOUDNESS_TARGET_RMS (~-16dBFS),
+ *  - boost is capped (no noise-floor explosion on near-silence),
+ *  - a clip already at/above target is left UNCHANGED (gain 1),
+ *  - peak ceiling: gain backs off only so peak*gain stays within
+ *    what the soft limiter can absorb (1.4), and never below 1 for
+ *    a quiet clip — one mic pop must not keep speech faint; the
+ *    limiter, not gain reduction, handles the pop.
+ */
+/** Capture-side makeup for Hold Speak MediaRecorder path (AGC off,
+ *  raw stream): fixed gain into a limiter, Opus quality preserved. */
+export const HOLD_SPEAK_CAPTURE_GAIN = 2.2;
+export const LOUDNESS_TARGET_RMS = 0.16;
+export const LOUDNESS_MAX_GAIN = 10;
+export const LOUDNESS_PEAK_CEILING = 1.4;
+
+export function loudnessGainForClip(
+  voicedRms: number,
+  peak: number,
+  attenuateLoud = false
+): number {
+  if (!Number.isFinite(voicedRms) || voicedRms <= 0.0015) return 1;
+  // Playback makeup (default): already loud = unchanged.
+  // Send-side normalize passes attenuateLoud so consecutive clips
+  // land at one consistent loudness instead of blasting.
+  if (voicedRms >= LOUDNESS_TARGET_RMS * 0.9) {
+    return attenuateLoud && voicedRms > LOUDNESS_TARGET_RMS
+      ? Math.max(0.4, LOUDNESS_TARGET_RMS / voicedRms)
+      : 1;
+  }
+  let gain = Math.min(LOUDNESS_MAX_GAIN, LOUDNESS_TARGET_RMS / voicedRms);
+  const safePeak = Number.isFinite(peak) && peak > 0 ? peak : 0;
+  if (safePeak * gain > LOUDNESS_PEAK_CEILING) {
+    gain = Math.max(1, LOUDNESS_PEAK_CEILING / safePeak);
+  }
+  return Math.max(1, gain);
 }
 
 // Windowed-sinc resampling with a real anti-alias filter. The old
@@ -375,7 +426,8 @@ export function normalizeClipChunks(chunks: Int16Array[]): Int16Array[] {
     p += c.length;
   }
 
-  // Voiced-frame RMS (10ms frames above -45dBFS)
+  // Voiced-frame RMS (10ms frames above ~-49dBFS — quiet Hold Speak
+  // speech must count as voiced, not be discarded as silence).
   const frame = 240; // 10ms at 24kHz
   let voicedSq = 0;
   let voicedCount = 0;
@@ -389,22 +441,20 @@ export function normalizeClipChunks(chunks: Int16Array[]): Int16Array[] {
       if (a > peak) peak = a;
     }
     const frameRms = Math.sqrt(sq / frame);
-    if (frameRms > 0.0056) {
+    if (frameRms > 0.0035) {
       voicedSq += sq;
       voicedCount += frame;
     }
   }
   if (voicedCount === 0) return chunks;
   const voicedRms = Math.sqrt(voicedSq / voicedCount);
-  const targetRms = 0.16; // ~-16dBFS crisp conversational speech target
-  let gain = targetRms / voicedRms;
-  gain = Math.max(0.4, Math.min(6.0, gain));
-  // Allow softLimit() to absorb brief plosive spikes up to 1.4 before backing
-  // off gain, so a single mic pop never forces a quiet recording to stay faint.
-  if (peak * gain > 1.4) gain = Math.max(0.4, 1.4 / peak);
+  // Shared loudness gain: quiet clip boosted to target, loud clip
+  // unchanged, soft-limiter peak ceiling (see loudnessGainForClip).
+  const gain = loudnessGainForClip(voicedRms, peak, true);
 
-  // Trim silence: first/last frame above -42dBFS, keep 120ms attack & 160ms tail pad.
-  const thresh = 0.008;
+  // Trim silence: adaptive threshold so quiet speech is never
+  // trimmed away as "silence"; keep 120ms attack & 160ms tail pad.
+  const thresh = Math.min(0.008, voicedRms * 0.35);
   let first = 0;
   let last = total;
   outer: for (let f = 0; f + frame <= total; f += frame) {
@@ -1637,7 +1687,7 @@ export class VoiceAudioEngine {
         if (a > peak) peak = a;
       }
       rawSq += fSq;
-      if (Math.sqrt(fSq / frameLen) > 0.006) {
+      if (Math.sqrt(fSq / frameLen) > 0.0035) {
         voicedSq += fSq;
         voicedSamples += frameLen;
       }
@@ -1648,11 +1698,10 @@ export class VoiceAudioEngine {
         : ch.length > 0
           ? Math.sqrt(rawSq / ch.length)
           : 0;
-    let makeupGain =
-      effectiveRms > 0.003 ? Math.max(0.45, Math.min(6.0, 0.16 / effectiveRms)) : 1;
-    if (peak * makeupGain > 1.25) {
-      makeupGain = Math.max(0.45, 1.25 / Math.max(peak, 0.01));
-    }
+    // Same loudness logic as send-side normalize: quiet (e.g. older
+    // Hold Speak) clips are boosted to target, loud clips unchanged;
+    // the output compressor/limiter downstream absorbs peaks.
+    const makeupGain = loudnessGainForClip(effectiveRms, peak);
     const makeup = ctx.createGain();
     makeup.gain.value = makeupGain;
     src.connect(makeup);

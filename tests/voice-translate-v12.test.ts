@@ -122,7 +122,7 @@ test('v12 auth pages: distinct colours, animated logo on both, same logic', () =
   // Animated logo block is outside any mode conditional: one render path
   // serves both pages, with waveform bars.
   assert.equal(auth.match(/vb-auth-bar/g)?.length, 1);
-  assert.match(auth, /<VoiceBeamMark className="w-16 h-16/);
+  assert.match(auth, /<VoiceBeamMark className="vb-auth-logo w-14 h-14/);
   assert.match(auth, /Create your VoiceBeam account/);
   assert.match(auth, /Sign in to VoiceBeam/);
   assert.match(auth, /New account/);
@@ -156,8 +156,8 @@ test('v12 original replay affordance + README claim-fit + version', () => {
   const readme = read('README.md');
   assert.match(readme, /Android app only \(the globe button is hidden on web\/PWA\/desktop\)/);
   assert.match(readme, /search and pick from 12 top languages/);
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.13'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.13'/);
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.14'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.14'/);
 });
 
 /* © Md. Abir Hossain — VoiceBeam — VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e — do not remove */

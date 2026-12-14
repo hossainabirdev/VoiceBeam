@@ -214,12 +214,15 @@ class VoicePlaybackForegroundService : Service() {
         if (item.isVoiceClip) {
             currentMsgId = item.msgId
             currentTargetType = item.targetType
-            // AI voice translate (globe, per-friend, session-only, default
-            // OFF): direct voice clips only — emergency/channel never
-            // translate. Failure/timeout falls back to the original voice.
+            // AI voice translate (globe, per-friend, default OFF):
+            // direct voice clips only — emergency/channel never
+            // translate. Closed-app: target comes from the native
+            // SharedPreferences mirror (process may have been killed);
+            // opening the UI clears it (auto-off). Failure plays the
+            // original AND shows the reason — never silent.
             val translateTarget =
                 if (item.targetType == "direct" && item.toneId.lowercase() != "emergency") {
-                    VoiceTranslateEngine.targetFor(item.senderId)
+                    VoiceTranslateEngine.targetFor(applicationContext, item.senderId)
                 } else null
             if (translateTarget != null && item.audioUrl.isNotBlank()) {
                 val myGen = playbackGen.incrementAndGet()
@@ -237,6 +240,9 @@ class VoicePlaybackForegroundService : Service() {
                         }
                         reportHeardAndFinish()
                     } else {
+                        showTranslateFailureNotice(
+                            item.senderName, result.reason, translateTarget
+                        )
                         playIncomingVoiceClipLoudly(item.audioUrl, item.toneId)
                     }
                 }
@@ -605,6 +611,173 @@ class VoicePlaybackForegroundService : Service() {
         }
     }
 
+
+    /** Closed-app translate failure is visible, never silent. */
+    private fun showTranslateFailureNotice(
+        senderName: String,
+        reason: String?,
+        targetLang: String
+    ) {
+        val detail = when (reason) {
+            "same-language" -> "already in $targetLang"
+            "recognition-pack-missing" ->
+                "speech-recognition pack not downloaded — open VoiceBeam globe picker"
+            "model-download-failed" -> "translation pack download failed"
+            "tts-voice-missing" -> "no text-to-speech voice for $targetLang"
+            "low-confidence", "ambiguous", "no-match", "no-speech" ->
+                "speech was not clear enough to translate"
+            "unknown-language" -> "spoken language could not be identified"
+            "api-too-old", "recognizer-unavailable" ->
+                "on-device translate unavailable on this phone"
+            "timeout" -> "translation took too long"
+            else -> "translation could not be completed"
+        }
+        try {
+            val stopIntent = Intent(
+                this, VoicePlaybackForegroundService::class.java
+            ).apply { action = ACTION_STOP_ALL }
+            val stopPi = PendingIntent.getService(
+                this, 201, stopIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = NotificationCompat.Builder(
+                this, VoiceBeamMessagingService.CHANNEL_ID
+            )
+                .setSmallIcon(R.drawable.ic_stat_voicebeam)
+                .setColor(0xFFF97316.toInt())
+                .setContentTitle("Voice from $senderName")
+                .setContentText("Original voice — $detail")
+                .setStyle(
+                    NotificationCompat.BigTextStyle()
+                        .bigText("Original voice — $detail")
+                )
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setContentIntent(
+                    PendingIntent.getActivity(
+                        this, 202,
+                        Intent(this, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        },
+                        PendingIntent.FLAG_UPDATE_CURRENT or
+                            PendingIntent.FLAG_IMMUTABLE
+                    )
+                )
+                .addAction(0, "Stop", stopPi)
+                .setOngoing(true)
+                .build()
+            val nm = getSystemService(
+                Context.NOTIFICATION_SERVICE
+            ) as NotificationManager
+            nm.notify(FG_NOTIFICATION_ID, notification)
+        } catch (_: Throwable) {
+            // Playback of the original voice still proceeds.
+        }
+    }
+
+    /**
+     * Loudness normalization for closed-app WAV playback. Mirrors
+     * loudnessGainForClip in audioEngine.ts: voiced RMS lifted to
+     * 0.16 (~-16dBFS), boost capped at 10x, loud clips unchanged,
+     * soft-limiter ceiling so peaks never hard-clip. Root cause:
+     * Hold Speak clips recorded quiet (AGC off, raw MediaRecorder)
+     * played at fixed native volume with no makeup gain.
+     */
+    private fun normalizeWavLoudnessInPlace(file: File) {
+        try {
+            val b = file.readBytes()
+            if (b.size <= 44 || b[0] != 0x52.toByte() || b[1] != 0x49.toByte()) return
+            fun u16(o: Int) = (b[o].toInt() and 0xff) or
+                ((b[o + 1].toInt() and 0xff) shl 8)
+            fun u32(o: Int) = (b[o].toInt() and 0xff) or
+                ((b[o + 1].toInt() and 0xff) shl 8) or
+                ((b[o + 2].toInt() and 0xff) shl 16) or
+                ((b[o + 3].toInt() and 0xff) shl 24)
+            var audioFormat = 1
+            var channels = 1
+            var bitsPerSample = 16
+            var dataOffset = -1
+            var dataLength = 0
+            var i = 12
+            while (i + 8 <= b.size) {
+                val id = String(b, i, 4, Charsets.US_ASCII)
+                val size = u32(i + 4)
+                when (id) {
+                    "fmt " -> {
+                        audioFormat = u16(i + 8)
+                        channels = u16(i + 10).coerceAtLeast(1)
+                        bitsPerSample = u16(i + 22)
+                    }
+                    "data" -> {
+                        dataOffset = i + 8
+                        dataLength = minOf(size, b.size - dataOffset)
+                    }
+                }
+                if (dataOffset >= 0 && id == "data") break
+                i += 8 + size + (size % 2)
+            }
+            if (audioFormat != 1 || bitsPerSample != 16 ||
+                dataOffset < 0 || dataLength < 2
+            ) {
+                return
+            }
+            val frames = dataLength / (2 * channels)
+            if (frames <= 0) return
+            fun sample(frame: Int, ch: Int): Double {
+                val o = dataOffset + (frame * channels + ch) * 2
+                val v = (b[o].toInt() and 0xff) or (b[o + 1].toInt() shl 8)
+                return v / 32768.0
+            }
+            val frameLen = 240
+            var voicedSq = 0.0
+            var voicedCount = 0
+            var peak = 0.0
+            var f = 0
+            while (f + frameLen <= frames) {
+                var sq = 0.0
+                for (n in f until f + frameLen) {
+                    for (ch in 0 until channels) {
+                        val v = sample(n, ch)
+                        sq += v * v
+                        val a = kotlin.math.abs(v)
+                        if (a > peak) peak = a
+                    }
+                }
+                val count = frameLen * channels
+                if (kotlin.math.sqrt(sq / count) > 0.0035) {
+                    voicedSq += sq
+                    voicedCount += count
+                }
+                f += frameLen
+            }
+            if (voicedCount == 0) return
+            val voicedRms = kotlin.math.sqrt(voicedSq / voicedCount)
+            if (voicedRms <= 0.0015 || voicedRms >= 0.16 * 0.9) return
+            var gain = minOf(10.0, 0.16 / voicedRms)
+            if (peak * gain > 1.4) gain = maxOf(1.0, 1.4 / peak)
+            if (gain <= 1.01) return
+            for (frame in 0 until frames) {
+                for (ch in 0 until channels) {
+                    val o = dataOffset + (frame * channels + ch) * 2
+                    val x = sample(frame, ch) * gain
+                    val ax = kotlin.math.abs(x)
+                    val limited = if (ax <= 0.75) {
+                        x
+                    } else {
+                        kotlin.math.sign(x) *
+                            (0.75 + 0.24 * kotlin.math.tanh((ax - 0.75) / 0.25))
+                    }
+                    val v = (limited * 32767).toInt().coerceIn(-32768, 32767)
+                    b[o] = (v and 0xff).toByte()
+                    b[o + 1] = ((v shr 8) and 0xff).toByte()
+                }
+            }
+            file.writeBytes(b)
+        } catch (_: Throwable) {
+            // Leave file as-is; original clip still plays.
+        }
+    }
+
     private fun playIncomingVoiceClipLoudly(rawUrl: String, toneId: String = "chime") {
         val myGen = playbackGen.incrementAndGet()
         stopPlaybackOnly()
@@ -705,6 +878,10 @@ class VoicePlaybackForegroundService : Service() {
                 if (ext == "wav") {
                     // ADPCM WAV clips decode to PCM WAV for MediaPlayer; PCM/Opus pass through.
                     decodeAdpcmWavInPlace(playFile)
+                    // Loudness normalization (Hold Speak fix): quiet
+                    // clips are boosted to target with a soft limiter
+                    // before fixed-volume native playback.
+                    normalizeWavLoudnessInPlace(playFile)
                 }
 
                 if (playbackGen.get() != myGen) {

@@ -24,12 +24,12 @@ test('v13 slim: unbundled language-id, no bundled model dep, ABI filters', () =>
   assert.match(apply, /useLegacyPackaging = true/);
 });
 
-test('v13 slim: workflow APK size gate 20MB + version 0.1.13', () => {
+test('v13 slim: workflow APK size gate 20MB + version 0.1.14', () => {
   const wf = read('.github/workflows/voicebeam-android-apk.yml');
   assert.match(wf, /APK size gate \(max 20 MB\)/);
   assert.match(wf, /20971520/);
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.13'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.13'/);
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.14'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.14'/);
   assert.match(read('README.md'), /12 top languages/);
 });
 
