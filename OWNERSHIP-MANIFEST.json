@@ -169,6 +169,6 @@
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
   "signature": "tFQ4qYeXCHJh34XNCPanLEVGSnVBpRgfTqc/ZS74d6sdh32LqddISsOCyJT2rRg8yoB67mGmAQdZJisjh7OHBw==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-14T11:59:08.072Z",
-  "signedAt": "2026-12-14T11:59:16.063Z"
+  "generatedAt": "2026-12-14T12:18:06.927Z",
+  "signedAt": "2026-12-14T12:18:12.844Z"
 }
