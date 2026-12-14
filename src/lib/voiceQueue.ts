@@ -63,7 +63,7 @@ export interface VoiceTrafficCallbacks {
 
 const MAX_BUFFERED_LIVE_CHUNKS = 1000; // ~20-40s per waiting live speaker
 const LIVE_STALL_TIMEOUT_MS = 4000;
-const CLIP_WATCHDOG_MS = 20000; // stuck clip must never block live voice
+const CLIP_WATCHDOG_MS = 90000; // sequential queue: a clip (incl. AI translate+speech) fully finishes before the next starts; heartbeat resets this
 
 /**
  * Serializes all incoming voice traffic (clips + live speakers) into
@@ -144,6 +144,19 @@ export class VoiceTrafficCoordinator {
       this.active = null;
       this.pump();
     }
+  }
+
+  /** Playing clip reports progress: keep it head-of-queue, never overlap next. */
+  public heartbeatClip(id: string): void {
+    if (this.active?.kind !== 'clip' || this.active.id !== id) return;
+    if (this.stallTimer !== null) this.clearTimer(this.stallTimer);
+    this.stallTimer = this.setTimer(() => {
+      this.stallTimer = null;
+      if (this.active?.kind === 'clip' && this.active.id === id) {
+        this.active = null;
+        this.pump();
+      }
+    }, CLIP_WATCHDOG_MS);
   }
 
   public startManualClip(id: string): void {

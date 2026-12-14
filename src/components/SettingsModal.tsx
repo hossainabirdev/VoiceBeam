@@ -37,6 +37,7 @@ import {
   Siren,
   Sun,
   User,
+  Globe,
   Volume2,
   X,
 } from 'lucide-react';
@@ -59,6 +60,17 @@ import {
 import { PermissionsHubSection } from './PermissionsHubSection';
 import { CheckForUpdate } from './CheckForUpdate';
 import { ToggleSwitch } from './ToggleSwitch';
+import {
+  isTranslateGlobeVisible,
+  setTranslateGlobeVisible,
+  subscribeTranslateGlobe,
+  TRANSLATE_VOICE_OPTIONS,
+  loadTranslateVoicePref,
+  saveTranslateVoicePref,
+  previewTranslateVoice,
+  type TranslateVoicePref,
+} from '../lib/voiceTranslate';
+import { syncNativeTranslateVoicePref } from '../lib/nativeBridge';
 
 export interface LastFcmSendStatus {
   fcmSent: number;
@@ -282,6 +294,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const isNative = isNativeCapacitor();
+  // AI translate globe visibility: default OFF every app open.
+  const [globeVisible, setGlobeVisible] = useState(isTranslateGlobeVisible());
+  useEffect(() => subscribeTranslateGlobe(setGlobeVisible), []);
+  const [voicePref, setVoicePref] = useState<TranslateVoicePref>(() => loadTranslateVoicePref());
+  const chooseVoicePref = (pref: TranslateVoicePref) => {
+    setVoicePref(pref);
+    saveTranslateVoicePref(pref);
+    void syncNativeTranslateVoicePref(pref);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -869,6 +890,63 @@ Alerts these chosen friends (max 5), even if muted/quiet hours.
               </button>
                 </>
               )}
+            </div>
+          </section>
+
+          {/* AI Voice Translate globe visibility */}
+          <section className={sectionClass('translate')}>
+            <button type="button" aria-expanded={openSections.has('translate')} onClick={() => toggleSection('translate')} className={headerClass}>
+              <Globe className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+              <span>AI Voice Translate</span>
+            {chevron('translate')}</button>
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold">Show translate globe button</p>
+                  <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                    ON shows the globe on every friend card in your inbox — tap it to hear that friend in your language. OFF hides it everywhere. Starts OFF each time the app opens.
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={globeVisible}
+                  onClick={() => setTranslateGlobeVisible(!globeVisible)}
+                  ariaLabel={
+                    globeVisible
+                      ? 'Translate globe button on — tap to hide it'
+                      : 'Translate globe button off — tap to show it'
+                  }
+                />
+              </div>
+              <div className="pt-1">
+                <p className="text-sm font-semibold">Translate voice</p>
+                <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                  Auto matches the sender. Or pick a preferred voice — saved on this device, used in app and web.
+                </p>
+                <div className="mt-2 space-y-1.5" role="radiogroup" aria-label="Translate voice">
+                  {TRANSLATE_VOICE_OPTIONS.map((opt) => (
+                    <div key={opt.id} className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={voicePref === opt.id}
+                        onClick={() => chooseVoicePref(opt.id)}
+                        className={`flex-1 min-h-[44px] rounded-xl border px-3 py-2 text-left cursor-pointer ${voicePref === opt.id ? 'border-orange-500 bg-orange-500/10' : 'border-zinc-200 dark:border-zinc-800'}`}
+                      >
+                        <span className="block text-sm font-semibold">{opt.label}</span>
+                        <span className="block text-xs text-zinc-500 dark:text-zinc-400">{opt.hint}</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Preview ${opt.label}`}
+                        onClick={() => previewTranslateVoice(opt.id)}
+                        className="min-h-[44px] min-w-[44px] rounded-xl border border-zinc-200 dark:border-zinc-800 flex items-center justify-center cursor-pointer"
+                      >
+                        <Volume2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           </section>
 

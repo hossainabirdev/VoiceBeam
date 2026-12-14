@@ -281,7 +281,7 @@ class VoicePlaybackForegroundService : Service() {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "voicebeam:PlaybackWakeLock").apply {
                 setReferenceCounted(false)
-                acquire(45_000L)
+                acquire(180_000L) // sequential queue: translate+play of one clip, then next in order
             }
         } catch (_: Throwable) {
             // ignore on restricted OEMs
@@ -620,6 +620,7 @@ class VoicePlaybackForegroundService : Service() {
     ) {
         val detail = when (reason) {
             "same-language" -> "already in $targetLang"
+            "language-uncertain" -> "spoken language not caught surely"
             "server-unavailable" -> "translation server unavailable — original voice played"
             "rate-limited" -> "translation limit reached for now — original voice played"
             "unauthorized" -> "translation not authorized for this clip"

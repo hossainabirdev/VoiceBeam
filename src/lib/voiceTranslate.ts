@@ -65,9 +65,94 @@ export function isTranslateLanguageCode(code: unknown): code is string {
   return typeof code === 'string' && TRANSLATE_LANGUAGE_CODES.has(code);
 }
 
-/** Globe button is native-APK only: hidden on PWA/web/desktop (no gap). */
-export function shouldShowTranslateButton(isNativePlatform: boolean): boolean {
-  return isNativePlatform === true;
+/**
+ * Globe button on ALL platforms (APK + PWA/web/desktop) since server
+ * translate (v0.1.16); visibility itself is the Settings toggle
+ * (default OFF). Kept as a function for call-site clarity.
+ */
+export function shouldShowTranslateButton(_isNativePlatform?: boolean): boolean {
+  return true;
+}
+
+/** Native-accent locale per target: English Indian, Bangla Bangladeshi. */
+export function translateLocaleFor(targetLang: string): string {
+  const map: Record<string, string> = {
+    en: 'en-IN', bn: 'bn-BD', hi: 'hi-IN', ur: 'ur-PK', es: 'es-ES',
+    ar: 'ar-SA', fr: 'fr-FR', de: 'de-DE', pt: 'pt-BR', ru: 'ru-RU',
+    zh: 'zh-CN', ja: 'ja-JP',
+  };
+  return map[targetLang] || targetLang;
+}
+
+/**
+ * PWA/web translate: server does STT+translation (same endpoint as
+ * APK), browser speechSynthesis speaks it in the best available
+ * native-accent voice (en-IN / bn-BD first, never American English
+ * when an Indian/Bangladeshi voice exists). Failure returns a reason;
+ * caller plays the original — never silent.
+ */
+export async function webTranslateAndSpeak(
+  audioUrl: string,
+  targetLang: string
+): Promise<{ spoken: boolean; sourceLang?: string; reason?: string }> {
+  if (!audioUrl || !isTranslateLanguageCode(targetLang)) {
+    return { spoken: false, reason: 'missing-args' };
+  }
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    return { spoken: false, reason: 'tts-voice-missing' };
+  }
+  let data: { ok?: boolean; translatedText?: string; sourceLang?: string; reason?: string };
+  try {
+    const res = await fetch('/api/voice/translate', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'VoiceBeam' },
+      body: JSON.stringify({ audioUrl, targetLang }),
+    });
+    data = (await res.json().catch(() => ({}))) as typeof data;
+  } catch {
+    return { spoken: false, reason: 'server-unavailable' };
+  }
+  if (!data?.ok || !data.translatedText?.trim()) {
+    return { spoken: false, sourceLang: data?.sourceLang, reason: data?.reason || 'translate-failed' };
+  }
+  const pref = loadTranslateVoicePref();
+  const locale = pref.endsWith('-bd') && targetLang === 'en' ? 'en-BD' : translateLocaleFor(targetLang);
+  const voices = window.speechSynthesis.getVoices();
+  const sameLang = voices.filter((v) => v.lang?.toLowerCase().startsWith(targetLang));
+  const genderOk = (v: SpeechSynthesisVoice) => {
+    const n = v.name.toLowerCase();
+    if (pref.startsWith('female')) return n.includes('female');
+    if (pref.startsWith('male')) return n.includes('male') && !n.includes('female');
+    return true;
+  };
+  const exact = sameLang.filter((v) => v.lang?.toLowerCase() === locale.toLowerCase());
+  const voice = exact.find(genderOk) || exact[0] || sameLang.find(genderOk) || sameLang[0] || null;
+  if (!voice && targetLang !== 'en') {
+    return { spoken: false, sourceLang: data.sourceLang, reason: 'tts-voice-missing' };
+  }
+  return new Promise((resolve) => {
+    try {
+      const utter = new SpeechSynthesisUtterance(data.translatedText!.trim());
+      utter.lang = locale;
+      if (voice) utter.voice = voice;
+      utter.rate = 1;
+      utter.pitch = 1;
+      utter.volume = 1;
+      let settled = false;
+      const done = (spoken: boolean, reason?: string) => {
+        if (settled) return;
+        settled = true;
+        resolve({ spoken, sourceLang: data.sourceLang, reason });
+      };
+      utter.onend = () => done(true);
+      utter.onerror = () => done(false, 'tts-failed');
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utter);
+    } catch {
+      resolve({ spoken: false, sourceLang: data.sourceLang, reason: 'tts-failed' });
+    }
+  });
 }
 
 /** Common alternate names users actually type in the picker search. */
@@ -212,7 +297,7 @@ export function voiceMatchFromSender(
   let genderHint: VoiceMatch['genderHint'] = 'unknown';
   let pitch = 1.0;
   if (pitchHz && Number.isFinite(pitchHz) && pitchHz >= 60 && pitchHz <= 400) {
-    genderHint = pitchHz >= 165 ? 'female' : 'male';
+    genderHint = pitchHz >= 160 ? 'female' : 'male';
     const reference = genderHint === 'female' ? 200 : 120;
     pitch = clamp(pitchHz / reference, 0.7, 1.4);
   }
@@ -236,6 +321,7 @@ export interface TranslateOutcome {
 
 const FAILURE_MESSAGES: Record<string, string> = {
   'same-language': 'already in your language',
+  'language-uncertain': 'spoken language could not be caught surely',
   'server-unavailable': 'translation server unavailable (free daily limit may be reached)',
   'rate-limited': 'translation limit reached for now',
   unauthorized: 'translation not authorized for this clip',
@@ -245,6 +331,7 @@ const FAILURE_MESSAGES: Record<string, string> = {
   'bad-clip': 'voice clip not found',
   'too-long': 'voice clip too long to translate',
   'no-speech': 'speech was not clear enough to translate',
+  'low-confidence': 'speech was not clear enough to translate accurately',
   'empty-translation': 'translation came back empty',
   'translate-failed': 'translation could not be completed',
   'tts-failed': 'could not speak the translation',
@@ -299,6 +386,73 @@ export function setSessionTranslatePrefs(prefs: TranslatePrefs): TranslatePrefs 
 export function resetSessionTranslatePrefs(): TranslatePrefs {
   sessionPrefs = {};
   return sessionPrefs;
+}
+
+/* ── Globe visibility (Settings toggle) ─────────────────────────────
+   Default OFF every app open (auto-off): the globe button is hidden
+   in ALL inbox friend cards until the user turns it ON in Settings
+   this session. ON shows it everywhere; per-friend language is still
+   chosen via the globe. Session-only memory, never persisted. */
+/* ── Preferred translate voice (Settings, persisted) ────────────────
+   Default 'auto' = gender-matched to sender. Explicit choices pin
+   gender + accent where the device/browser has such a voice;
+   otherwise the closest available voice is used (never American
+   English when Indian/Bangladeshi exists). */
+export type TranslateVoicePref =
+  | 'auto' | 'male-in' | 'female-in' | 'male-bd' | 'female-bd' | 'male' | 'female';
+export const TRANSLATE_VOICE_OPTIONS: Array<{ id: TranslateVoicePref; label: string; hint: string }> = [
+  { id: 'auto', label: 'Auto — match sender', hint: 'Male sender, male voice; female sender, female voice' },
+  { id: 'male-in', label: 'Male · Indian accent', hint: 'Indian English male voice' },
+  { id: 'female-in', label: 'Female · Indian accent', hint: 'Indian English female voice' },
+  { id: 'male-bd', label: 'Male · Bangladeshi accent', hint: 'Bangladeshi voice where available, else closest' },
+  { id: 'female-bd', label: 'Female · Bangladeshi accent', hint: 'Bangladeshi voice where available, else closest' },
+  { id: 'male', label: 'Male voice', hint: 'Any male voice in the language' },
+  { id: 'female', label: 'Female voice', hint: 'Any female voice in the language' },
+];
+const VOICE_PREF_KEY = 'voicebeam_translate_voice_pref';
+export function loadTranslateVoicePref(): TranslateVoicePref {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(VOICE_PREF_KEY) : null;
+    return TRANSLATE_VOICE_OPTIONS.some((o) => o.id === raw) ? (raw as TranslateVoicePref) : 'auto';
+  } catch { return 'auto'; }
+}
+export function saveTranslateVoicePref(pref: TranslateVoicePref): void {
+  try { localStorage.setItem(VOICE_PREF_KEY, pref); } catch { /* private mode */ }
+}
+/** Preview the chosen voice (browser/WebView speechSynthesis). */
+export function previewTranslateVoice(pref: TranslateVoicePref): void {
+  try {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const utter = new SpeechSynthesisUtterance('Hello, this is your VoiceBeam translate voice.');
+    utter.lang = pref.endsWith('-bd') ? 'bn-BD' : 'en-IN';
+    if (pref.endsWith('-bd')) utter.text = 'হ্যালো, এটা তোমার VoiceBeam অনুবাদ voice।';
+    const voices = window.speechSynthesis.getVoices();
+    const wantFemale = pref.startsWith('female');
+    const wantMale = pref.startsWith('male');
+    const pool = voices.filter((v) => v.lang?.toLowerCase().startsWith(utter.lang.slice(0, 2)));
+    const picked = pool.find((v) => {
+      const n = v.name.toLowerCase();
+      return wantFemale ? n.includes('female') : wantMale ? n.includes('male') && !n.includes('female') : false;
+    }) || pool.find((v) => v.lang?.toLowerCase() === utter.lang.toLowerCase()) || pool[0];
+    if (picked) utter.voice = picked;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utter);
+  } catch { /* preview is best-effort */ }
+}
+
+let globeVisible = false;
+const globeListeners = new Set<(visible: boolean) => void>();
+export function isTranslateGlobeVisible(): boolean {
+  return globeVisible;
+}
+export function setTranslateGlobeVisible(visible: boolean): boolean {
+  globeVisible = visible;
+  globeListeners.forEach((fn) => { try { fn(globeVisible); } catch { /* listener */ } });
+  return globeVisible;
+}
+export function subscribeTranslateGlobe(fn: (visible: boolean) => void): () => void {
+  globeListeners.add(fn);
+  return () => { globeListeners.delete(fn); };
 }
 
 /* © Md. Abir Hossain — VoiceBeam — VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e — do not remove */

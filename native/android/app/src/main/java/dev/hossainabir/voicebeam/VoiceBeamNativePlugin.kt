@@ -353,6 +353,12 @@ class VoiceBeamNativePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun setTranslateVoicePref(call: PluginCall) {
+        VoiceTranslateEngine.setVoicePref(context, call.getString("pref") ?: "auto")
+        call.resolve()
+    }
+
+    @PluginMethod
     fun preloadTranslate(call: PluginCall) {
         val targetLang = call.getString("targetLang") ?: ""
         if (targetLang.isBlank()) {

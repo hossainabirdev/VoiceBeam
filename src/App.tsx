@@ -81,6 +81,7 @@ import {
   translateOutcomeBadge,
   translateTargetFor,
   type TranslateOutcome,
+  webTranslateAndSpeak,
 } from './lib/voiceTranslate';
 import {
   checkAllPermissions,
@@ -789,7 +790,7 @@ export default function App() {
           const playOriginal = () => {
             void voiceEngine.playAudioUrl(
               msg.audioUrl,
-              (prog) => setPlayProgress(prog),
+              (prog) => { setPlayProgress(prog); coordinator.heartbeatClip(msg.id); },
               finishHeard,
               () => {
                 unmarkPlayedId(msg.id);
@@ -835,7 +836,9 @@ export default function App() {
             showOutcome({ spoken: false, targetLang: translateTarget, reason: 'timeout' });
             playOriginal();
           }, TRANSLATE_TIMEOUT_MS);
-          void nativeTranslateAndSpeak(msg.audioUrl, translateTarget)
+          void (isNativeCapacitor()
+            ? nativeTranslateAndSpeak(msg.audioUrl, translateTarget)
+            : webTranslateAndSpeak(msg.audioUrl, translateTarget))
             .then((res) => {
               if (settled) return;
               settled = true;

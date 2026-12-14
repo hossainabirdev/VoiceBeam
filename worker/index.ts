@@ -190,7 +190,7 @@ interface VapidKeyPair {
 // Latest published APK fallback version. If GitHub API is unreachable,
 // this fallback constant is used. Otherwise worker automatically reads
 // the latest GitHub release tag (cached for 30 minutes).
-const LATEST_APK_VERSION = '0.1.15';
+const LATEST_APK_VERSION = '0.1.16';
 
 const SESSION_COOKIE_NAME = 'voxbeam_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30;
@@ -281,13 +281,34 @@ function sniffClipMime(b: Uint8Array): { mime: string; ext: string } {
 
 
 // ── Server-side voice translation (Workers AI, free tier) ───────────
-// Whisper large-v3-turbo transcribes + detects language; m2m100-1.2b
-// translates. No API keys: the AI binding is account-scoped. Free tier
+// Whisper large-v3-turbo transcribes + detects language; for English
+// targets its task=translate returns English in one pass (faster +
+// more accurate); other targets go through m2m100-1.2b. Results are
+// cached per clip+target for 24h (instant replay, free). No API keys: the AI binding is account-scoped. Free tier
 // is 10,000 neurons/day; exhaustion surfaces as reason
 // 'server-unavailable' and the original voice plays (never silent).
 const TRANSLATE_LANGS = ['en','bn','es','hi','ur','ar','fr','de','pt','ru','zh','ja'];
 const WHISPER_MODEL = '@cf/openai/whisper-large-v3-turbo';
 const TRANSLATE_MODEL = '@cf/meta/m2m100-1.2b';
+/** Language catch fallback: script of transcript identifies bn/hi/ur/ar/ru/zh/ja
+ *  even when Whisper omits its detected language. Latin scripts stay unknown. */
+/** Code-switching (e.g. Bangla+English mix): dominant script + Latin words
+ *  => mixed source like 'bn+en'; whole meaning still translated as one. */
+function detectMixedLang(text: string): string {
+  const script = detectScriptLang(text);
+  if (!script) return '';
+  const latinWords = (text.match(/[A-Za-z]{2,}/g) || []).length;
+  return latinWords >= 2 ? `${script}+en` : '';
+}
+function detectScriptLang(text: string): string {
+  const ranges: Array<[RegExp, string]> = [
+    [/[\u0980-\u09FF]/, 'bn'], [/[\u0900-\u097F]/, 'hi'],
+    [/[\u0600-\u06FF]/, 'ur'], [/[\u0400-\u04FF]/, 'ru'],
+    [/[\u3040-\u30FF]/, 'ja'], [/[\u4E00-\u9FFF]/, 'zh'],
+  ];
+  for (const [re, lang] of ranges) if (re.test(text)) return lang;
+  return '';
+}
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   const CHUNK = 0x8000;
@@ -296,6 +317,42 @@ function bytesToBase64(bytes: Uint8Array): string {
   }
   return btoa(binary);
 }
+
+// Whisper can hallucinate repeated words/phrases on short/noisy clips
+// and m2m100 can echo them. Collapse exact repeated sentences,
+// phrases and word-runs; a transcript that is mostly repetition is
+// low-confidence and falls back to the original voice with a reason.
+function cleanRepeatedText(input: string): { text: string; repetitive: boolean } {
+  let text = input.replace(/\s+/g, ' ').trim();
+  if (!text) return { text, repetitive: false };
+  const originalWords = text.split(' ').length;
+  // Repeated sentences: "Hello. Hello. Hello." -> "Hello."
+  const sentences = text.split(/(?<=[.!?।])\s+/);
+  const deduped: string[] = [];
+  for (const sen of sentences) {
+    if (!deduped.length || deduped[deduped.length - 1].toLowerCase() !== sen.toLowerCase()) deduped.push(sen);
+  }
+  text = deduped.join(' ');
+  // Repeated phrase blocks (2-6 words) back-to-back.
+  for (let n = 6; n >= 2; n--) {
+    const words = text.split(' ');
+    const out: string[] = [];
+    for (let i = 0; i < words.length;) {
+      const block = words.slice(i, i + n).join(' ').toLowerCase();
+      const next = words.slice(i + n, i + 2 * n).join(' ').toLowerCase();
+      out.push(...words.slice(i, i + n));
+      i += n;
+      while (block && words.slice(i, i + n).join(' ').toLowerCase() === block) i += n;
+      void next;
+    }
+    text = out.join(' ');
+  }
+  // Same word 3+ times in a row -> once (keep legit doubles).
+  text = text.replace(/\b(\S+)(\s+\1){2,}\b/gi, '$1');
+  const keptWords = text.split(' ').filter(Boolean).length;
+  return { text: text.trim(), repetitive: originalWords >= 8 && keptWords / originalWords < 0.45 };
+}
+
 function parseClipIdFromAudioUrl(audioUrl: string): { clipId: string; clipSig: string } | null {
   try {
     const u = new URL(audioUrl, 'https://voicebeam.hossainabirdev.workers.dev');
@@ -2996,27 +3053,69 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (!this.env.AI) {
         return Response.json({ ok: false, reason: 'server-unavailable' }, { status: 503 });
       }
+      // Cache: replaying the same clip+target is instant and free.
       try {
+        this.sql.exec(`CREATE TABLE IF NOT EXISTS translate_cache (
+          clip_id TEXT NOT NULL, target_lang TEXT NOT NULL,
+          translated_text TEXT NOT NULL, source_lang TEXT,
+          created_at INTEGER NOT NULL, PRIMARY KEY (clip_id, target_lang))`);
+        const hit = this.sql.exec<{ translated_text: string; source_lang: string | null }>(
+          'SELECT translated_text, source_lang FROM translate_cache WHERE clip_id = ? AND target_lang = ?',
+          clipId, targetLang).toArray()[0];
+        if (hit?.translated_text) {
+          return Response.json({ ok: true, translatedText: hit.translated_text, sourceLang: hit.source_lang || undefined, targetLang, cached: true });
+        }
+      } catch { /* cache is best-effort */ }
+      try {
+        // English target: Whisper task=translate gives English directly
+        // in ONE model pass — faster and more accurate than STT+m2m100.
+        const directEnglish = targetLang === 'en';
         const stt = (await this.env.AI.run(WHISPER_MODEL as never, {
           audio: bytesToBase64(clipBytes),
-          task: 'transcribe',
+          task: directEnglish ? 'translate' : 'transcribe',
           vad_filter: true,
-        } as never)) as { text?: string; transcription_info?: { language?: string }; language?: string };
-        const transcript = String(stt?.text || '').trim();
-        if (!transcript) return Response.json({ ok: false, reason: 'no-speech' });
+          condition_on_previous_text: false,
+        } as never)) as { text?: string; transcription_info?: { language?: string; language_probability?: number }; language?: string };
+        const rawTranscript = String(stt?.text || '').trim();
+        if (!rawTranscript) return Response.json({ ok: false, reason: 'no-speech' });
+        const cleaned = cleanRepeatedText(rawTranscript);
+        if (!cleaned.text || cleaned.repetitive) {
+          return Response.json({ ok: false, reason: 'low-confidence' });
+        }
+        const transcript = cleaned.text;
         let sourceLang = String(stt?.transcription_info?.language || stt?.language || '')
           .toLowerCase().split('-')[0];
         if (!TRANSLATE_LANGS.includes(sourceLang)) sourceLang = '';
+        if (!sourceLang && !directEnglish) sourceLang = detectScriptLang(transcript);
+        const mixedLang = directEnglish ? '' : detectMixedLang(transcript);
+        if (mixedLang) sourceLang = mixedLang;
+        const langProb = stt?.transcription_info?.language_probability;
+        if ((!sourceLang && !directEnglish) || (typeof langProb === 'number' && langProb < 0.5)) {
+          // Language catch uncertain: original voice + visible reason.
+          return Response.json({ ok: false, reason: 'language-uncertain', sourceLang: sourceLang || undefined });
+        }
         if (sourceLang && sourceLang === targetLang) {
           return Response.json({ ok: false, reason: 'same-language', sourceLang });
         }
-        const tr = (await this.env.AI.run(TRANSLATE_MODEL as never, {
-          text: transcript.slice(0, 2000),
-          ...(sourceLang ? { source_lang: sourceLang } : {}),
-          target_lang: targetLang,
-        } as never)) as { translated_text?: string };
-        const translatedText = String(tr?.translated_text || '').trim();
+        let translatedText = '';
+        if (directEnglish) {
+          translatedText = transcript;
+        } else {
+          const tr = (await this.env.AI.run(TRANSLATE_MODEL as never, {
+            text: transcript.slice(0, 2000),
+            ...(sourceLang ? { source_lang: sourceLang.split('+')[0] } : {}),
+            target_lang: targetLang,
+          } as never)) as { translated_text?: string };
+          translatedText = String(tr?.translated_text || '').trim();
+        }
+        translatedText = cleanRepeatedText(translatedText).text;
         if (!translatedText) return Response.json({ ok: false, reason: 'empty-translation', sourceLang });
+        try {
+          this.sql.exec(
+            'INSERT OR REPLACE INTO translate_cache (clip_id, target_lang, translated_text, source_lang, created_at) VALUES (?, ?, ?, ?, ?)',
+            clipId, targetLang, translatedText, sourceLang || null, Date.now());
+          this.sql.exec('DELETE FROM translate_cache WHERE created_at < ?', Date.now() - 24 * 60 * 60 * 1000);
+        } catch { /* best-effort */ }
         return Response.json({ ok: true, translatedText, sourceLang: sourceLang || undefined, targetLang });
       } catch (err) {
         console.error('voice translate AI failed', err);

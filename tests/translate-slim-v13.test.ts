@@ -24,12 +24,12 @@ test('v13 slim: ML Kit removed entirely, ABI filters kept', () => {
   assert.match(apply, /useLegacyPackaging = true/);
 });
 
-test('v13 slim: workflow APK size gate 10MB + version 0.1.15', () => {
+test('v13 slim: workflow APK size gate 10MB + version 0.1.16', () => {
   const wf = read('.github/workflows/voicebeam-android-apk.yml');
   assert.match(wf, /APK size gate \(max 10 MB\)/);
   assert.match(wf, /10485760/);
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.15'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.15'/);
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.16'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.16'/);
   assert.match(read('README.md'), /12 top languages/);
 });
 

@@ -66,6 +66,22 @@ object VoiceTranslateEngine {
     )
 
     private const val KEY_TRANSLATE_PREFS = "translate_session_prefs_json"
+    private const val KEY_VOICE_PREF = "translate_voice_pref"
+
+    /** Preferred voice from Settings (persisted): auto/male-in/etc. */
+    fun setVoicePref(context: Context, pref: String) {
+        try {
+            context.applicationContext.getSharedPreferences(
+                VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE
+            ).edit().putString(KEY_VOICE_PREF, pref).commit()
+        } catch (_: Throwable) { }
+    }
+
+    private fun voicePref(context: Context): String = try {
+        context.applicationContext.getSharedPreferences(
+            VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE
+        ).getString(KEY_VOICE_PREF, "auto") ?: "auto"
+    } catch (_: Throwable) { "auto" }
 
     @Volatile
     private var sessionPrefs: Map<String, String> = emptyMap()
@@ -151,6 +167,23 @@ object VoiceTranslateEngine {
     @Volatile
     private var lastWarmAtMs: Long = 0L
 
+    /** Native-accent locale per target: English is Indian English. */
+    private fun localeFor(targetLang: String): Locale = when (targetLang) {
+        "en" -> Locale("en", "IN")
+        "bn" -> Locale("bn", "BD")
+        "hi" -> Locale("hi", "IN")
+        "ur" -> Locale("ur", "PK")
+        "es" -> Locale("es", "ES")
+        "ar" -> Locale("ar", "SA")
+        "fr" -> Locale("fr", "FR")
+        "de" -> Locale("de", "DE")
+        "pt" -> Locale("pt", "BR")
+        "ru" -> Locale("ru", "RU")
+        "zh" -> Locale("zh", "CN")
+        "ja" -> Locale("ja", "JP")
+        else -> Locale.forLanguageTag(targetLang)
+    }
+
     /**
      * Warm the TTS engine for [targetLang] ahead of time (picker open /
      * language chosen) so the first translated clip speaks without the
@@ -166,7 +199,7 @@ object VoiceTranslateEngine {
             tts = TextToSpeech(context.applicationContext) { status ->
                 try {
                     if (status == TextToSpeech.SUCCESS) {
-                        tts.setLanguage(Locale.forLanguageTag(targetLang))
+                        tts.setLanguage(localeFor(targetLang))
                     }
                 } catch (_: Throwable) {
                     // warm-up only; real speak path re-checks everything
@@ -209,23 +242,42 @@ object VoiceTranslateEngine {
         }
         warmTts(appContext, targetLang)
         executor.execute {
-            // Pitch estimate locally (parallel-safe, best effort) while
-            // the server does STT + translation.
+            // Pitch estimate and the server request run IN PARALLEL:
+            // waiting for the clip download + pitch first added seconds
+            // before the server even started (the 6-7s delay).
+            val pitchFuture = java.util.concurrent.Executors.newSingleThreadExecutor()
+                .submit<Triple<Float?, Float, Float>> {
+                    var pitch: Float? = null
+                    var duration = 0f
+                    var energy = 0f
+                    try {
+                        val bytes = downloadClip(audioUrl)
+                        if (bytes != null) {
+                            val decoded = decodeWavToMono(bytes)
+                            if (decoded != null) {
+                                val pcm16k = resampleTo16k(decoded.first, decoded.second)
+                                duration = pcm16k.size / 16000f
+                                if (pcm16k.size >= 1600) {
+                                    pitch = estimatePitchHz(pcm16k)
+                                    var sum = 0.0
+                                    for (v in pcm16k) sum += v.toDouble() * v.toDouble()
+                                    energy = kotlin.math.sqrt(sum / pcm16k.size).toFloat()
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) { /* pitch is best-effort only */ }
+                    Triple(pitch, duration, energy)
+                }
+            val server = requestServerTranslation(audioUrl, targetLang)
             var pitchHz: Float? = null
             var durationSec = 0f
+            var energyRms = 0f
             try {
-                val bytes = downloadClip(audioUrl)
-                if (bytes != null) {
-                    val decoded = decodeWavToMono(bytes)
-                    if (decoded != null) {
-                        val pcm16k = resampleTo16k(decoded.first, decoded.second)
-                        durationSec = pcm16k.size / 16000f
-                        if (pcm16k.size >= 1600) pitchHz = estimatePitchHz(pcm16k)
-                    }
-                }
-            } catch (_: Throwable) { /* pitch is best-effort only */ }
-
-            val server = requestServerTranslation(audioUrl, targetLang)
+                val pd = pitchFuture.get(3, java.util.concurrent.TimeUnit.SECONDS)
+                pitchHz = pd.first
+                durationSec = pd.second
+                energyRms = pd.third
+            } catch (_: Throwable) { /* server result still speaks */ }
             if (server == null) {
                 return@execute finish(Result(false, reason = "server-unavailable"))
             }
@@ -244,7 +296,7 @@ object VoiceTranslateEngine {
             val pace = if (durationSec > 0.5f) (words / durationSec * 60f) / 150f else 1f
             mainHandler.post {
                 speak(
-                    appContext, translated, targetLang, pitchHz, pace,
+                    appContext, translated, targetLang, pitchHz, pace, energyRms,
                     onTts = { tts = it },
                     onDone = { spoken, ttsReason ->
                         finish(
@@ -462,7 +514,8 @@ object VoiceTranslateEngine {
         }
         if (estimates.isEmpty()) return null
         estimates.sort()
-        return estimates[estimates.size / 2]
+        // Lower quartile: resists octave-doubling of deep male voices.
+        return estimates[(estimates.size / 4).coerceAtMost(estimates.size - 1)]
     }
 
     private data class VoiceMatch(val pitch: Float, val rate: Float, val female: Boolean?)
@@ -471,9 +524,16 @@ object VoiceTranslateEngine {
         var female: Boolean? = null
         var pitch = 1.0f
         if (pitchHz != null && pitchHz in 60f..400f) {
-            female = pitchHz >= 165f
+            // Male ~85-155Hz, female ~165-255Hz. Autocorrelation can
+            // double a deep male voice into the female band; the
+            // estimate uses the lower quartile to resist that.
+            female = pitchHz >= 160f
             val reference = if (female) 200f else 120f
-            pitch = (pitchHz / reference).coerceIn(0.7f, 1.4f)
+            pitch = (pitchHz / reference).coerceIn(0.75f, 1.3f)
+            // Gender nudge: male reads lower, female reads higher,
+            // even when the device only has a neutral voice.
+            pitch = if (female) (pitch * 1.08f).coerceAtMost(1.4f)
+                    else (pitch * 0.88f).coerceAtLeast(0.7f)
         }
         val rate = pace.coerceIn(0.85f, 1.2f)
         return VoiceMatch(pitch, rate, female)
@@ -501,10 +561,35 @@ object VoiceTranslateEngine {
         targetLang: String,
         pitchHz: Float?,
         pace: Float,
+        energyRms: Float = 0f,
         onTts: (TextToSpeech) -> Unit,
         onDone: (Boolean, String?) -> Unit
     ) {
-        val match = voiceMatch(pitchHz, pace)
+        val baseMatch = voiceMatch(pitchHz, pace)
+        // Tone/emotion prosody: loud+fast (angry/urgent/excited/happy)
+        // speaks faster, higher, full volume; quiet+slow (sad/calm)
+        // speaks slower, lower, softer. TTS cannot truly act emotion —
+        // this carries the energy of the sender as far as it allows.
+        val loud = energyRms > 4500f
+        val quiet = energyRms in 1f..1500f
+        val tonePitch = when {
+            loud -> (baseMatch.pitch * 1.12f).coerceAtMost(1.5f)
+            quiet -> (baseMatch.pitch * 0.9f).coerceAtLeast(0.65f)
+            else -> baseMatch.pitch
+        }
+        val toneRate = when {
+            loud -> (baseMatch.rate * 1.15f).coerceAtMost(1.35f)
+            quiet -> (baseMatch.rate * 0.88f).coerceAtLeast(0.75f)
+            else -> baseMatch.rate
+        }
+        val toneVolume = if (quiet) 0.85f else 1.0f
+        val pref = voicePref(context)
+        val prefFemale = when {
+            pref.startsWith("female") -> true
+            pref.startsWith("male") -> false
+            else -> baseMatch.female
+        }
+        val match = VoiceMatch(tonePitch, toneRate, prefFemale)
         val settled = AtomicBoolean(false)
         fun done(ok: Boolean, reason: String? = null) {
             if (settled.compareAndSet(false, true)) onDone(ok, reason)
@@ -516,31 +601,62 @@ object VoiceTranslateEngine {
                 return@TextToSpeech
             }
             try {
-                val locale = Locale.forLanguageTag(targetLang)
-                val langResult = tts.setLanguage(locale)
+                val locale = if (pref.endsWith("-bd") && targetLang == "en") {
+                    Locale("en", "BD")
+                } else localeFor(targetLang)
+                var langResult = tts.setLanguage(locale)
+                if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+                    langResult == TextToSpeech.LANG_NOT_SUPPORTED
+                ) {
+                    // Accent pack missing: fall back to the plain language.
+                    langResult = tts.setLanguage(Locale.forLanguageTag(targetLang))
+                }
                 if (langResult == TextToSpeech.LANG_MISSING_DATA ||
                     langResult == TextToSpeech.LANG_NOT_SUPPORTED
                 ) {
                     done(false, "tts-voice-missing")
                     return@TextToSpeech
                 }
-                // Gender auto-select by voice-name heuristic.
+                // Gender-matched voice: sender male -> male voice,
+                // female -> female voice, in the native accent
+                // (en-IN for English). Google TTS marks gender in the
+                // voice name/features ("#male", "#female", -x-.. codes);
+                // score every voice instead of first-match, prefer the
+                // exact accent locale, then any same-language voice.
                 val female = match.female
                 if (female != null) {
-                    val candidates = tts.voices?.filter {
-                        it.locale?.language == locale.language && !it.isNetworkConnectionRequired
+                    val all = tts.voices?.filter {
+                        it.locale?.language == locale.language
                     }.orEmpty()
-                    val wanted = if (female) {
-                        listOf("female", "-f-", "_f_", "woman", "zira", "samantha")
-                    } else {
-                        listOf("male", "-m-", "_m_", "man", "david", "daniel")
+                    fun genderScore(name: String, features: Set<String>?): Int {
+                        val n = name.lowercase(Locale.ROOT)
+                        val f = features?.joinToString(" ")?.lowercase(Locale.ROOT) ?: ""
+                        val hay = "$n $f"
+                        var score = 0
+                        if (female) {
+                            if ("female" in hay || "#f" in hay) score += 4
+                            if ("male" in hay && "female" !in hay) score -= 4
+                        } else {
+                            if (("male" in hay && "female" !in hay) || "#m" in hay) score += 4
+                            if ("female" in hay) score -= 4
+                        }
+                        return score
                     }
-                    val avoid = if (female) listOf("male") else listOf("female")
-                    val picked = candidates.firstOrNull { voice ->
-                        val name = voice.name.lowercase(Locale.ROOT)
-                        wanted.any { name.contains(it) } && avoid.none { name.contains(it) }
+                    val picked = all.maxByOrNull { voice ->
+                        var score = genderScore(voice.name, voice.features)
+                        if (voice.locale?.country == locale.country) score += 3
+                        if (!voice.isNetworkConnectionRequired) score += 1
+                        if (voice.quality >= android.speech.tts.Voice.QUALITY_HIGH) score += 1
+                        score
                     }
-                    if (picked != null) tts.voice = picked
+                    if (picked != null && genderScore(picked.name, picked.features) > 0) {
+                        tts.voice = picked
+                    } else if (picked != null && picked.locale?.country == locale.country) {
+                        // No gender-marked voice: at least keep the accent.
+                        tts.voice = picked
+                    }
+                    // Pitch nudge so gender reads even on a neutral voice.
+                    // (applied below via match.pitch)
                 }
                 tts.setAudioAttributes(
                     AudioAttributes.Builder()
@@ -558,7 +674,7 @@ object VoiceTranslateEngine {
                     override fun onError(utteranceId: String?, errorCode: Int) = done(false)
                 })
                 val params = Bundle().apply {
-                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, toneVolume)
                 }
                 val speakResult = tts.speak(
                     text, TextToSpeech.QUEUE_FLUSH, params, "voicebeam-translate"

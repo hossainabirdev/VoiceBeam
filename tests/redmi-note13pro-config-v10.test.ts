@@ -23,7 +23,7 @@ test('closed-app presentation: full-screen intent + call category, no fake ack',
   assert.match(fgs, /floorFraction/); // never silent at zero media volume
   assert.match(fgs, /AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE/);
 });
-test('version surfaces 0.1.15', () => {
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.15'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.15'/);
+test('version surfaces 0.1.16', () => {
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.16'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.16'/);
 });

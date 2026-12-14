@@ -114,7 +114,7 @@ test('voice matching clamps (server STT, native TTS match)', () => {
   assert.equal(voiceMatchFromSender(120, 0.1).rate, 0.85);
 });
 
-test('globe + anchored popup in inbox friend card, NOT Settings', () => {
+test('globe + anchored popup in inbox friend card, Settings toggle controls visibility', () => {
   const inbox = read('src/components/ContactInboxPanel.tsx');
   assert.match(inbox, /Globe/);
   assert.match(inbox, /min-h-\[44px\] min-w-\[44px\][\s\S]{0,400}Globe|Globe[\s\S]{0,200}translateCode/);
@@ -130,7 +130,7 @@ test('globe + anchored popup in inbox friend card, NOT Settings', () => {
   assert.ok(inbox.indexOf('<Bell') < inbox.indexOf('<Globe'));
   assert.ok(inbox.indexOf('<Globe') < inbox.indexOf('<ShieldAlert'));
   const settings = read('src/components/SettingsModal.tsx');
-  assert.doesNotMatch(settings, /voiceTranslate|TRANSLATE_LANGUAGES|Globe/);
+  assert.match(settings, /Show translate globe button/); // v18 Settings toggle, default OFF
 });
 
 test('web coordinator + bridge: translate race, original fallback, manual untouched', () => {
@@ -183,12 +183,12 @@ test('plugin + FGS wiring: clear on load, prefs+preload, spoken/fallback paths',
   assert.match(fgs, /playbackGen\.get\(\) != myGen/); // generation guard
 });
 
-test('apply-native: ML Kit removed (server translate) + version 0.1.15 + README row', () => {
+test('apply-native: ML Kit removed (server translate) + version 0.1.16 + README row', () => {
   const apply = read('scripts/apply-native.mjs');
   assert.doesNotMatch(apply, /implementation 'com\.google\.mlkit:translate:/);
   assert.match(apply, /ML Kit deps removed/);
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.15'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.15'/);
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.16'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.16'/);
   const readme = read('README.md');
   assert.match(readme, /AI voice translate/);
   assert.match(readme, /12 top languages/);

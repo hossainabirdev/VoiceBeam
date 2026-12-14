@@ -28,9 +28,9 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const read = (p: string) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 const KT = 'native/android/app/src/main/java/dev/hossainabir/voicebeam';
 
-test('v12 globe is native-APK only: hidden on web/PWA/desktop, no gap', () => {
+test('v12 globe all platforms since v18 server translate', () => {
   assert.equal(shouldShowTranslateButton(true), true);
-  assert.equal(shouldShowTranslateButton(false), false);
+  assert.equal(shouldShowTranslateButton(false), true); // v18: PWA/web too
   const inbox = read('src/components/ContactInboxPanel.tsx');
   assert.match(inbox, /shouldShowTranslateButton\(isNativeCapacitor\(\)\)/);
   // Globe block is conditionally rendered, not CSS-hidden (no layout gap).
@@ -39,7 +39,7 @@ test('v12 globe is native-APK only: hidden on web/PWA/desktop, no gap', () => {
   assert.doesNotMatch(inbox, /showTranslateButton \? '' : 'hidden'/);
 });
 
-test('v12 language search filters by name, native name and code', () => {
+test('v12 language list (search box removed in v18, scroll list)', () => {
   assert.equal(filterTranslateLanguages('').length, TRANSLATE_LANGUAGES.length);
   assert.equal(filterTranslateLanguages('  ').length, TRANSLATE_LANGUAGES.length);
   assert.deepEqual(filterTranslateLanguages('bang').map((l) => l.code), ['bn']);
@@ -48,14 +48,14 @@ test('v12 language search filters by name, native name and code', () => {
   assert.ok(filterTranslateLanguages('SPAN').some((l) => l.code === 'es'));
   assert.equal(filterTranslateLanguages('zzzz').length, 0);
   const inbox = read('src/components/ContactInboxPanel.tsx');
-  assert.match(inbox, /placeholder="Search language…"/);
-  assert.match(inbox, /filterTranslateLanguages\(translateSearch\)/);
+  assert.doesNotMatch(inbox, /Search language/);
+  assert.match(inbox, /TRANSLATE_LANGUAGES\.map/);
+  assert.match(inbox, /overscroll-contain/);
   // Off stays pinned above the scrollable filtered list.
   assert.ok(
     inbox.indexOf('Off — original voice') <
-      inbox.indexOf('filterTranslateLanguages(translateSearch).map')
+      inbox.indexOf('TRANSLATE_LANGUAGES.map')
   );
-  assert.match(inbox, /No language matches/);
 });
 
 test('v12 server reasons: failure messages visible, no silent fallback', () => {
@@ -128,10 +128,10 @@ test('v12 original replay affordance + README claim-fit + version', () => {
   assert.match(row, /Play original voice from \$\{message\.senderName\}/);
   assert.match(row, /title=\{isPlaying \? 'Stop' : 'Play original voice'\}/);
   const readme = read('README.md');
-  assert.match(readme, /Android app only \(the globe button is hidden on web\/PWA\/desktop\)/);
-  assert.match(readme, /search and pick from 12 top languages/);
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.15'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.15'/);
+  assert.match(readme, /Android app, PWA and web/);
+  assert.match(readme, /pick from 12 top languages/);
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.16'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.16'/);
 });
 
 /* © Md. Abir Hossain — VoiceBeam — VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e — do not remove */

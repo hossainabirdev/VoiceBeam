@@ -42,7 +42,7 @@ test('v16 failure reasons are user-visible, original plays', () => {
   assert.match(translateFailureMessage('same-language', 'bn', 'bn'), /already in বাংলা/);
 });
 
-test('v16 version 0.1.15 surfaces', () => {
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.15'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.15'/);
+test('v16 version 0.1.16 surfaces', () => {
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.16'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.16'/);
 });

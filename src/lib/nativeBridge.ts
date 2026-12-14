@@ -54,6 +54,7 @@ export interface VoiceBeamNativePlugin {
    *  playback can translate; the web UI still starts OFF on open and
    *  clears this mirror on inbox mount / turning translate off. */
   setTranslatePrefs(options: { prefs: TranslatePrefs }): Promise<void>;
+  setTranslateVoicePref?(options: { pref: string }): Promise<void>;
   /** Warm ML Kit model + TTS engine for a target language (best effort). */
   preloadTranslate(options: { targetLang: string }): Promise<{ ready?: boolean }> ;
   /** Both pack statuses for the picker: ML Kit translation model +
@@ -100,6 +101,12 @@ export async function syncNativeTranslatePrefs(prefs: TranslatePrefs): Promise<v
   } catch {
     // older APK without voice translate — original voice always plays
   }
+}
+
+/** Preferred translate voice to native (no-op web/older APK). */
+export async function syncNativeTranslateVoicePref(pref: string): Promise<void> {
+  if (!isNativeCapacitor()) return;
+  try { await VoiceBeamNative.setTranslateVoicePref?.({ pref }); } catch { /* older APK */ }
 }
 
 /** Warm model + TTS early (picker open / language chosen); no-op on web. */

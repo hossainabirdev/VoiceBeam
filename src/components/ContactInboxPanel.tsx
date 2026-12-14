@@ -48,7 +48,7 @@ import {
 } from 'lucide-react';
 import { ToggleSwitch } from './ToggleSwitch';
 import {
-  filterTranslateLanguages,
+  TRANSLATE_LANGUAGES,
   shouldShowTranslateButton,
   loadLastTranslatePick,
   loadTranslatePrefs,
@@ -58,6 +58,8 @@ import {
   translateLanguageLabel,
   withTranslateChoice,
   type TranslatePrefs,
+  isTranslateGlobeVisible,
+  subscribeTranslateGlobe,
 } from '../lib/voiceTranslate';
 import {
   isNativeCapacitor,
@@ -256,7 +258,6 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
     loadTranslatePrefs()
   );
   const [translatePickerId, setTranslatePickerId] = useState<string | null>(null);
-  const [translateSearch, setTranslateSearch] = useState('');
   // Language-pack download state for smooth picker feedback:
   // downloading (spinner + progress bar) -> ready (check) / failed.
   const [translateDownload, setTranslateDownload] = useState<{
@@ -264,11 +265,16 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
     code: string;
     status: 'downloading' | 'ready' | 'failed';
   } | null>(null);
-  // Translate is native-APK only: on PWA/web/desktop the globe button is
-  // not rendered at all (no layout gap beside bell/shield).
-  const [showTranslateButton] = useState(() =>
+  // Translate globe on all platforms (server-side); Settings toggle
+  // (default OFF) controls visibility in every friend card.
+  const [translateNative] = useState(() =>
     shouldShowTranslateButton(isNativeCapacitor())
   );
+  // Globe visibility from Settings toggle: default OFF (auto-off on
+  // app open), ON shows the globe in every friend card.
+  const [globeVisible, setGlobeVisible] = useState(isTranslateGlobeVisible());
+  useEffect(() => subscribeTranslateGlobe(setGlobeVisible), []);
+  const showTranslateButton = translateNative && globeVisible;
   const [lastTranslatePick, setLastTranslatePick] = useState<string | null>(() =>
     loadLastTranslatePick()
   );
@@ -282,7 +288,6 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
   }, []);
   const closeTranslatePicker = (friendId?: string) => {
     setTranslatePickerId(null);
-    setTranslateSearch('');
     if (friendId) {
       document.getElementById(`vb-translate-btn-${friendId}`)?.focus();
     }
@@ -292,7 +297,6 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
       closeTranslatePicker(friendId);
       return;
     }
-    setTranslateSearch('');
     setTranslatePickerId(friendId);
     // Warm the TTS voice for the likely choice; translation itself
     // runs on the server (Workers AI), no packs to download.
@@ -1407,15 +1411,6 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                             <p className="px-2 py-1 text-[11px] font-bold text-zinc-500 dark:text-zinc-400">
                               Hear @{u.userId} in… (this session only)
                             </p>
-                            <input
-                              type="search"
-                              value={translateSearch}
-                              onChange={(e) => setTranslateSearch(e.target.value)}
-                              placeholder="Search language…"
-                              aria-label="Search language"
-                              autoFocus
-                              className="mb-1 w-full min-h-[40px] rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 px-2.5 text-xs text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 focus:border-orange-500 focus:outline-none"
-                            />
                             <button
                               type="button"
                               role="option"
@@ -1430,19 +1425,14 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                               <span className="flex-1">Off — original voice</span>
                               {!translateCode && <Check className="w-4 h-4 shrink-0" />}
                             </button>
-                            <div className="max-h-64 overflow-y-auto">
-                            {filterTranslateLanguages(translateSearch).length === 0 && (
-                              <p className="px-2.5 py-2 text-xs text-zinc-500 dark:text-zinc-400">
-                                No language matches “{translateSearch.trim()}”
-                              </p>
-                            )}
-                            {filterTranslateLanguages(translateSearch).map((lang) => (
+                            <div className="max-h-64 overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch]">
+                            {TRANSLATE_LANGUAGES.map((lang) => (
                               <button
                                 key={lang.code}
                                 type="button"
                                 role="option"
                                 ref={
-                                  translateCode === lang.code && !translateSearch
+                                  translateCode === lang.code
                                     ? (el) => el?.scrollIntoView({ block: 'nearest' })
                                     : undefined
                                 }
