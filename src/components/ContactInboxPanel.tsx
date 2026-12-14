@@ -29,6 +29,7 @@ import {
   Flag,
   Globe,
   Hash,
+  Loader2,
   LogOut,
   MessageSquare,
   Mic,
@@ -256,6 +257,13 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
   );
   const [translatePickerId, setTranslatePickerId] = useState<string | null>(null);
   const [translateSearch, setTranslateSearch] = useState('');
+  // Language-pack download state for smooth picker feedback:
+  // downloading (spinner + progress bar) -> ready (check) / failed.
+  const [translateDownload, setTranslateDownload] = useState<{
+    friendId: string;
+    code: string;
+    status: 'downloading' | 'ready' | 'failed';
+  } | null>(null);
   // Translate is native-APK only: on PWA/web/desktop the globe button is
   // not rendered at all (no layout gap beside bell/shield).
   const [showTranslateButton] = useState(() =>
@@ -292,17 +300,34 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
     setTranslatePrefs(next);
     setSessionTranslatePrefs(next);
     void syncNativeTranslatePrefs(next);
-    if (code) {
-      saveLastTranslatePick(code);
-      setLastTranslatePick(code);
-      void preloadNativeTranslate(code);
-    }
     try {
       navigator.vibrate?.(code ? 20 : 10);
     } catch {
       // haptics are best-effort only
     }
-    closeTranslatePicker(friendId);
+    if (!code) {
+      setTranslateDownload(null);
+      closeTranslatePicker(friendId);
+      return;
+    }
+    saveLastTranslatePick(code);
+    setLastTranslatePick(code);
+    // Keep the picker open with honest progress while the on-demand
+    // language pack downloads, then close smoothly when ready.
+    setTranslateDownload({ friendId, code, status: 'downloading' });
+    void preloadNativeTranslate(code).then((ready) => {
+      setTranslateDownload((cur) =>
+        cur && cur.friendId === friendId && cur.code === code
+          ? { ...cur, status: ready ? 'ready' : 'failed' }
+          : cur
+      );
+      window.setTimeout(() => {
+        setTranslateDownload((cur) =>
+          cur && cur.friendId === friendId ? null : cur
+        );
+        closeTranslatePicker(friendId);
+      }, ready ? 650 : 1400);
+    });
   };
   const [muteBusyId, setMuteBusyId] = useState<string | null>(null);
   const [confirmLeaveCode, setConfirmLeaveCode] = useState<string | null>(null);
@@ -1440,6 +1465,43 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                               </button>
                             ))}
                             </div>
+                            {translateDownload &&
+                              translateDownload.friendId === u.userId && (
+                                <div
+                                  role="status"
+                                  aria-live="polite"
+                                  className="mt-1 rounded-xl bg-zinc-50 dark:bg-zinc-900 px-2.5 py-2"
+                                >
+                                  <p className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">
+                                    {translateDownload.status === 'downloading' && (
+                                      <>
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-500" />
+                                        Downloading language pack…
+                                      </>
+                                    )}
+                                    {translateDownload.status === 'ready' && (
+                                      <>
+                                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                        Ready — works offline now
+                                      </>
+                                    )}
+                                    {translateDownload.status === 'failed' && (
+                                      <>Download failed — original voice will play</>
+                                    )}
+                                  </p>
+                                  <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                                    <div
+                                      className={`h-full rounded-full transition-all duration-500 ${
+                                        translateDownload.status === 'ready'
+                                          ? 'w-full bg-emerald-500'
+                                          : translateDownload.status === 'failed'
+                                            ? 'w-full bg-red-400'
+                                            : 'w-2/3 animate-pulse bg-orange-500'
+                                      }`}
+                                    />
+                                  </div>
+                                </div>
+                              )}
                           </div>
                         </>
                       )}

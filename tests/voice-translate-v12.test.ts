@@ -81,7 +81,7 @@ test('v12 native: preload+TTS warm, uncertain ID and unchanged guards', () => {
   const engine = read(`${KT}/VoiceTranslateEngine.kt`);
   assert.match(engine, /MIN_CONFIDENCE = 0\.55f/);
   assert.match(engine, /fun warmTts\(context: Context, targetLang: String\)/);
-  assert.match(engine, /fun preload\(context: Context, targetLang: String\)/);
+  assert.match(engine, /fun preload\(context: Context, targetLang: String, onReady:/);
   assert.match(engine, /val ambiguous =/);
   assert.match(engine, /identifyPossibleLanguages\(text\)/);
   assert.match(engine, /uncertainId/);
@@ -92,7 +92,7 @@ test('v12 native: preload+TTS warm, uncertain ID and unchanged guards', () => {
   const bridge = read('src/lib/nativeBridge.ts');
   assert.match(bridge, /preloadTranslate\(options: \{ targetLang: string \}\)/);
   assert.match(bridge, /export async function preloadNativeTranslate/);
-  assert.match(bridge, /if \(!isNativeCapacitor\(\) \|\| !targetLang\) return;/);
+  assert.match(bridge, /if \(!isNativeCapacitor\(\) \|\| !targetLang\) return false;/);
 });
 
 test('v12 picker UX: preload on open/choose, escape, scroll-selected, haptic, badge', () => {
@@ -155,9 +155,9 @@ test('v12 original replay affordance + README claim-fit + version', () => {
   assert.match(row, /title=\{isPlaying \? 'Stop' : 'Play original voice'\}/);
   const readme = read('README.md');
   assert.match(readme, /Android app only \(the globe button is hidden on web\/PWA\/desktop\)/);
-  assert.match(readme, /search and pick from 50\+ languages/);
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.12'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.12'/);
+  assert.match(readme, /search and pick from 12 top languages/);
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.13'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.13'/);
 });
 
 /* © Md. Abir Hossain — VoiceBeam — VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e — do not remove */

@@ -47,15 +47,15 @@ const directClip = {
   kind: 'voice',
 };
 
-test('languages: 50+, first five en/bn/es/hi/ur, native names, unique codes', () => {
-  assert.ok(TRANSLATE_LANGUAGES.length >= 50, String(TRANSLATE_LANGUAGES.length));
+test('languages: top 12 only, first five en/bn/es/hi/ur, native names, unique codes', () => {
+  assert.equal(TRANSLATE_LANGUAGES.length, 12);
   assert.deepEqual(
     TRANSLATE_LANGUAGES.slice(0, 5).map((l) => l.code),
     ['en', 'bn', 'es', 'hi', 'ur']
   );
   const codes = TRANSLATE_LANGUAGES.map((l) => l.code);
   assert.equal(new Set(codes).size, codes.length);
-  for (const code of ['ar','fr','de','zh','ja','ko','tr','id','ta','te','uk','cy']) {
+  for (const code of ['ar','fr','de','pt','ru','zh','ja']) {
     assert.ok(codes.includes(code), code);
   }
   for (const lang of TRANSLATE_LANGUAGES) {
@@ -166,7 +166,7 @@ test('native engine: on-device, in-memory prefs only, hard cap, fallbacks', () =
   const engine = read(`${KT}/VoiceTranslateEngine.kt`);
   assert.doesNotMatch(engine, /getSharedPreferences/);
   assert.match(engine, /clearSessionPrefs\(\)/);
-  assert.match(engine, /fun preloadModels\(targetLang: String\)/);
+  assert.match(engine, /fun preloadModels\(targetLang: String, onReady:/);
   assert.match(engine, /listOf\("en", "bn", "es", "hi", "ur", "ar"\)/);
   assert.match(engine, /fmt=adpcm/);
   assert.match(engine, /CookieManager\.getInstance\(\)\.getCookie/);
@@ -180,7 +180,7 @@ test('native engine: on-device, in-memory prefs only, hard cap, fallbacks', () =
   assert.match(engine, /ENCODING_PCM_16BIT/);
   assert.match(engine, /0\.6s silence/);
   assert.match(engine, /EXTRA_ENABLE_LANGUAGE_DETECTION/);
-  for (const tag of ['bn-BD','en-US','es-ES','hi-IN','ur-PK','ar-SA','id-ID']) {
+  for (const tag of ['bn-BD','en-US','es-ES','hi-IN','ur-PK','ar-SA','fr-FR','de-DE','pt-BR','ru-RU','zh-CN','ja-JP']) {
     assert.ok(engine.includes(`"${tag}"`), tag);
   }
   assert.match(engine, /MIN_CONFIDENCE = 0\.55f/);
@@ -216,16 +216,16 @@ test('plugin + FGS wiring: clear on load, prefs+preload, spoken/fallback paths',
   assert.match(fgs, /playbackGen\.get\(\) != myGen/); // generation guard
 });
 
-test('apply-native ML Kit deps + version 0.1.12 + README row', () => {
+test('apply-native ML Kit deps + version 0.1.13 + README row', () => {
   const apply = read('scripts/apply-native.mjs');
   assert.match(apply, /com\.google\.mlkit:translate:17\.0\.3/);
-  assert.match(apply, /com\.google\.mlkit:language-id:17\.0\.6/);
+  assert.match(apply, /play-services-mlkit-language-id:17\.0\.0/);
   assert.match(apply, /capacitor-android/);
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.12'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.12'/);
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.13'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.13'/);
   const readme = read('README.md');
   assert.match(readme, /AI voice translate/);
-  assert.match(readme, /50\+ languages/);
+  assert.match(readme, /12 top languages/);
   assert.match(readme, /on-device/);
   assert.match(readme, /Default OFF and auto-off/);
   assert.match(readme, /original voice stays replayable/);

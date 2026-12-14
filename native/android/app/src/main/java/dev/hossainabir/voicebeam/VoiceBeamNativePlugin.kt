@@ -353,10 +353,15 @@ class VoiceBeamNativePlugin : Plugin() {
     @PluginMethod
     fun preloadTranslate(call: PluginCall) {
         val targetLang = call.getString("targetLang") ?: ""
-        if (targetLang.isNotBlank()) {
-            VoiceTranslateEngine.preload(context, targetLang)
+        if (targetLang.isBlank()) {
+            call.resolve(JSObject().put("ready", false))
+            return
         }
-        call.resolve()
+        // Resolves when the on-demand language pack is present (or
+        // failed) so the UI can show downloading -> ready honestly.
+        VoiceTranslateEngine.preload(context, targetLang) { ready ->
+            call.resolve(JSObject().put("ready", ready))
+        }
     }
 
     @PluginMethod

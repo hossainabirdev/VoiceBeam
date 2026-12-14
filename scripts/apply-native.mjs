@@ -59,11 +59,19 @@ if (fs.existsSync(androidTarget)) {
     }
     // Voice translate engine (VoiceTranslateEngine.kt) uses ML Kit
     // on-device translation + language identification — free, no API
-    // keys. Inject both deps after the capacitor-android line.
+    // keys. SLIM: language-id is the UNBUNDLED Play Services variant
+    // (model downloads on demand, not in the APK); translate models
+    // are likewise on-demand downloads, never bundled. The translate
+    // native library is the size driver, so abiFilters below keep
+    // only real-phone ABIs (arm64 + armv7, no x86 emulator libs).
     let gradleText = fs.readFileSync(appBuildGradle, 'utf8');
+    // Remove the old bundled language-id dep if a previous run added it.
+    gradleText = gradleText.replace(
+      /\n\s*implementation 'com\.google\.mlkit:language-id:[^']*'/g, '');
+    fs.writeFileSync(appBuildGradle, gradleText);
     const mlkitDeps = [
       "    implementation 'com.google.mlkit:translate:17.0.3'",
-      "    implementation 'com.google.mlkit:language-id:17.0.6'",
+      "    implementation 'com.google.android.gms:play-services-mlkit-language-id:17.0.0'",
     ];
     const missing = mlkitDeps.filter((d) => !gradleText.includes(d.split("'")[1]));
     if (missing.length > 0) {
@@ -97,6 +105,18 @@ if (fs.existsSync(androidTarget)) {
       console.log(`Stamped APK version ${versionName} (${versionCode}) from worker LATEST_APK_VERSION.`);
     } else {
       console.log('WARNING: LATEST_APK_VERSION not found in worker/index.ts; APK version NOT stamped.');
+    }
+    if (!gradle.includes('abiFilters')) {
+      gradle = gradle.replace(
+        /(defaultConfig\s*\{)/,
+        '$1\n        // Slim APK: real-phone ABIs only (ML Kit native lib per ABI is large)\n        ndk { abiFilters "arm64-v8a", "armeabi-v7a" }'
+      );
+    }
+    if (!gradle.includes('useLegacyPackaging')) {
+      gradle = gradle.replace(
+        /(defaultConfig\s*\{)/,
+        '$1\n        packagingOptions { jniLibs { useLegacyPackaging = true } }'
+      );
     }
     if (!gradle.includes('resConfigs')) {
       gradle = gradle.replace(

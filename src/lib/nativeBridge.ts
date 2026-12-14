@@ -53,7 +53,7 @@ export interface VoiceBeamNativePlugin {
    *  Native keeps them in memory only; cleared on plugin load (auto-off). */
   setTranslatePrefs(options: { prefs: TranslatePrefs }): Promise<void>;
   /** Warm ML Kit model + TTS engine for a target language (best effort). */
-  preloadTranslate(options: { targetLang: string }): Promise<void>;
+  preloadTranslate(options: { targetLang: string }): Promise<{ ready?: boolean }> ;
   /** On-device transcribe -> translate -> speak. spoken=false means the
    *  caller must play the original voice instead. */
   translateAndSpeak(options: {
@@ -97,12 +97,16 @@ export async function syncNativeTranslatePrefs(prefs: TranslatePrefs): Promise<v
 }
 
 /** Warm model + TTS early (picker open / language chosen); no-op on web. */
-export async function preloadNativeTranslate(targetLang: string | null): Promise<void> {
-  if (!isNativeCapacitor() || !targetLang) return;
+export async function preloadNativeTranslate(
+  targetLang: string | null
+): Promise<boolean> {
+  if (!isNativeCapacitor() || !targetLang) return false;
   try {
-    await VoiceBeamNative.preloadTranslate({ targetLang });
+    const res = await VoiceBeamNative.preloadTranslate({ targetLang });
+    return res?.ready === true;
   } catch {
     // older APK without preload — translate-time download still works
+    return false;
   }
 }
 

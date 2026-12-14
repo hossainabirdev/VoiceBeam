@@ -173,6 +173,18 @@ jobs:
             echo "- Commit: ${{ github.sha }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # APK SIZE GATE: v0.1.12 shipped 71.9 MB (ML Kit native libs for
+      # 4 ABIs + bundled language-id model). Slim build must stay
+      # under 20 MB or the run fails loudly instead of shipping fat.
+      - name: APK size gate (max 20 MB)
+        run: |
+          size=$(stat -c%s android/app/build/outputs/apk/release/VoiceBeam.apk)
+          echo "VoiceBeam.apk size: $size bytes"
+          if [ "$size" -gt 20971520 ]; then
+            echo "::error::APK too large: $size bytes (>20 MB). Check ML Kit deps/ABI filters in scripts/apply-native.mjs."
+            exit 1
+          fi
+
       - name: Upload APK
         uses: actions/upload-artifact@v6
         with:

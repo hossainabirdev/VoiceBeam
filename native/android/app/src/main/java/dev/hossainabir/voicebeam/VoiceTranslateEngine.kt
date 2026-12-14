@@ -74,7 +74,7 @@ object VoiceTranslateEngine {
     private val PRELOAD_SOURCES = listOf("en", "bn", "es", "hi", "ur", "ar")
     private val DETECTION_ALLOWED = arrayListOf(
         "bn-BD", "en-US", "es-ES", "hi-IN", "ur-PK", "ar-SA", "fr-FR",
-        "de-DE", "pt-BR", "ru-RU", "zh-CN", "ja-JP", "ko-KR", "tr-TR", "id-ID"
+        "de-DE", "pt-BR", "ru-RU", "zh-CN", "ja-JP"
     )
 
     @Volatile
@@ -103,16 +103,31 @@ object VoiceTranslateEngine {
     @Volatile
     private var lastPreloadAtMs: Long = 0L
 
-    /** Warm ML Kit models for the common source languages -> target. */
-    fun preloadModels(targetLang: String) {
+    /**
+     * Warm ML Kit models for the common source languages -> target.
+     * Models download ON DEMAND (never bundled in the APK). [onReady]
+     * reports true when every needed model is present, false if any
+     * download failed (translate then falls back to original voice).
+     */
+    fun preloadModels(targetLang: String, onReady: ((Boolean) -> Unit)? = null) {
+        val target = TranslateLanguage.fromLanguageTag(targetLang)
+        if (target == null) { onReady?.invoke(false); return }
         val now = System.currentTimeMillis()
-        if (lastPreloadTarget == targetLang && now - lastPreloadAtMs < 60_000L) return
+        if (onReady == null && lastPreloadTarget == targetLang &&
+            now - lastPreloadAtMs < 60_000L) return
         lastPreloadTarget = targetLang
         lastPreloadAtMs = now
-        val target = TranslateLanguage.fromLanguageTag(targetLang) ?: return
-        for (source in PRELOAD_SOURCES) {
-            if (source == targetLang) continue
-            val src = TranslateLanguage.fromLanguageTag(source) ?: continue
+        val sources = PRELOAD_SOURCES.filter { it != targetLang }
+        if (sources.isEmpty()) { onReady?.invoke(true); return }
+        val remaining = java.util.concurrent.atomic.AtomicInteger(sources.size)
+        val anyFail = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun done(ok: Boolean) {
+            if (!ok) anyFail.set(true)
+            if (remaining.decrementAndGet() == 0) onReady?.invoke(!anyFail.get())
+        }
+        for (source in sources) {
+            val src = TranslateLanguage.fromLanguageTag(source)
+            if (src == null) { done(false); continue }
             try {
                 val translator = Translation.getClient(
                     TranslatorOptions.Builder()
@@ -121,9 +136,12 @@ object VoiceTranslateEngine {
                         .build()
                 )
                 translator.downloadModelIfNeeded()
-                    .addOnCompleteListener { translator.close() }
+                    .addOnCompleteListener { task ->
+                        try { translator.close() } catch (_: Throwable) { }
+                        done(task.isSuccessful)
+                    }
             } catch (_: Throwable) {
-                // best effort; translate-time download is the fallback
+                done(false) // translate-time download is the fallback
             }
         }
     }
@@ -162,9 +180,9 @@ object VoiceTranslateEngine {
         }
     }
 
-    /** Preload ML Kit models and warm TTS for one target language. */
-    fun preload(context: Context, targetLang: String) {
-        preloadModels(targetLang)
+    /** Preload ML Kit models and warm TTS; [onReady] = models present. */
+    fun preload(context: Context, targetLang: String, onReady: ((Boolean) -> Unit)? = null) {
+        preloadModels(targetLang, onReady)
         warmTts(context, targetLang)
     }
 

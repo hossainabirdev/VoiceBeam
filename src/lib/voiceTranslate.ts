@@ -34,7 +34,7 @@ export interface TranslateLanguage {
   nativeName: string;
 }
 
-/** 50+ languages; the five most-used first, then the rest. */
+/** Top 12 languages only (slim APK); models download on demand. */
 export const TRANSLATE_LANGUAGES: TranslateLanguage[] = [
   { code: 'en', name: 'English', nativeName: 'English' },
   { code: 'bn', name: 'Bengali', nativeName: 'বাংলা' },
@@ -44,61 +44,10 @@ export const TRANSLATE_LANGUAGES: TranslateLanguage[] = [
   { code: 'ar', name: 'Arabic', nativeName: 'العربية' },
   { code: 'fr', name: 'French', nativeName: 'Français' },
   { code: 'de', name: 'German', nativeName: 'Deutsch' },
-  { code: 'it', name: 'Italian', nativeName: 'Italiano' },
   { code: 'pt', name: 'Portuguese', nativeName: 'Português' },
   { code: 'ru', name: 'Russian', nativeName: 'Русский' },
   { code: 'zh', name: 'Chinese', nativeName: '中文' },
   { code: 'ja', name: 'Japanese', nativeName: '日本語' },
-  { code: 'ko', name: 'Korean', nativeName: '한국어' },
-  { code: 'tr', name: 'Turkish', nativeName: 'Türkçe' },
-  { code: 'id', name: 'Indonesian', nativeName: 'Bahasa Indonesia' },
-  { code: 'ms', name: 'Malay', nativeName: 'Bahasa Melayu' },
-  { code: 'th', name: 'Thai', nativeName: 'ไทย' },
-  { code: 'vi', name: 'Vietnamese', nativeName: 'Tiếng Việt' },
-  { code: 'fa', name: 'Persian', nativeName: 'فارسی' },
-  { code: 'ta', name: 'Tamil', nativeName: 'தமிழ்' },
-  { code: 'te', name: 'Telugu', nativeName: 'తెలుగు' },
-  { code: 'mr', name: 'Marathi', nativeName: 'मराठी' },
-  { code: 'gu', name: 'Gujarati', nativeName: 'ગુજરાતી' },
-  { code: 'pa', name: 'Punjabi', nativeName: 'ਪੰਜਾਬੀ' },
-  { code: 'ne', name: 'Nepali', nativeName: 'नेपाली' },
-  { code: 'si', name: 'Sinhala', nativeName: 'සිංහල' },
-  { code: 'kn', name: 'Kannada', nativeName: 'ಕನ್ನಡ' },
-  { code: 'ml', name: 'Malayalam', nativeName: 'മലയാളം' },
-  { code: 'af', name: 'Afrikaans', nativeName: 'Afrikaans' },
-  { code: 'sq', name: 'Albanian', nativeName: 'Shqip' },
-  { code: 'be', name: 'Belarusian', nativeName: 'Беларуская' },
-  { code: 'bg', name: 'Bulgarian', nativeName: 'Български' },
-  { code: 'ca', name: 'Catalan', nativeName: 'Català' },
-  { code: 'hr', name: 'Croatian', nativeName: 'Hrvatski' },
-  { code: 'cs', name: 'Czech', nativeName: 'Čeština' },
-  { code: 'da', name: 'Danish', nativeName: 'Dansk' },
-  { code: 'nl', name: 'Dutch', nativeName: 'Nederlands' },
-  { code: 'eo', name: 'Esperanto', nativeName: 'Esperanto' },
-  { code: 'et', name: 'Estonian', nativeName: 'Eesti' },
-  { code: 'fi', name: 'Finnish', nativeName: 'Suomi' },
-  { code: 'gl', name: 'Galician', nativeName: 'Galego' },
-  { code: 'ka', name: 'Georgian', nativeName: 'ქართული' },
-  { code: 'el', name: 'Greek', nativeName: 'Ελληνικά' },
-  { code: 'ht', name: 'Haitian Creole', nativeName: 'Kreyòl ayisyen' },
-  { code: 'he', name: 'Hebrew', nativeName: 'עברית' },
-  { code: 'hu', name: 'Hungarian', nativeName: 'Magyar' },
-  { code: 'is', name: 'Icelandic', nativeName: 'Íslenska' },
-  { code: 'ga', name: 'Irish', nativeName: 'Gaeilge' },
-  { code: 'lv', name: 'Latvian', nativeName: 'Latviešu' },
-  { code: 'lt', name: 'Lithuanian', nativeName: 'Lietuvių' },
-  { code: 'mk', name: 'Macedonian', nativeName: 'Македонски' },
-  { code: 'mt', name: 'Maltese', nativeName: 'Malti' },
-  { code: 'no', name: 'Norwegian', nativeName: 'Norsk' },
-  { code: 'pl', name: 'Polish', nativeName: 'Polski' },
-  { code: 'ro', name: 'Romanian', nativeName: 'Română' },
-  { code: 'sk', name: 'Slovak', nativeName: 'Slovenčina' },
-  { code: 'sl', name: 'Slovenian', nativeName: 'Slovenščina' },
-  { code: 'sv', name: 'Swedish', nativeName: 'Svenska' },
-  { code: 'sw', name: 'Swahili', nativeName: 'Kiswahili' },
-  { code: 'tl', name: 'Tagalog', nativeName: 'Tagalog' },
-  { code: 'uk', name: 'Ukrainian', nativeName: 'Українська' },
-  { code: 'cy', name: 'Welsh', nativeName: 'Cymraeg' },
 ];
 
 export const TRANSLATE_LANGUAGE_CODES: ReadonlySet<string> = new Set(
@@ -118,12 +67,7 @@ export function shouldShowTranslateButton(isNativePlatform: boolean): boolean {
 const TRANSLATE_SEARCH_ALIASES: Record<string, string[]> = {
   bn: ['bangla'],
   zh: ['mandarin'],
-  fa: ['farsi'],
-  tl: ['filipino'],
-  ht: ['creole'],
   pt: ['brazilian'],
-  ms: ['malaysian'],
-  id: ['bahasa'],
 };
 
 /** Picker search: filter by English name, native name, alias, or code. */

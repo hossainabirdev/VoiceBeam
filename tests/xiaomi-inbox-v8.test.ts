@@ -22,7 +22,7 @@ test('xiaomi push wiring present: diagnostics, deep links, last-push record, ver
   assert.match(hub, /OEM_GUIDES\[brand\]/);
   assert.match(hub, /Push status/);
   const worker = readFileSync('worker/index.ts', 'utf8');
-  assert.match(worker, /LATEST_APK_VERSION = '0\.1\.12'/);
+  assert.match(worker, /LATEST_APK_VERSION = '0\.1\.13'/);
   assert.match(worker, /priority: 'HIGH'/);
   const inbox = readFileSync('src/components/ContactInboxPanel.tsx', 'utf8');
   assert.match(inbox, /scroll down for more friends/);
