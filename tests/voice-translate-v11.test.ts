@@ -119,10 +119,10 @@ test('globe + anchored popup in inbox friend card, Settings toggle controls visi
   assert.match(inbox, /Globe/);
   assert.match(inbox, /min-h-\[44px\] min-w-\[44px\][\s\S]{0,400}Globe|Globe[\s\S]{0,200}translateCode/);
   assert.match(inbox, /bg-orange-500 text-white shadow-sm/);
-  assert.match(inbox, /absolute right-0 top-full z-50/);
-  assert.match(inbox, /w-\[min\(15rem,calc\(100vw-3rem\)\)\]/);
-  assert.match(inbox, /max-h-64 overflow-y-auto/);
-  assert.match(inbox, /fixed inset-0 z-40 bg-transparent/);
+  assert.match(inbox, /createPortal\(/); // v23 portal+fixed picker
+  assert.match(inbox, /Math\.min\(240, window\.innerWidth - 16\)/); // v23 clamp
+  assert.match(inbox, /overflow-y-auto overscroll-contain/);
+  assert.match(inbox, /fixed inset-0 z-\[80\] bg-transparent/);
   assert.match(inbox, /Off — original voice/);
   assert.match(inbox, /syncNativeTranslatePrefs\(\{\}\)/); // auto-off on mount
   assert.match(inbox, /loadTranslatePrefs\(\)/);

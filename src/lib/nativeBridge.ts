@@ -239,27 +239,47 @@ export async function detectDeviceBrand(): Promise<DeviceBrand> {
 }
 
 export function isNativeCapacitor(): boolean {
-  return Capacitor.isNativePlatform();
+  if (Capacitor.isNativePlatform()) return true;
+  // Fallback: APK WebView exposes the Capacitor global even if the
+  // bundled plugin check races on first paint.
+  try {
+    const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+    return cap?.isNativePlatform?.() === true;
+  } catch {
+    return false;
+  }
 }
 
 const WINDOWS_TRAY_STORAGE_KEY = 'voicebeam_windows_tray';
 
-/** True inside the VoiceBeam Windows tray app (WebView2 shell). The tray
- *  window loads the live site with ?vb_windows=1; the marker is then
- *  persisted so in-app navigation that drops the query still counts.
- *  Download/install buttons hide here — the app is already installed. */
+/** True inside the VoiceBeam Windows tray app (WebView2 shell).
+ *  v21 relied only on ?vb_windows=1 + localStorage and the download
+ *  buttons still showed inside the tray app (screenshot 14 Dec): the
+ *  query marker does not reliably survive Tauri external-URL loading /
+ *  in-app navigation, and storage alone is not proof on first paint.
+ *  Now any of these markers counts, and a hit is persisted to both
+ *  local + session storage so reloads keep buttons hidden:
+ *  1. Custom tray user-agent token (VoiceBeamWindowsTray) — decisive.
+ *  2. Tauri globals injected by the shell.
+ *  3. ?vb_windows=1 query marker.
+ *  4. Persisted storage marker from an earlier load. */
 export function isWindowsTrayApp(): boolean {
   try {
     if (typeof window === 'undefined') return false;
-    if (new URLSearchParams(window.location.search).get('vb_windows') === '1') {
-      try {
-        localStorage.setItem(WINDOWS_TRAY_STORAGE_KEY, '1');
-      } catch {
-        // storage unavailable — query marker alone still counts this load
-      }
-      return true;
+    const w = window as unknown as Record<string, unknown>;
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+    const hit =
+      ua.includes('VoiceBeamWindowsTray') ||
+      '__TAURI__' in w ||
+      '__TAURI_INTERNALS__' in w ||
+      new URLSearchParams(window.location.search).get('vb_windows') === '1' ||
+      localStorage.getItem(WINDOWS_TRAY_STORAGE_KEY) === '1' ||
+      sessionStorage.getItem(WINDOWS_TRAY_STORAGE_KEY) === '1';
+    if (hit) {
+      try { localStorage.setItem(WINDOWS_TRAY_STORAGE_KEY, '1'); } catch { /* best effort */ }
+      try { sessionStorage.setItem(WINDOWS_TRAY_STORAGE_KEY, '1'); } catch { /* best effort */ }
     }
-    return localStorage.getItem(WINDOWS_TRAY_STORAGE_KEY) === '1';
+    return hit;
   } catch {
     return false;
   }

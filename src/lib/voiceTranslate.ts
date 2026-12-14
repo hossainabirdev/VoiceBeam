@@ -463,7 +463,19 @@ export function translateOutcomeBadge(outcome: TranslateOutcome): string {
   if (outcome.reason === 'same-language') {
     return `Original · already ${outcome.targetLang}`;
   }
-  return 'Original · not translated';
+  const short: Record<string, string> = {
+    'rate-limited': 'limit reached, try later',
+    'language-uncertain': 'language not caught',
+    'no-speech': 'speech not clear',
+    'low-confidence': 'speech not clear',
+    'server-unavailable': 'server busy',
+    timeout: 'took too long',
+    'tts-failed': 'could not speak it',
+    'tts-voice-missing': 'no voice for this language',
+    unauthorized: 'not allowed for this clip',
+    'clip-not-found': 'clip gone',
+  };
+  return `Original · ${(outcome.reason && short[outcome.reason]) || 'not translated'}`;
 }
 
 /* ── Session-only active state (memory; dies with the app) ────────── */

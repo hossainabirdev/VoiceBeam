@@ -3797,7 +3797,7 @@ export default function App() {
         <aside
           className={`${
             mobilePane === 'inbox' ? 'flex' : 'hidden lg:flex'
-          } flex-1 lg:flex-none min-h-0 flex-col lg:col-span-5 lg:rounded-3xl lg:border border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/60 overflow-hidden vb-panel`}
+          } flex-1 lg:flex-none min-h-0 flex-col lg:col-span-5 lg:rounded-3xl lg:border border-zinc-200 dark:border-zinc-800/90 bg-white/85 dark:bg-zinc-900/70 overflow-hidden vb-panel`}
         >
           <ContactInboxPanel
             currentUserId={currentUserId}
@@ -3845,7 +3845,7 @@ export default function App() {
         <section
           className={`${
             mobilePane === 'thread' ? 'flex' : 'hidden lg:flex'
-          } flex-1 min-h-0 flex-col lg:col-span-7 lg:rounded-3xl lg:border border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-900/40 overflow-hidden vb-panel`}
+          } flex-1 min-h-0 flex-col lg:col-span-7 lg:rounded-3xl lg:border border-zinc-200 dark:border-zinc-800/90 bg-white/85 dark:bg-zinc-900/55 overflow-hidden vb-panel`}
         >
           <ThreadHeader
             targetType={targetType}

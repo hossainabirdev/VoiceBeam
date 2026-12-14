@@ -139,7 +139,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <VoiceBeamMark className="w-6 h-6 sm:w-7 sm:h-7 shrink-0" />
             <span>VoiceBeam</span>
           </div>
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton />
             <ApkDownloadButton />
             <WindowsDownloadButton />

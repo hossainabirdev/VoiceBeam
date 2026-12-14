@@ -22,13 +22,16 @@ import React from 'react';
 import { Monitor } from 'lucide-react';
 import { isNativeCapacitor, isWindowsTrayApp } from '../lib/nativeBridge';
 import { WINDOWS_DOWNLOAD_URL } from '../lib/appVersion';
+import { currentDownloadPlatform, downloadVisibility } from '../lib/platformDownload';
 
 /** Separate Windows tray app download — web visitors only, never inside
- *  the APK or inside the tray app itself. Hidden on narrow screens
- *  (<480px) so the header never overflows at 320px; the Windows app is
- *  for PCs, where there is room for the full label. */
+ *  the APK or inside the tray app itself. Label always visible so it
+ *  can never be confused with the Android APK button. */
 export const WindowsDownloadButton: React.FC = () => {
   if (isNativeCapacitor() || isWindowsTrayApp()) return null;
+  // Smart download: Windows exe only on Windows / unknown desktop,
+  // never on Android or iPhone where it cannot run.
+  if (!downloadVisibility(currentDownloadPlatform()).windows) return null;
   return (
     <a
       href={WINDOWS_DOWNLOAD_URL}
@@ -36,10 +39,10 @@ export const WindowsDownloadButton: React.FC = () => {
       rel="noreferrer"
       aria-label="Download Windows App"
       title="Download Windows App — stays in the tray, voice plays even with the window closed"
-      className="hidden min-[480px]:flex min-h-[38px] min-w-[38px] sm:min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all whitespace-nowrap shrink-0 cursor-pointer"
+      className="flex min-h-[38px] min-w-[38px] sm:min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800 active:scale-[0.95] transition-all whitespace-nowrap shrink-0 cursor-pointer"
     >
       <Monitor className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-      <span className="lg:hidden">Windows</span>
+      <span className="lg:hidden">Windows App</span>
       <span className="hidden lg:inline">Download Windows App</span>
     </a>
   );

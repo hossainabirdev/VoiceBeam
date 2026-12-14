@@ -15,7 +15,7 @@ test('v16 server translate endpoint: auth, access, rate limit, AI models', () =>
   assert.match(worker, /@cf\/meta\/m2m100-1\.2b/);
   assert.match(worker, /canUserAccessMessage\(authAcc\.user_id, msg\)/);
   assert.match(worker, /verifyClipToken\(sig, clipId/);
-  assert.match(worker, /checkRateLimit\(rateKey, 60, 60 \* 60 \* 1000\)/);
+  assert.match(worker, /checkRateLimit\(rateKey, 240, 60 \* 60 \* 1000\)/); // v23: cache-first, AI runs only
   assert.match(worker, /msg\.kind !== 'voice'/);
   assert.match(worker, /reason: 'server-unavailable'/);
   assert.match(worker, /reason: 'same-language'/);

@@ -3032,9 +3032,6 @@ export class VoiceRelayDO extends DurableObject<Env> {
         if (!validSig) return Response.json({ ok: false, reason: 'unauthorized' }, { status: 401 });
         rateKey = `translate-clip:${clipId}`;
       }
-      if (!this.checkRateLimit(rateKey, 60, 60 * 60 * 1000)) {
-        return Response.json({ ok: false, reason: 'rate-limited' }, { status: 429 });
-      }
       if (msg.created_at < Date.now() - 24 * 60 * 60 * 1000) {
         return Response.json({ ok: false, reason: 'clip-not-found' }, { status: 404 });
       }
@@ -3066,6 +3063,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
           return Response.json({ ok: true, translatedText: hit.translated_text, sourceLang: hit.source_lang || undefined, targetLang, cached: true });
         }
       } catch { /* cache is best-effort */ }
+      if (!this.checkRateLimit(rateKey, 240, 60 * 60 * 1000)) {
+        return Response.json({ ok: false, reason: 'rate-limited' }, { status: 429 });
+      }
       try {
         // English target: Whisper task=translate gives English directly
         // in ONE model pass — faster and more accurate than STT+m2m100.
@@ -3079,7 +3079,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         const rawTranscript = String(stt?.text || '').trim();
         if (!rawTranscript) return Response.json({ ok: false, reason: 'no-speech' });
         const cleaned = cleanRepeatedText(rawTranscript);
-        if (!cleaned.text || cleaned.repetitive) {
+        if (!cleaned.text) {
           return Response.json({ ok: false, reason: 'low-confidence' });
         }
         const transcript = cleaned.text;
@@ -3090,7 +3090,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
         const mixedLang = directEnglish ? '' : detectMixedLang(transcript);
         if (mixedLang) sourceLang = mixedLang;
         const langProb = stt?.transcription_info?.language_probability;
-        if ((!sourceLang && !directEnglish) || (typeof langProb === 'number' && langProb < 0.5)) {
+        const scriptAgrees = !!sourceLang && detectScriptLang(transcript) === sourceLang.split('+')[0];
+        if (!directEnglish && (!sourceLang || (typeof langProb === 'number' && langProb < 0.35 && !scriptAgrees))) {
           // Language catch uncertain: original voice + visible reason.
           return Response.json({ ok: false, reason: 'language-uncertain', sourceLang: sourceLang || undefined });
         }

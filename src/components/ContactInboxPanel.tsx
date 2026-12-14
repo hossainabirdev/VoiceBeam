@@ -18,6 +18,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Ban,
   Bell,
@@ -259,6 +260,22 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
     loadTranslatePrefs()
   );
   const [translatePickerId, setTranslatePickerId] = useState<string | null>(null);
+  // Picker renders in a portal with fixed positioning: inside the card
+  // it was clipped by the inbox scroll container + content-visibility
+  // containment (only the Off row visible, rest cut off — 14 Dec).
+  const [pickerPos, setPickerPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
+  useEffect(() => {
+    if (!translatePickerId) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onResize = () => closeTranslatePicker();
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener('resize', onResize);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [translatePickerId]);
   // Language-pack download state for smooth picker feedback:
   // downloading (spinner + progress bar) -> ready (check) / failed.
   const [translateDownload, setTranslateDownload] = useState<{
@@ -293,10 +310,25 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
       document.getElementById(`vb-translate-btn-${friendId}`)?.focus();
     }
   };
-  const toggleTranslatePicker = (friendId: string) => {
+  const toggleTranslatePicker = (friendId: string, anchor?: HTMLElement | null) => {
     if (translatePickerId === friendId) {
       closeTranslatePicker(friendId);
       return;
+    }
+    if (anchor && typeof window !== 'undefined') {
+      const r = anchor.getBoundingClientRect();
+      const width = Math.min(240, window.innerWidth - 16);
+      const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8));
+      const below = window.innerHeight - r.bottom - 12;
+      const above = r.top - 12;
+      if (below >= 300 || below >= above) {
+        setPickerPos({ top: r.bottom + 4, left, width, maxHeight: Math.max(180, below) });
+      } else {
+        const maxHeight = Math.max(180, above);
+        setPickerPos({ top: Math.max(8, r.top - 4 - maxHeight), left, width, maxHeight });
+      }
+    } else {
+      setPickerPos(null);
     }
     setTranslatePickerId(friendId);
     // Warm the TTS voice for the likely choice; translation itself
@@ -1365,7 +1397,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                       <button
                         type="button"
                         id={`vb-translate-btn-${u.userId}`}
-                        onClick={() => toggleTranslatePicker(u.userId)}
+                        onClick={(e) => toggleTranslatePicker(u.userId, e.currentTarget)}
                         aria-label={
                           translateCode
                             ? `Voice translate on for @${u.userId}: ${translateLanguageLabel(translateCode)} — tap to change`
@@ -1397,13 +1429,13 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                           </span>
                         )}
                       </button>
-                      {isTranslatePickerOpen && (
+                      {isTranslatePickerOpen && pickerPos && createPortal(
                         <>
                           <button
                             type="button"
                             aria-label="Close language picker"
                             onClick={() => closeTranslatePicker()}
-                            className="fixed inset-0 z-40 bg-transparent cursor-default"
+                            className="fixed inset-0 z-[80] bg-transparent cursor-default overscroll-contain"
                           />
                           <div
                             role="listbox"
@@ -1411,7 +1443,8 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                             onKeyDown={(e) => {
                               if (e.key === 'Escape') closeTranslatePicker(u.userId);
                             }}
-                            className="vb-picker-pop absolute right-0 top-full z-50 mt-1 w-[min(15rem,calc(100vw-3rem))] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-xl p-1.5"
+                            style={{ top: pickerPos.top, left: pickerPos.left, width: pickerPos.width, maxHeight: pickerPos.maxHeight }}
+                            className="vb-picker-pop fixed z-[90] flex flex-col rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-xl p-1.5"
                           >
                             <p className="px-2 py-1 text-[11px] font-bold text-zinc-500 dark:text-zinc-400">
                               Hear @{u.userId} in… (this session only)
@@ -1430,7 +1463,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                               <span className="flex-1">Off — original voice</span>
                               {!translateCode && <Check className="w-4 h-4 shrink-0" />}
                             </button>
-                            <div className="max-h-64 overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch]">
+                            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch]">
                             {TRANSLATE_LANGUAGES.map((lang) => (
                               <button
                                 key={lang.code}
@@ -1503,7 +1536,8 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                                 </div>
                               )}
                           </div>
-                        </>
+                        </>,
+                        document.body
                       )}
                     </div>
                     )}

@@ -105,7 +105,7 @@ test('v21 download buttons: Windows beside APK/Web, hidden in APK + tray, 320px 
   const win = read('src/components/WindowsDownloadButton.tsx');
   assert.match(win, /Download Windows App/);
   assert.match(win, /isNativeCapacitor\(\) \|\| isWindowsTrayApp\(\)/);
-  assert.match(win, /hidden min-\[480px\]:flex/);
+  assert.match(win, />Windows App</); // v23: label always visible, smart platform hiding instead
   for (const f of ['src/components/AppHeader.tsx', 'src/components/AuthScreen.tsx']) {
     const s = read(f);
     assert.match(s, /<PWAInstallButton \/>/);

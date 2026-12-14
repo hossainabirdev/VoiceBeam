@@ -47,7 +47,7 @@ test('fix2 no silent fallback: reason messages, badges, same-language', () => {
   );
   assert.equal(
     translateOutcomeBadge({ spoken: false, targetLang: 'bn', reason: 'timeout' }),
-    'Original · not translated'
+    'Original · took too long' // v23 badge names the failure
   );
   const app = read('src/App.tsx');
   assert.match(app, /translateNotice/);

@@ -220,8 +220,21 @@ body {
 
 /* Main UI polish — matches sign-in page: black/orange, gradient accents,
    polished cards. Pure presentation, no layout change, no heavy blur. */
+/* v23 mobile/PC background parity: PC background is NOT redesigned —
+   the existing fine dot grid (1px dots, 14px spacing, low opacity)
+   stays exactly as-is on PC, and mobile now shows the same dots:
+   phone panels turn translucent so the shell dots show through like
+   the PC cards. Static CSS only, no blur/animation (v20 speed rule). */
 .vb-shell { background-image: radial-gradient(rgba(249,115,22,0.07) 1px, transparent 1px); background-size: 14px 14px; }
 .dark .vb-shell { background-image: radial-gradient(rgba(249,115,22,0.09) 1px, transparent 1px); background-size: 14px 14px; }
+@media (max-width: 1023px) {
+  .vb-panel {
+    box-shadow: inset 0 1px 0 rgba(249,115,22,0.18), inset 0 0 0 1px rgba(249,115,22,0.06);
+  }
+  .dark .vb-panel {
+    box-shadow: inset 0 1px 0 rgba(249,115,22,0.22), inset 0 0 0 1px rgba(249,115,22,0.08);
+  }
+}
 .vb-panel { box-shadow: 0 10px 30px rgba(0,0,0,0.08); }
 .dark .vb-panel { box-shadow: inset 0 1px 0 rgba(255,255,255,0.05), 0 12px 32px rgba(0,0,0,0.45); }
 .vb-friend-card { transition: border-color .1s ease, transform .1s ease; }

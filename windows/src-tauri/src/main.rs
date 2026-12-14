@@ -32,6 +32,7 @@
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
+    webview::PageLoadEvent,
     AppHandle, Manager, WindowEvent,
 };
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
@@ -175,6 +176,16 @@ fn main() {
                 show_main(app.handle());
             }
             Ok(())
+        })
+        .on_page_load(|webview, payload| {
+            // Stamp the tray marker into the page on every load so the
+            // site hides download/install buttons inside the tray app
+            // even if the ?vb_windows=1 query is dropped in navigation.
+            if payload.event() == PageLoadEvent::Finished {
+                let _ = webview.eval(
+                    "try{localStorage.setItem('voicebeam_windows_tray','1');sessionStorage.setItem('voicebeam_windows_tray','1');}catch(e){}",
+                );
+            }
         })
         .on_window_event(|window, event| {
             // X = hide to tray, never quit. The page (and its audio)
