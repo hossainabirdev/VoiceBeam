@@ -24,7 +24,11 @@ export async function apiFetch(
   const headers = new Headers(init.headers || {});
   headers.set('X-Requested-With', 'VoiceBeam');
   if (init.body && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
+    // FormData must keep the browser-generated multipart boundary —
+    // setting Content-Type by hand would break binary voice uploads.
+    if (!(typeof FormData !== 'undefined' && init.body instanceof FormData)) {
+      headers.set('Content-Type', 'application/json');
+    }
   }
 
   return fetch(input, {

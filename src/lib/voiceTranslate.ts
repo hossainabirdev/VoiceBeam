@@ -84,12 +84,104 @@ export function translateLocaleFor(targetLang: string): string {
   return map[targetLang] || targetLang;
 }
 
+/* ── Voice gender scoring (v19 root fix) ───────────────────────────
+   Chrome/Windows voice names rarely contain "male"/"female"
+   (Microsoft Heera = female en-IN, Ravi = male en-IN), so the old
+   name-contains check never matched and exact[0] (female) always
+   played even when Settings said Male. Score known names too, and
+   force pitch so the chosen gender reads even on a neutral voice. */
+const FEMALE_VOICE_NAMES = ['female','heera','zira','hazel','susan','lekha','kalpana','swara','priya','veena','samantha','karen','moira','fiona','tessa','aria','jenny','michelle','ana','zira','catherine','linda','heather','seema','aditi','raveena','kajal','neerja','pallavi','shruti','ananya','divya','meera','sangeeta'];
+const MALE_VOICE_NAMES = ['ravi','david','mark','george','daniel','alex','fred','thomas','guy','christopher','eric','roger','hemant','madhur','prabhat','arjun','rohan','kabir','vikram','rahul','amit','raj','karan','dev','rishi','aaron','arthur','brian','ryan','james','john','paul','mike'];
+export function voiceGenderScore(name: string, wantFemale: boolean): number {
+  const n = ` ${name.toLowerCase()} `;
+  let female = 0, male = 0;
+  if (n.includes('female')) female += 5;
+  else if (n.includes('male')) male += 5;
+  for (const w of FEMALE_VOICE_NAMES) if (n.includes(w)) female += 4;
+  for (const w of MALE_VOICE_NAMES) if (n.includes(w)) male += 4;
+  return wantFemale ? female - male : male - female;
+}
+export interface VoiceLike { name: string; lang: string }
+export function pickTranslateVoice<T extends VoiceLike>(
+  voices: T[], locale: string, targetLang: string, wantFemale: boolean | null
+): T | null {
+  const same = voices.filter((v) => v.lang?.toLowerCase().startsWith(targetLang));
+  if (!same.length) return null;
+  const score = (v: T) => {
+    let sc = 0;
+    if (v.lang?.toLowerCase() === locale.toLowerCase()) sc += 3;
+    if (wantFemale !== null) sc += voiceGenderScore(v.name, wantFemale) * 2;
+    if (/google|microsoft|natural|neural/i.test(v.name)) sc += 1;
+    return sc;
+  };
+  return [...same].sort((a, b) => score(b) - score(a))[0];
+}
+/** Pitch so chosen gender reads even if only a neutral/female voice exists. */
+export function genderPitch(wantFemale: boolean | null, voiceName?: string | null): number {
+  if (wantFemale === null) return 1;
+  const matched = voiceName ? voiceGenderScore(voiceName, wantFemale) > 0 : false;
+  if (wantFemale) return matched ? 1.05 : 1.25;
+  return matched ? 0.9 : 0.65;
+}
+/** Sender gender from clip pitch (web auto mode; native does its own). */
+export async function estimateSenderFemale(audioUrl: string): Promise<boolean | null> {
+  try {
+    const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AC) return null;
+    const buf = await (await fetch(audioUrl, { credentials: 'include' })).arrayBuffer();
+    const ctx = new AC();
+    const audio = await ctx.decodeAudioData(buf);
+    const ch = audio.getChannelData(0);
+    const sr = audio.sampleRate;
+    const pitches: number[] = [];
+    const frame = Math.floor(sr * 0.05);
+    for (let off = 0; off + frame < ch.length && pitches.length < 40; off += frame) {
+      let energy = 0;
+      for (let i = 0; i < frame; i += 4) energy += ch[off + i] * ch[off + i];
+      if (energy < 0.001) continue;
+      let bestLag = 0, best = 0;
+      for (let lag = Math.floor(sr / 300); lag < Math.floor(sr / 70); lag++) {
+        let sum = 0;
+        for (let i = 0; i < frame - lag; i += 2) sum += ch[off + i] * ch[off + i + lag];
+        if (sum > best) { best = sum; bestLag = lag; }
+      }
+      if (bestLag) pitches.push(sr / bestLag);
+    }
+    void ctx.close().catch(() => undefined);
+    if (pitches.length < 3) return null;
+    pitches.sort((a, b) => a - b);
+    const q1 = pitches[Math.floor(pitches.length / 4)];
+    return q1 >= 160;
+  } catch { return null; }
+}
+function voicesReady(): Promise<SpeechSynthesisVoice[]> {
+  return new Promise((resolve) => {
+    const got = window.speechSynthesis.getVoices();
+    if (got.length) { resolve(got); return; }
+    const t = window.setTimeout(() => resolve(window.speechSynthesis.getVoices()), 1200);
+    window.speechSynthesis.onvoiceschanged = () => {
+      window.clearTimeout(t);
+      resolve(window.speechSynthesis.getVoices());
+    };
+  });
+}
+/** Prime Chrome speechSynthesis inside a user gesture (globe pick). */
+export function primeWebSpeech(): void {
+  try {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const u = new SpeechSynthesisUtterance(' ');
+    u.volume = 0;
+    window.speechSynthesis.speak(u);
+    window.speechSynthesis.resume();
+  } catch { /* best-effort */ }
+}
+
 /**
- * PWA/web translate: server does STT+translation (same endpoint as
- * APK), browser speechSynthesis speaks it in the best available
- * native-accent voice (en-IN / bn-BD first, never American English
- * when an Indian/Bangladeshi voice exists). Failure returns a reason;
- * caller plays the original — never silent.
+ * PWA/web translate: server STT+translation, browser speaks it.
+ * Settings voice choice is applied for real (v19): explicit
+ * male/female picks a gender-scored voice + forced pitch; auto
+ * measures sender pitch. Failure returns a reason; caller plays
+ * the original — never silent.
  */
 export async function webTranslateAndSpeak(
   audioUrl: string,
@@ -101,6 +193,8 @@ export async function webTranslateAndSpeak(
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     return { spoken: false, reason: 'tts-voice-missing' };
   }
+  const pref = loadTranslateVoicePref();
+  const senderFemaleP = pref === 'auto' ? estimateSenderFemale(audioUrl) : Promise.resolve(null);
   let data: { ok?: boolean; translatedText?: string; sourceLang?: string; reason?: string };
   try {
     const res = await fetch('/api/voice/translate', {
@@ -116,28 +210,22 @@ export async function webTranslateAndSpeak(
   if (!data?.ok || !data.translatedText?.trim()) {
     return { spoken: false, sourceLang: data?.sourceLang, reason: data?.reason || 'translate-failed' };
   }
-  const pref = loadTranslateVoicePref();
+  const wantFemale = pref.startsWith('female') ? true
+    : pref.startsWith('male') ? false
+    : await senderFemaleP;
   const locale = pref.endsWith('-bd') && targetLang === 'en' ? 'en-BD' : translateLocaleFor(targetLang);
-  const voices = window.speechSynthesis.getVoices();
-  const sameLang = voices.filter((v) => v.lang?.toLowerCase().startsWith(targetLang));
-  const genderOk = (v: SpeechSynthesisVoice) => {
-    const n = v.name.toLowerCase();
-    if (pref.startsWith('female')) return n.includes('female');
-    if (pref.startsWith('male')) return n.includes('male') && !n.includes('female');
-    return true;
-  };
-  const exact = sameLang.filter((v) => v.lang?.toLowerCase() === locale.toLowerCase());
-  const voice = exact.find(genderOk) || exact[0] || sameLang.find(genderOk) || sameLang[0] || null;
+  const voices = await voicesReady();
+  const voice = pickTranslateVoice(voices, locale, targetLang, wantFemale);
   if (!voice && targetLang !== 'en') {
     return { spoken: false, sourceLang: data.sourceLang, reason: 'tts-voice-missing' };
   }
   return new Promise((resolve) => {
     try {
       const utter = new SpeechSynthesisUtterance(data.translatedText!.trim());
-      utter.lang = locale;
+      utter.lang = voice?.lang || locale;
       if (voice) utter.voice = voice;
       utter.rate = 1;
-      utter.pitch = 1;
+      utter.pitch = genderPitch(wantFemale, voice?.name);
       utter.volume = 1;
       let settled = false;
       const done = (spoken: boolean, reason?: string) => {
@@ -147,8 +235,15 @@ export async function webTranslateAndSpeak(
       };
       utter.onend = () => done(true);
       utter.onerror = () => done(false, 'tts-failed');
+      // Chrome drops utterances queued in the same tick as cancel();
+      // cancel, resume, then speak on the next tick.
       window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(utter);
+      window.speechSynthesis.resume();
+      window.setTimeout(() => {
+        try { window.speechSynthesis.speak(utter); window.speechSynthesis.resume(); }
+        catch { done(false, 'tts-failed'); }
+      }, 60);
+      window.setTimeout(() => { if (!settled && !window.speechSynthesis.speaking) done(false, 'tts-failed'); }, 4000);
     } catch {
       resolve({ spoken: false, sourceLang: data.sourceLang, reason: 'tts-failed' });
     }
@@ -423,20 +518,22 @@ export function saveTranslateVoicePref(pref: TranslateVoicePref): void {
 export function previewTranslateVoice(pref: TranslateVoicePref): void {
   try {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    const utter = new SpeechSynthesisUtterance('Hello, this is your VoiceBeam translate voice.');
-    utter.lang = pref.endsWith('-bd') ? 'bn-BD' : 'en-IN';
-    if (pref.endsWith('-bd')) utter.text = 'হ্যালো, এটা তোমার VoiceBeam অনুবাদ voice।';
-    const voices = window.speechSynthesis.getVoices();
-    const wantFemale = pref.startsWith('female');
-    const wantMale = pref.startsWith('male');
-    const pool = voices.filter((v) => v.lang?.toLowerCase().startsWith(utter.lang.slice(0, 2)));
-    const picked = pool.find((v) => {
-      const n = v.name.toLowerCase();
-      return wantFemale ? n.includes('female') : wantMale ? n.includes('male') && !n.includes('female') : false;
-    }) || pool.find((v) => v.lang?.toLowerCase() === utter.lang.toLowerCase()) || pool[0];
-    if (picked) utter.voice = picked;
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(utter);
+    const bangla = pref.endsWith('-bd');
+    const utter = new SpeechSynthesisUtterance(
+      bangla ? 'হ্যালো, এটা তোমার VoiceBeam অনুবাদ voice।'
+             : 'Hello, this is your VoiceBeam translate voice.'
+    );
+    const locale = bangla ? 'bn-BD' : 'en-IN';
+    utter.lang = locale;
+    const wantFemale = pref.startsWith('female') ? true : pref.startsWith('male') ? false : null;
+    void voicesReady().then((voices) => {
+      const picked = pickTranslateVoice(voices, locale, bangla ? 'bn' : 'en', wantFemale);
+      if (picked) { utter.voice = picked; utter.lang = picked.lang; }
+      utter.pitch = genderPitch(wantFemale, picked?.name);
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.resume();
+      window.setTimeout(() => window.speechSynthesis.speak(utter), 60);
+    });
   } catch { /* preview is best-effort */ }
 }
 

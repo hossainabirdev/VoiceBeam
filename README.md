@@ -30,6 +30,7 @@ like a speaker box in the room.
 
 🌐 **Live app:** https://voicebeam.hossainabirdev.workers.dev
 📱 **Android APK (latest):** https://github.com/hossainabirdev/VoiceBeam/releases/latest/download/VoiceBeam.apk
+🪟 **Windows tray app:** https://github.com/hossainabirdev/VoiceBeam/releases/download/windows-v0.1.16/VoiceBeam-Windows.exe — run once, it stays in the system tray; closing the window hides it to tray and voice/ring keep playing loudly until PC shutdown or tray Quit. Starts with Windows (toggle in tray menu). Unsigned exe: SmartScreen → More info → Run anyway.
 
 </div>
 

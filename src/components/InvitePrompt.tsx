@@ -46,7 +46,7 @@ export function InvitePrompt(props: InvitePromptProps) {
       (pendingInvite.kind === 'channel' ||
         invitePreview ||
         invitePromptError) && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-sm p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 dark:bg-black/75 p-0 sm:p-4">
           <div className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl text-zinc-950 dark:text-zinc-100 p-5 space-y-4 pb-safe">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-2xl bg-orange-500/15 border border-orange-500/30 flex items-center justify-center shrink-0">

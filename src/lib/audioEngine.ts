@@ -506,7 +506,16 @@ export function base64ToInt16(base64: string): Int16Array {
   return new Int16Array(bytes.buffer);
 }
 
-export function encodeWavBase64(chunks: Int16Array[], sampleRate = TARGET_SAMPLE_RATE): string {
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const sliceSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += sliceSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + sliceSize));
+  }
+  return btoa(binary);
+}
+
+export function encodeWavBytes(chunks: Int16Array[], sampleRate = TARGET_SAMPLE_RATE): Uint8Array {
   let totalSamples = 0;
   for (const c of chunks) totalSamples += c.length;
 
@@ -542,13 +551,11 @@ export function encodeWavBase64(chunks: Int16Array[], sampleRate = TARGET_SAMPLE
     }
   }
 
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  const sliceSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += sliceSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + sliceSize));
-  }
-  return btoa(binary);
+  return new Uint8Array(buffer);
+}
+
+export function encodeWavBase64(chunks: Int16Array[], sampleRate = TARGET_SAMPLE_RATE): string {
+  return bytesToBase64(encodeWavBytes(chunks, sampleRate));
 }
 
 // ── IMA-ADPCM clip codec ─────────────────────────────────────────────
@@ -605,7 +612,7 @@ function adpcmEncodeSample(sample: number, state: { pred: number; index: number 
   return nibble;
 }
 
-export function encodeAdpcmWavBase64(chunks: Int16Array[], sampleRate = TARGET_SAMPLE_RATE): string {
+export function encodeAdpcmWavBytes(chunks: Int16Array[], sampleRate = TARGET_SAMPLE_RATE): Uint8Array {
   let total = 0;
   for (const c of chunks) total += c.length;
   const merged = new Int16Array(total);
@@ -659,13 +666,11 @@ export function encodeAdpcmWavBase64(chunks: Int16Array[], sampleRate = TARGET_S
     offset += ADPCM_BLOCK_ALIGN;
   }
 
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  const sliceSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += sliceSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + sliceSize));
-  }
-  return btoa(binary);
+  return new Uint8Array(buffer);
+}
+
+export function encodeAdpcmWavBase64(chunks: Int16Array[], sampleRate = TARGET_SAMPLE_RATE): string {
+  return bytesToBase64(encodeAdpcmWavBytes(chunks, sampleRate));
 }
 
 export function isAdpcmWav(bytes: Uint8Array): boolean {
@@ -982,6 +987,11 @@ export class VoiceAudioEngine {
   // them instantly instead of waiting for the tone pattern to finish.
   private activeToneOscillators = new Set<OscillatorNode>();
   private progressTimer: number | null = null;
+  // Prefetched clip bytes by fetch URL (max 8): fetching starts the
+  // moment a clip is queued, overlapping the alert cue / previous
+  // clip, so playback starts sooner. Bytes only — decode/play/Heard
+  // rules are untouched, playback rate stays exactly 1.0.
+  private clipBytesCache = new Map<string, Promise<ArrayBuffer>>();
   // Adaptive live jitter buffer: start low (75ms) for snappy response,
   // grow only when real underruns prove the network needs it (max 240ms),
   // decay back down when stable.
@@ -1642,18 +1652,52 @@ export class VoiceAudioEngine {
     return false;
   }
 
+  /** Start downloading a clip's bytes now (queue arrival), so the
+   *  fetch overlaps the alert cue or the clip ahead in the queue. */
+  public prefetchClip(url: string): void {
+    if (!url) return;
+    const first = clipPlaybackAttempts(url)[0];
+    if (first) void this.fetchClipBytes(first.url).catch(() => {});
+  }
+
+  private fetchClipBytes(fetchUrl: string): Promise<ArrayBuffer> {
+    const cached = this.clipBytesCache.get(fetchUrl);
+    if (cached) return cached;
+    const promise = (async () => {
+      const res = await fetch(fetchUrl, { credentials: 'same-origin' });
+      if (!res.ok) throw new Error(`clip fetch HTTP ${res.status}`);
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength < 44) throw new Error('clip too small');
+      return buf;
+    })();
+    this.clipBytesCache.set(fetchUrl, promise);
+    // Failed prefetch must not poison the real play attempt.
+    promise.catch(() => {
+      if (this.clipBytesCache.get(fetchUrl) === promise) {
+        this.clipBytesCache.delete(fetchUrl);
+      }
+    });
+    while (this.clipBytesCache.size > 8) {
+      const oldest = this.clipBytesCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.clipBytesCache.delete(oldest);
+    }
+    return promise;
+  }
+
   private async tryWebAudioClip(
     fetchUrl: string,
     gen: number,
     onProgress: ((progress: number) => void) | undefined,
     finish: () => void
   ): Promise<boolean> {
-    const ctx = await this.unlockContext();
+    // Unlock + fetch in parallel (was serial): first audible sample
+    // sooner, same bytes, same decode, playbackRate exactly 1.0.
+    const [ctx, arrayBuf] = await Promise.all([
+      this.unlockContext(),
+      this.fetchClipBytes(fetchUrl),
+    ]);
     if (ctx.state !== 'running') throw new Error('AudioContext suspended');
-    const res = await fetch(fetchUrl, { credentials: 'same-origin' });
-    if (!res.ok) throw new Error(`clip fetch HTTP ${res.status}`);
-    const arrayBuf = await res.arrayBuffer();
-    if (arrayBuf.byteLength < 44) throw new Error('clip too small');
     const adpcm = decodeAdpcmWav(new Uint8Array(arrayBuf));
     let decoded: AudioBuffer;
     if (adpcm) {

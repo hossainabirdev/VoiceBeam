@@ -20,16 +20,17 @@
 import React, { useState } from 'react';
 import { Download, MoreVertical, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { isNativeCapacitor } from '../lib/nativeBridge';
+import { isNativeCapacitor, isWindowsTrayApp } from '../lib/nativeBridge';
 
 export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
-  // Inside the native APK there is nothing to "install" — the app IS installed.
-  // Hide here, in one place, instead of at every usage site: this covers both
-  // the main header (App.tsx) and the login screen (AuthScreen.tsx).
-  if (isNativeCapacitor()) {
+  // Inside the native APK / Windows tray app there is nothing to
+  // "install" — the app IS installed. Hide here, in one place, instead
+  // of at every usage site: this covers both the main header (App.tsx)
+  // and the login screen (AuthScreen.tsx).
+  if (isNativeCapacitor() || isWindowsTrayApp()) {
     return null;
   }
 
@@ -63,7 +64,7 @@ export const PWAInstallButton: React.FC = () => {
 
       {showGuide && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 dark:bg-black/75 p-4"
           onClick={() => setShowGuide(false)}
         >
           <div

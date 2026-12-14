@@ -589,7 +589,17 @@ object VoiceTranslateEngine {
             pref.startsWith("male") -> false
             else -> baseMatch.female
         }
-        val match = VoiceMatch(tonePitch, toneRate, prefFemale)
+        // Explicit Settings choice must read as that gender even when
+        // the device only has a neutral/female TTS voice (v19: male
+        // chosen, girls voice played). Force pitch accordingly.
+        val finalPitch = when {
+            pref.startsWith("male") -> minOf(tonePitch, 0.68f)
+            pref.startsWith("female") -> maxOf(tonePitch, 1.18f)
+            prefFemale == false -> minOf(tonePitch, 0.78f)
+            prefFemale == true -> maxOf(tonePitch, 1.08f)
+            else -> tonePitch
+        }
+        val match = VoiceMatch(finalPitch, toneRate, prefFemale)
         val settled = AtomicBoolean(false)
         fun done(ok: Boolean, reason: String? = null) {
             if (settled.compareAndSet(false, true)) onDone(ok, reason)

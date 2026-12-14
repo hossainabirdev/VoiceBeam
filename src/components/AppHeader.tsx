@@ -22,6 +22,7 @@ import { Clock, Moon, Settings, Sun, User } from 'lucide-react';
 import { VoiceBeamMark } from './AcousticVisuals';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ApkDownloadButton } from './ApkDownloadButton';
+import { WindowsDownloadButton } from './WindowsDownloadButton';
 import type { QueuedSend } from '../lib/offlineQueue';
 import type { ThemeMode } from '../hooks/useTheme';
 
@@ -60,6 +61,7 @@ export const AppHeader = React.memo(function AppHeader(props: AppHeaderProps) {
           <PWAInstallButton />
 
           <ApkDownloadButton />
+          <WindowsDownloadButton />
 
           <button
             type="button"

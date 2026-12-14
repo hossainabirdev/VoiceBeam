@@ -170,7 +170,7 @@ body {
 }
 
 .animate-app-open {
-  animation: appOpen 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: appOpen 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 /* Translate picker: gentle pop-in anchored to the globe button. */
@@ -224,10 +224,25 @@ body {
 .dark .vb-shell { background-image: radial-gradient(rgba(249,115,22,0.09) 1px, transparent 1px); background-size: 14px 14px; }
 .vb-panel { box-shadow: 0 10px 30px rgba(0,0,0,0.08); }
 .dark .vb-panel { box-shadow: inset 0 1px 0 rgba(255,255,255,0.05), 0 12px 32px rgba(0,0,0,0.45); }
-.vb-friend-card { transition: border-color .18s ease, transform .18s ease, box-shadow .18s ease; }
+.vb-friend-card { transition: border-color .1s ease, transform .1s ease; }
 .vb-friend-card:hover { border-color: rgba(249,115,22,0.55); box-shadow: 0 6px 18px rgba(249,115,22,0.10); }
 .vb-mode-bar { box-shadow: inset 0 1px 0 rgba(255,255,255,0.06), 0 4px 14px rgba(0,0,0,0.10); }
 .vb-header { border-bottom: 2px solid transparent; border-image: linear-gradient(90deg,#ea580c,#f97316,#fbbf24) 1; }
 @media (prefers-reduced-motion: reduce) { .vb-friend-card { transition: none; } }
+
+/* v20 fast-click: every tap answers instantly. transition-all (66 uses)
+   animated ALL properties for 150ms incl. layout — now only paint-cheap
+   properties at 75ms, so press feedback/scale/color land immediately and
+   nothing morphs. Unlayered rules intentionally beat Tailwind's layered
+   utilities. The one width progress bar uses transition-[width] instead. */
+.transition-all { transition-property: transform, background-color, color, border-color, opacity; transition-duration: 75ms; transition-timing-function: ease-out; }
+.transition-colors { transition-duration: 75ms; }
+button, a, [role='button'] { touch-action: manipulation; }
+button:active { transition-duration: 0ms; }
+/* Momentum scroll + contained overscroll for the big lists. */
+.vb-scroll { -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+/* Off-screen cards/rows skip rendering until scrolled near. */
+.vb-cv { content-visibility: auto; contain-intrinsic-size: auto 76px; }
+@media (hover: none) { .vb-friend-card:hover { box-shadow: none; } }
 
 /* © Md. Abir Hossain — VoiceBeam — VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e — do not remove */

@@ -53,6 +53,7 @@ import {
   loadLastTranslatePick,
   loadTranslatePrefs,
   resetSessionTranslatePrefs,
+  primeWebSpeech,
   saveLastTranslatePick,
   setSessionTranslatePrefs,
   translateLanguageLabel,
@@ -303,6 +304,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
     void preloadNativeTranslate(translatePrefs[friendId] || lastTranslatePick);
   };
   const chooseTranslate = (friendId: string, code: string | null) => {
+    primeWebSpeech(); // Chrome gesture-prime so later TTS can speak
     const next = withTranslateChoice(translatePrefs, friendId, code);
     setTranslatePrefs(next);
     setSessionTranslatePrefs(next);
@@ -367,8 +369,11 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
     }
   }, [incomingRequests]);
 
+  // Typing stays instant: the input updates immediately, list filtering
+  // runs on the deferred value so a keystroke never waits on re-render.
+  const deferredSearchId = React.useDeferredValue(searchId);
   const friendQueryClean = normalizeInboxQuery(searchId);
-  const filteredFriends = filterInboxFriends(friends, searchId);
+  const filteredFriends = filterInboxFriends(friends, deferredSearchId);
   // Inbox scroll (v8): personalized top 3 first — this user's own
   // most recent/active friends (latest direct interaction, then
   // online/talking, then last seen, then name/@ID). Scrolling down
@@ -389,10 +394,10 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
       getVisibleInboxFriends({
         friends,
         messages,
-        query: searchId,
+        query: deferredSearchId,
         visibleCount: visibleFriendCount,
       }),
-    [friends, messages, searchId, visibleFriendCount]
+    [friends, messages, deferredSearchId, visibleFriendCount]
   );
   const visibleFriends = inboxFriends.visible;
   const hasMoreFriends = inboxFriends.hasMore;
@@ -984,7 +989,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
       {/* 2. Scrollable Serial Inbox: Friend Requests -> Friends List -> Private Channels */}
       <div
         ref={inboxScrollRef}
-        className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden p-3 space-y-4"
+        className="vb-scroll flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden p-3 space-y-4"
       >
         {/* Emergency (optional): only shown when user enabled it in Settings */}
         {emergencyEnabled && (
@@ -1238,7 +1243,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
               return (
                 <div
                   key={u.userId}
-                  className={`vb-friend-card rounded-2xl border p-3 space-y-2.5 transition-colors ${
+                  className={`vb-friend-card vb-cv rounded-2xl border p-3 space-y-2.5 transition-colors ${
                     active
                       ? 'border-orange-500 bg-orange-50/75 dark:bg-orange-500/12'
                       : 'border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-950/70'
@@ -1486,7 +1491,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                                   </p>
                                   <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
                                     <div
-                                      className={`h-full rounded-full transition-all duration-500 ${
+                                      className={`h-full rounded-full transition-[width] duration-500 ${
                                         translateDownload.status === 'ready'
                                           ? 'w-full bg-emerald-500'
                                           : translateDownload.status === 'failed'
@@ -1907,7 +1912,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
               return (
                 <div
                   key={ch.code}
-                  className={`vb-friend-card rounded-2xl border p-2.5 space-y-2 transition-colors ${
+                  className={`vb-friend-card vb-cv rounded-2xl border p-2.5 space-y-2 transition-colors ${
                     active
                       ? 'border-orange-500 bg-orange-50/75 dark:bg-orange-500/12'
                       : 'border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-950/70'

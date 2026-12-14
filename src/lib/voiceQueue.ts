@@ -56,6 +56,9 @@ export interface VoiceTrafficCallbacks {
   onPlayLiveChunk: (pcm: Int16Array, seq: number, sampleRate: number) => void;
   onEndLive: (session: QueuedLiveTask) => void;
   onPreemptClip?: (task: QueuedClipTask) => void;
+  /** Fired the moment a clip is queued (before it starts) so its bytes
+   *  can prefetch while the cue / previous clip plays. */
+  onEnqueueClip?: (task: QueuedClipTask) => void;
   getLiveRemainingMs: () => number;
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (handle: ReturnType<typeof setTimeout>) => void;
@@ -129,6 +132,7 @@ export class VoiceTrafficCoordinator {
 
     const entry: QueuedClipTask = { kind: 'clip', ...task };
     this.queue.push(entry);
+    this.callbacks.onEnqueueClip?.(entry);
     this.pump();
     return true;
   }

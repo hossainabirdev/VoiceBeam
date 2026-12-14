@@ -490,7 +490,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 dark:bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 dark:bg-black/75 p-0 sm:p-4"
       onClick={onClose}
     >
       <div
@@ -516,7 +516,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2.5 pb-safe">
+        <div className="vb-scroll flex-1 overflow-y-auto p-3 sm:p-4 space-y-2.5 pb-safe">
           {/* Section 1: Account */}
           <section className={sectionClass('account')}>
             <div className="flex items-center justify-between gap-2">

@@ -4567,7 +4567,11 @@ export class VoiceRelayDO extends DurableObject<Env> {
           { status: 403 }
         );
       }
-      const body = (await request.json().catch(() => ({}))) as {
+      // Two upload shapes, same stored bytes:
+      //  - multipart/form-data (v21+ fast path): raw clip bytes, no
+      //    base64 +33% wire overhead or encode/decode wait.
+      //  - JSON + base64 (older clients / offline-queue retries).
+      type VoiceSendBody = {
         id?: string;
         channelCode?: string;
         targetType?: string;
@@ -4579,13 +4583,56 @@ export class VoiceRelayDO extends DurableObject<Env> {
         liveSessionId?: string;
         waveform?: number[];
       };
-
-      if (
-        !body.audioBase64 ||
-        typeof body.audioBase64 !== 'string' ||
-        body.audioBase64.length > 13.5 * 1024 * 1024
-      ) {
-        return Response.json({ error: 'Invalid voice payload' }, { status: 400 });
+      let body: VoiceSendBody = {};
+      let multipartAudio: Uint8Array | null = null;
+      let multipartFallback: Uint8Array | null = null;
+      const contentType = request.headers.get('content-type') || '';
+      if (contentType.includes('multipart/form-data')) {
+        const form = await request.formData().catch(() => null);
+        if (!form) {
+          return Response.json({ error: 'Invalid voice payload' }, { status: 400 });
+        }
+        const str = (k: string) => {
+          const v = form.get(k);
+          return typeof v === 'string' && v ? v : undefined;
+        };
+        let waveform: number[] | undefined;
+        try {
+          const parsed = JSON.parse(str('waveform') || '[]');
+          if (Array.isArray(parsed)) waveform = parsed;
+        } catch {
+          waveform = undefined;
+        }
+        body = {
+          id: str('id'),
+          channelCode: str('channelCode'),
+          targetType: str('targetType'),
+          targetUserId: str('targetUserId'),
+          durationMs: Number(str('durationMs')) || undefined,
+          kind: str('kind'),
+          liveSessionId: str('liveSessionId'),
+          waveform,
+        };
+        const audioFile = form.get('audio');
+        if (audioFile && typeof audioFile !== 'string') {
+          multipartAudio = new Uint8Array(await audioFile.arrayBuffer());
+        }
+        const fallbackFile = form.get('audioFallback');
+        if (fallbackFile && typeof fallbackFile !== 'string') {
+          multipartFallback = new Uint8Array(await fallbackFile.arrayBuffer());
+        }
+        if (!multipartAudio || multipartAudio.length > 10 * 1024 * 1024) {
+          return Response.json({ error: 'Invalid voice payload' }, { status: 400 });
+        }
+      } else {
+        body = (await request.json().catch(() => ({}))) as VoiceSendBody;
+        if (
+          !body.audioBase64 ||
+          typeof body.audioBase64 !== 'string' ||
+          body.audioBase64.length > 13.5 * 1024 * 1024
+        ) {
+          return Response.json({ error: 'Invalid voice payload' }, { status: 400 });
+        }
       }
 
       const cleanTargetType: VoiceTargetType =
@@ -4670,12 +4717,18 @@ export class VoiceRelayDO extends DurableObject<Env> {
       }
 
       // Optional compatibility copy (ADPCM WAV) for old devices.
-      if (typeof body.audioFallbackBase64 === 'string' && body.audioFallbackBase64.length > 100) {
+      if (
+        multipartFallback ||
+        (typeof body.audioFallbackBase64 === 'string' && body.audioFallbackBase64.length > 100)
+      ) {
         try {
-          const fbB64 = body.audioFallbackBase64.includes(',')
-            ? body.audioFallbackBase64.split(',')[1]
-            : body.audioFallbackBase64;
-          const fbBytes = fromBase64(fbB64);
+          const fbBytes = multipartFallback
+            ? multipartFallback
+            : fromBase64(
+                body.audioFallbackBase64!.includes(',')
+                  ? body.audioFallbackBase64!.split(',')[1]
+                  : body.audioFallbackBase64!
+              );
           if (fbBytes.length >= 44 && fbBytes.length <= 10 * 1024 * 1024 && isAdpcmWavBytes(fbBytes)) {
             this.sql.exec(
               'INSERT OR REPLACE INTO audio_clips (id, data, created_at) VALUES (?, ?, ?)',
@@ -4688,10 +4741,13 @@ export class VoiceRelayDO extends DurableObject<Env> {
           console.warn('[VoiceBeam] fallback clip store failed', err);
         }
       }
-      const b64 = body.audioBase64.includes(',')
-        ? body.audioBase64.split(',')[1]
-        : body.audioBase64;
-      const audioBytes = fromBase64(b64);
+      const audioBytes = multipartAudio
+        ? multipartAudio
+        : fromBase64(
+            body.audioBase64!.includes(',')
+              ? body.audioBase64!.split(',')[1]
+              : body.audioBase64!
+          );
       if (audioBytes.length < 44 || audioBytes.length > 10 * 1024 * 1024) {
         return Response.json({ error: 'Audio buffer out of allowed bounds' }, { status: 400 });
       }
@@ -4743,16 +4799,6 @@ export class VoiceRelayDO extends DurableObject<Env> {
         JSON.stringify(waveformArr)
       );
 
-      this.cleanupExpiredVoice();
-
-      // Keep latest 100 clips to stay lightweight in SQLite
-      this.sql.exec(
-        `DELETE FROM messages WHERE id NOT IN (SELECT id FROM messages ORDER BY created_at DESC LIMIT 100)`
-      );
-      this.sql.exec(
-        `DELETE FROM audio_clips WHERE id NOT IN (SELECT id FROM messages)`
-      );
-
       const record: VoiceMessageRecord = {
         id: msgId,
         channelCode: cleanChannel,
@@ -4796,6 +4842,10 @@ export class VoiceRelayDO extends DurableObject<Env> {
       const signedRelUrl = `${audioUrl}?clipSig=${encodeURIComponent(clipSig)}`;
       const fullClipUrl = new URL(signedRelUrl, request.url).toString();
 
+      // Web Push and FCM dispatch IN PARALLEL: FCM is the closed-app
+      // loud-voice path and used to wait for every Web Push round-trip
+      // first. Cleanup runs while both are in flight.
+      const webPushPromise = (async (): Promise<number> => {
       let pushSent = 0;
       if (targetSubs.length > 0) {
         const vapid = await this.getVapidPair();
@@ -4835,6 +4885,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
           })
         );
       }
+      return pushSent;
+      })();
 
       const clipSeconds = Math.max(1, Math.round(durationMs / 1000));
       const fcmTokens = this.getTargetPushTokens(
@@ -4846,7 +4898,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         true,
         true
       );
-      const fcmSent = await this.dispatchFcmDataPush(fcmTokens, {
+      const fcmPromise = this.dispatchFcmDataPush(fcmTokens, {
         type: 'voice',
         kind,
         liveSessionId: liveSessionId || '',
@@ -4860,6 +4912,20 @@ export class VoiceRelayDO extends DurableObject<Env> {
         targetType: cleanTargetType,
         channelCode: cleanChannel,
       });
+
+      this.cleanupExpiredVoice();
+      // Keep latest 100 clips to stay lightweight in SQLite. The
+      // __fb compatibility copies belong to their message — keep them
+      // (this delete used to wipe every fallback copy right after
+      // upload, so old devices never actually got one).
+      this.sql.exec(
+        `DELETE FROM messages WHERE id NOT IN (SELECT id FROM messages ORDER BY created_at DESC LIMIT 100)`
+      );
+      this.sql.exec(
+        `DELETE FROM audio_clips WHERE id NOT IN (SELECT id FROM messages) AND id NOT IN (SELECT id || '__fb' FROM messages)`
+      );
+
+      const [pushSent, fcmSent] = await Promise.all([webPushPromise, fcmPromise]);
 
       // Busy auto-reply: direct voice to a busy friend lands silently;
       // tell the sender (rate-limited, loop-safe).

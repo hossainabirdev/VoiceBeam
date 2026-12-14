@@ -314,7 +314,7 @@ export const VoiceControls = React.memo(function VoiceControls(props: VoiceContr
               </>
             )}
           </button>
-          <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 text-center">
+          <p className="mt-1.5 h-8 flex items-start justify-center text-xs leading-4 text-zinc-500 dark:text-zinc-400 text-center">
             {listenOnlyBlocked && !isRecording
               ? 'Listen-only room — only admins can speak here'
               : isUploading
@@ -381,7 +381,7 @@ export const VoiceControls = React.memo(function VoiceControls(props: VoiceContr
               </span>
             </button>
           </div>
-          <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400 text-center">
+          <p className="mt-2 h-8 flex items-start justify-center text-xs leading-4 text-zinc-500 dark:text-zinc-400 text-center">
             {listenOnlyBlocked && !isRecording
               ? 'Listen-only room — only admins can speak here'
               : isUploading
@@ -402,43 +402,47 @@ export const VoiceControls = React.memo(function VoiceControls(props: VoiceContr
             )}
           </div>
           <div className="w-full flex items-center justify-center gap-3">
+            {/* Cancel slot always reserved: button shape never morphs */}
+            <button
+              type="button"
+              onClick={() => void stopAndSendRecording(true)}
+              aria-label="Cancel recording"
+              aria-hidden={!isRecording}
+              tabIndex={isRecording ? 0 : -1}
+              className={`min-h-[48px] min-w-[48px] h-12 w-12 shrink-0 rounded-2xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-700 flex items-center justify-center cursor-pointer ${isRecording ? '' : 'invisible pointer-events-none'}`}
+            >
+              <X className="w-5 h-5" />
+            </button>
             {isRecording ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void stopAndSendRecording(true)}
-                  aria-label="Cancel recording"
-                  className="min-h-[48px] min-w-[48px] h-13 w-13 rounded-2xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-700 flex items-center justify-center cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void stopAndSendRecording(false)}
-                  className="flex-1 max-w-xs min-h-[54px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] transition-all flex items-center justify-center gap-2.5 cursor-pointer"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>Send Voice Rec ({formattedRecSec}s)</span>
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => void stopAndSendRecording(false)}
+                className="flex-1 max-w-xs min-h-[54px] rounded-2xl bg-orange-500 px-5 text-sm font-bold text-zinc-950 hover:bg-orange-400 active:scale-[0.98] flex items-center justify-center gap-2.5 cursor-pointer"
+              >
+                <Send className="w-4 h-4" />
+                <span>Send Voice Rec ({formattedRecSec}s)</span>
+              </button>
             ) : (
               <button
                 type="button"
                 onClick={() => void startRecording()}
                 disabled={isUploading || listenOnlyBlocked}
-                className={`w-full max-w-xs min-h-[54px] rounded-2xl px-5 text-sm font-bold transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:cursor-not-allowed ${listenOnlyBlocked ? 'bg-zinc-300 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400' : 'bg-orange-500 text-zinc-950 hover:bg-orange-400 active:scale-[0.98] disabled:opacity-60'}`}
+                className={`flex-1 max-w-xs min-h-[54px] rounded-2xl px-5 text-sm font-bold flex items-center justify-center gap-2.5 cursor-pointer disabled:cursor-not-allowed ${listenOnlyBlocked ? 'bg-zinc-300 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400' : 'bg-orange-500 text-zinc-950 hover:bg-orange-400 active:scale-[0.98] disabled:opacity-60'}`}
               >
                 <Mic className="w-5 h-5" />
                 <span>{listenOnlyBlocked ? 'Listen-only — admins only' : isUploading ? 'Delivering...' : 'Record Voice Rec'}</span>
               </button>
             )}
+            <span aria-hidden="true" className="min-h-[48px] min-w-[48px] h-12 w-12 shrink-0 invisible" />
           </div>
-          <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 text-center">
+          <p className="mt-1.5 h-8 flex items-start justify-center text-xs leading-4 text-zinc-500 dark:text-zinc-400 text-center">
             {listenOnlyBlocked && !isRecording
               ? 'Listen-only room — only admins can speak here'
               : isRecording
                 ? 'Recording privately — tap Send to chime, wake & auto-play loudly (or X to cancel)'
-                : 'Record first (cancelable), then send a voice clip that auto-plays loudly'}
+                : isUploading
+                  ? 'Delivering your voice...'
+                  : 'Record first (cancelable), then send a voice clip that auto-plays loudly'}
           </p>
         </div>
       ) : (

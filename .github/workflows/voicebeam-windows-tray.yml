@@ -1,0 +1,81 @@
+# © 2026 Md. Abir Hossain — VoiceBeam — VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e
+name: Build Windows Tray App
+
+# VoiceBeam Windows tray app (Tauri + WebView2): runs on push when the
+# windows/ folder changes, or manually from the Actions tab. Builds
+# VoiceBeam-Windows.exe and publishes it under its OWN release tag
+# (windows-v0.1.16) with --latest=false, so the Android APK "latest"
+# release and releases/latest/download/VoiceBeam.apk are never disturbed.
+# This workflow never triggers the APK build.
+#
+# The exe is unsigned: Windows SmartScreen will show "Windows protected
+# your PC" on first run -> More info -> Run anyway. No fake signing.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/voicebeam-windows-tray.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: voicebeam-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            windows/src-tauri/target
+          key: cargo-windows-${{ hashFiles('windows/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            cargo-windows-
+
+      - name: Build tray app (release)
+        run: cargo build --release --locked --manifest-path windows/src-tauri/Cargo.toml
+
+      - name: Rename + size gate + summary
+        shell: pwsh
+        run: |
+          Copy-Item windows/src-tauri/target/release/voicebeam-windows.exe VoiceBeam-Windows.exe
+          $size = (Get-Item VoiceBeam-Windows.exe).Length
+          $sha = (Get-FileHash VoiceBeam-Windows.exe -Algorithm SHA256).Hash.ToLower()
+          "### VoiceBeam-Windows.exe`n`n- Size: $size bytes`n- SHA-256: ``$sha```n- Commit: ${{ github.sha }}" >> $env:GITHUB_STEP_SUMMARY
+          if ($size -gt 25MB) { Write-Error "Exe too large: $size bytes (>25 MB)"; exit 1 }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: voicebeam-windows-${{ github.run_number }}
+          path: VoiceBeam-Windows.exe
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+      - name: Publish release asset (own tag, never "latest")
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = 'windows-v0.1.16'
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title 'VoiceBeam Windows v0.1.16' --latest=false --notes 'VoiceBeam Windows tray app: run once, it stays in the system tray (clock er pashe). Window X = hide to tray, voice/ring keep playing loudly until PC shutdown or tray Quit. Starts with Windows (toggle in tray menu). Unsigned exe: SmartScreen -> More info -> Run anyway.'
+          }
+          gh release edit $tag --latest=false
+          gh release upload $tag VoiceBeam-Windows.exe --clobber

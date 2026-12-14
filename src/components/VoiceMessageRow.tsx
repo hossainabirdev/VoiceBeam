@@ -87,7 +87,7 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = React.memo(({
 
   return (
     <div
-      className={`group flex items-center gap-2.5 rounded-xl border px-2.5 py-1.5 transition-colors ${
+      className={`group vb-cv flex items-center gap-2.5 rounded-xl border px-2.5 py-1.5 transition-colors ${
         isPlaying
           ? 'bg-orange-50/70 dark:bg-zinc-900'
           : isOwn

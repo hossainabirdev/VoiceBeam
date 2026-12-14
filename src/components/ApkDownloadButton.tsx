@@ -19,12 +19,12 @@
 
 import React from 'react';
 import { Download } from 'lucide-react';
-import { isNativeCapacitor } from '../lib/nativeBridge';
+import { isNativeCapacitor, isWindowsTrayApp } from '../lib/nativeBridge';
 import { APK_DOWNLOAD_URL } from '../lib/appVersion';
 
-/** Separate Android APK download — web/PWA visitors only, never inside the APK. */
+/** Separate Android APK download — web/PWA visitors only, never inside the APK or the Windows tray app. */
 export const ApkDownloadButton: React.FC = () => {
-  if (isNativeCapacitor()) return null;
+  if (isNativeCapacitor() || isWindowsTrayApp()) return null;
   return (
     <a
       href={APK_DOWNLOAD_URL}

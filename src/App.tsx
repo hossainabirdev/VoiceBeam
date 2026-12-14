@@ -104,12 +104,13 @@ import {
   blobToBase64,
   computeWaveformBarsFromFloats,
   decodeLiveChunkFrame,
-  encodeAdpcmWavBase64,
+  bytesToBase64,
+  encodeAdpcmWavBytes,
   encodeLiveChunkFrame,
   liveSessionHash,
   computeWaveformBars,
   downsampleTo16kHz,
-  encodeWavBase64,
+  encodeWavBytes,
   HOLD_SPEAK_CAPTURE_GAIN,
   normalizeClipChunks,
   normalizeRingToneId,
@@ -456,6 +457,7 @@ export default function App() {
     timer: number;
     modeKey: 'duplex' | 'halfduplex';
   } | null>(null);
+  const cachedRecordCtxRef = useRef<AudioContext | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaRecorderChunksRef = useRef<Blob[]>([]);
   const mediaRecorderMimeRef = useRef<string>('');
@@ -762,6 +764,10 @@ export default function App() {
 
   useEffect(() => {
     const coordinator = new VoiceTrafficCoordinator({
+      onEnqueueClip: (task: QueuedClipTask) => {
+        // Download starts at arrival, overlapping cue/previous clip.
+        voiceEngine.prefetchClip(task.message.audioUrl);
+      },
       onStartClip: (task: QueuedClipTask) => {
         lastPlaybackAtRef.current = Date.now();
         const msg = task.message;
@@ -790,7 +796,7 @@ export default function App() {
           const playOriginal = () => {
             void voiceEngine.playAudioUrl(
               msg.audioUrl,
-              (prog) => { setPlayProgress(prog); coordinator.heartbeatClip(msg.id); },
+              (prog) => { setPlayProgress((prev) => { const q = Math.round(prog * 28) / 28; return q === prev ? prev : q; }); coordinator.heartbeatClip(msg.id); },
               finishHeard,
               () => {
                 unmarkPlayedId(msg.id);
@@ -1060,7 +1066,7 @@ export default function App() {
       await voiceEngine.unlockContext();
       await voiceEngine.playAudioUrl(
         message.audioUrl,
-        (prog) => setPlayProgress(prog),
+        (prog) => setPlayProgress((prev) => { const q = Math.round(prog * 28) / 28; return q === prev ? prev : q; }),
         () => {
           setPlayingId((curr) => (curr === message.id ? null : curr));
           setPlayProgress(0);
@@ -2329,7 +2335,12 @@ export default function App() {
     if (!warmMicRef.current) return;
     window.clearTimeout(warmMicRef.current.timer);
     warmMicRef.current.stream.getTracks().forEach((t) => t.stop());
-    void warmMicRef.current.ctx.close().catch(() => {});
+    // Keep the AudioContext (capture worklet already loaded) for the
+    // next recording — saves context+worklet setup on the next tap.
+    // The mic stream is stopped, so no idle mic indicator.
+    if (warmMicRef.current.ctx.state !== 'closed') {
+      cachedRecordCtxRef.current = warmMicRef.current.ctx;
+    }
     warmMicRef.current = null;
   };
 
@@ -2377,7 +2388,7 @@ export default function App() {
       warmMicRef.current = { stream, ctx, timer, modeKey };
       return;
     }
-    if (ctx) void ctx.close().catch(() => {});
+    if (ctx && ctx.state !== 'closed') cachedRecordCtxRef.current = ctx;
     if (stream) stream.getTracks().forEach((t) => t.stop());
   };
 
@@ -2490,6 +2501,31 @@ export default function App() {
         : `live-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
       : '';
 
+    // Direct Mic fast start: open the mic WHILE the tx-start cue plays
+    // (capture graph attaches only after the cue, so the beep is never
+    // recorded/transmitted). Saves the ~115ms cue from the serial path.
+    let earlyStreamPromise: Promise<MediaStream> | null = null;
+    if (isStreamingMode && !warmMicRef.current) {
+      earlyStreamPromise = navigator.mediaDevices.getUserMedia({
+        audio: {
+          sampleRate: { ideal: 48000 },
+          channelCount: { ideal: 1 },
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: false,
+        },
+      });
+      earlyStreamPromise.catch(() => {});
+    }
+    const abandonEarlyStream = () => {
+      if (earlyStreamPromise) {
+        void earlyStreamPromise
+          .then((s) => s.getTracks().forEach((t) => t.stop()))
+          .catch(() => {});
+        earlyStreamPromise = null;
+      }
+    };
+
     try {
       // Wait cleanly for tx-start cue (~115ms) before attaching capture source
       // so speaker beep never triggers AGC/AEC ducking on opening syllables.
@@ -2505,6 +2541,7 @@ export default function App() {
         if (armed) setAudioArmed(true);
       }
       if (!recordingIntentRef.current) {
+        abandonEarlyStream();
         if (isStreamingMode && wsRef.current?.readyState === WebSocket.OPEN) {
           wsRef.current.send(
             JSON.stringify({
@@ -2535,7 +2572,8 @@ export default function App() {
         ctx = warm.ctx;
       } else {
         stopWarmMic();
-        stream = await navigator.mediaDevices.getUserMedia({
+        stream = await (earlyStreamPromise ??
+          navigator.mediaDevices.getUserMedia({
           audio: {
             sampleRate: { ideal: 48000 },
             channelCount: { ideal: 1 },
@@ -2545,7 +2583,8 @@ export default function App() {
             // already normalizes outgoing level without it.
             autoGainControl: false,
           },
-        });
+          }));
+        earlyStreamPromise = null;
         setMicPermState('granted');
         setMicPromptKind(null);
         // Some browsers silently downgrade AEC from the initial
@@ -2559,17 +2598,20 @@ export default function App() {
         } catch {
           // track keeps initial constraints
         }
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        ctx = new AudioCtx({ latencyHint: 'interactive' });
+        const cachedCtx = cachedRecordCtxRef.current;
+        cachedRecordCtxRef.current = null;
+        if (cachedCtx && cachedCtx.state !== 'closed') {
+          ctx = cachedCtx;
+        } else {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          ctx = new AudioCtx({ latencyHint: 'interactive' });
+        }
       }
       if (ctx.state === 'suspended') await ctx.resume();
       if (!recordingIntentRef.current) {
-        const timer = window.setTimeout(() => {
-          stream.getTracks().forEach((t) => t.stop());
-          void ctx.close().catch(() => {});
-        }, 45000);
+        const timer = window.setTimeout(stopWarmMic, 45000);
         warmMicRef.current = { stream, ctx, timer, modeKey: desiredModeKey };
         if (isStreamingMode && wsRef.current?.readyState === WebSocket.OPEN) {
           wsRef.current.send(
@@ -2675,7 +2717,7 @@ export default function App() {
         const buf = new Float32Array(noteAnalyserRef.current?.fftSize || 512);
         recordTimerRef.current = window.setInterval(() => {
           const elapsed = Date.now() - recordStartRef.current;
-          setRecordingMs(elapsed);
+          setRecordingMs(Math.floor(elapsed / 100) * 100);
           const analyser = noteAnalyserRef.current;
           if (analyser) {
             analyser.getFloatTimeDomainData(buf);
@@ -2685,7 +2727,7 @@ export default function App() {
               if (abs > peak) peak = abs;
             }
             notePeaksRef.current.push(peak);
-            setMicLevel(Math.min(1, peak * 2.2));
+            setMicLevel((prev) => { const q = Math.round(Math.min(1, peak * 2.2) * 20) / 20; return q === prev ? prev : q; });
           }
           if (elapsed >= 300000) {
             void stopAndSendRecording();
@@ -2729,7 +2771,7 @@ export default function App() {
             const abs = Math.abs(input[i]);
             if (abs > peak) peak = abs;
           }
-          setMicLevel(Math.min(1, peak * 2.2));
+          setMicLevel((prev) => { const q = Math.round(Math.min(1, peak * 2.2) * 20) / 20; return q === prev ? prev : q; });
         }
 
         let framePeak = 0;
@@ -2805,12 +2847,13 @@ export default function App() {
 
       recordTimerRef.current = window.setInterval(() => {
         const elapsed = Date.now() - recordStartRef.current;
-        setRecordingMs(elapsed);
+        setRecordingMs(Math.floor(elapsed / 100) * 100);
         if (txModeRef.current !== 'live' && elapsed >= 300000) {
           void stopAndSendRecording();
         }
       }, 100);
     } catch (err) {
+      abandonEarlyStream();
       recordingIntentRef.current = false;
       if (isStreamingMode && wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(
@@ -2841,6 +2884,12 @@ export default function App() {
     recordingIntentRef.current = false;
     if (!isRecordingRef.current || stoppingRef.current) return;
     stoppingRef.current = true;
+    // v20: "Delivering..." from the Send tap itself. Previously
+    // isUploading flipped only after decode/encode/base64 (~1s), so the
+    // button flashed back to enabled "Record Voice Rec" in between —
+    // the 1-second morph. Now record -> send -> delivering -> delivered
+    // is one stable shape, status text only.
+    if (!cancel) setIsUploading(true);
     // Release tail (Hold Speak): keep capturing 140ms after release so
     // the last word is never clipped off mid-syllable.
     if (!cancel && txModeRef.current === 'ptt') {
@@ -2926,35 +2975,52 @@ export default function App() {
         setMicError('Hold a little longer to speak.');
         window.setTimeout(() => setMicError(null), 1800);
       }
+      setIsUploading(false);
       return;
     }
 
     let clipDurationMs = Math.max(260, Math.round(elapsedMs));
-    let audioBase64 = '';
-    let audioFallbackBase64 = '';
+    // Binary upload (multipart): the exact same clip bytes as before,
+    // just no base64 (+33% wire bytes + encode wait) on the send path.
+    // Quality settings (48kHz Opus 64kbps) are untouched.
+    let audioBlob: Blob | null = null;
+    let audioFallbackBytes: Uint8Array | null = null;
     let audioMime = 'audio/wav';
     let waveform: number[] = [];
 
     if (hasOpus && opusBlob) {
+      audioBlob = opusBlob;
       const head = new Uint8Array(await opusBlob.slice(0, 12).arrayBuffer());
       audioMime = sniffAudioMime(head).mime;
-      audioBase64 = await blobToBase64(opusBlob);
       waveform = computeWaveformBarsFromFloats(new Float32Array(capturedPeaks), 28);
       // Compatibility copy: old devices (Galaxy J2 era) cannot decode
       // WebM/Opus. Decode our own clip here and upload an ADPCM WAV
       // fallback alongside; modern receivers still play the Opus
       // original first, so quality there is unchanged.
       try {
-        const ctx = await voiceEngine.unlockContext();
-        const decoded = await ctx.decodeAudioData(await opusBlob.arrayBuffer());
-        const mono = decoded.getChannelData(0);
-        const pcm24 = downsampleTo16kHz(mono, decoded.sampleRate);
+        const clipBytes = await opusBlob.arrayBuffer();
+        let mono: Float32Array;
+        let decodedRate: number;
+        try {
+          // Native resample to 24kHz during decode (faster than the
+          // JS sinc downsample of a 48kHz buffer; fallback copy only).
+          const offline = new OfflineAudioContext(1, 1, VOICE_SAMPLE_RATE);
+          const decoded = await offline.decodeAudioData(clipBytes.slice(0));
+          mono = decoded.getChannelData(0);
+          decodedRate = decoded.sampleRate;
+        } catch {
+          const ctx = await voiceEngine.unlockContext();
+          const decoded = await ctx.decodeAudioData(clipBytes);
+          mono = decoded.getChannelData(0);
+          decodedRate = decoded.sampleRate;
+        }
+        const pcm24 = downsampleTo16kHz(mono, decodedRate);
         if (pcm24.length > 0) {
           // Loudness-normalize the compatibility copy (quiet Hold
           // Speak clips arrive loud on native/closed-app/old devices
           // that play this ADPCM copy at fixed volume).
           const normalized = normalizeClipChunks([pcm24]);
-          audioFallbackBase64 = encodeAdpcmWavBase64(normalized, VOICE_SAMPLE_RATE);
+          audioFallbackBytes = encodeAdpcmWavBytes(normalized, VOICE_SAMPLE_RATE);
           waveform = computeWaveformBars(normalized, 28);
         }
       } catch (err) {
@@ -2969,9 +3035,10 @@ export default function App() {
         Math.round((normalizedSamples / VOICE_SAMPLE_RATE) * 1000) || elapsedMs
       );
       const useCompactAdpcm = normalizedSamples > VOICE_SAMPLE_RATE * 175;
-      audioBase64 = useCompactAdpcm
-        ? encodeAdpcmWavBase64(normalizedChunks, VOICE_SAMPLE_RATE)
-        : encodeWavBase64(normalizedChunks, VOICE_SAMPLE_RATE);
+      const wavBytes = useCompactAdpcm
+        ? encodeAdpcmWavBytes(normalizedChunks, VOICE_SAMPLE_RATE)
+        : encodeWavBytes(normalizedChunks, VOICE_SAMPLE_RATE);
+      audioBlob = new Blob([wavBytes.buffer as ArrayBuffer], { type: 'audio/wav' });
       audioMime = 'audio/wav';
       waveform = computeWaveformBars(normalizedChunks, 28);
     }
@@ -2981,19 +3048,24 @@ export default function App() {
         ? crypto.randomUUID()
         : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
-    const voicePayload = {
+    const voiceMeta = {
       id: msgId,
       channelCode: routeChannel,
       targetType: routeType,
       targetUserId: routeTargetId,
       durationMs: clipDurationMs,
-      audioBase64,
-      audioFallbackBase64: audioFallbackBase64 || undefined,
       audioMime,
       kind: modeAtStop === 'live' ? 'live-archive' : 'voice',
       liveSessionId: modeAtStop === 'live' ? liveSessionIdRef.current || undefined : undefined,
       waveform,
     };
+    if (!audioBlob) {
+      setIsUploading(false);
+      setMicError('Could not deliver voice clip. Check your internet connection.');
+      return;
+    }
+    const clipBlob: Blob = audioBlob;
+    const fallbackBytes = audioFallbackBytes;
     // Optimistic row: 'Sending…' until server accepts (then 'Sent').
     // Delivered/Heard only ever come from receiver-device acks.
     const meNow = authUserRef.current;
@@ -3024,10 +3096,18 @@ export default function App() {
       setMessages((prev) =>
         prev.map((m) => (m.id === msgId ? { ...m, localStatus: 'queued' } : m))
       );
+      // Offline queue keeps the JSON/base64 shape (stored payload);
+      // base64 is computed only here, never on the fast upload path.
       const queued = await enqueueSend({
         id: msgId,
         kind: 'voice',
-        payload: voicePayload,
+        payload: {
+          ...voiceMeta,
+          audioBase64: await blobToBase64(clipBlob),
+          audioFallbackBase64: fallbackBytes
+            ? bytesToBase64(fallbackBytes)
+            : undefined,
+        },
         targetLabel: routeType === 'direct' && routeTargetId ? `@${routeTargetId}` : `#${routeChannel}`,
         targetType: routeType,
         targetUserId: routeType === 'direct' ? routeTargetId : undefined,
@@ -3043,13 +3123,31 @@ export default function App() {
     };
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       await queueThisVoice();
+      setIsUploading(false);
       return;
     }
-    setIsUploading(true);
     try {
+      const form = new FormData();
+      form.set('id', voiceMeta.id);
+      form.set('channelCode', voiceMeta.channelCode || '');
+      form.set('targetType', voiceMeta.targetType);
+      if (voiceMeta.targetUserId) form.set('targetUserId', voiceMeta.targetUserId);
+      form.set('durationMs', String(voiceMeta.durationMs));
+      form.set('audioMime', voiceMeta.audioMime);
+      form.set('kind', voiceMeta.kind);
+      if (voiceMeta.liveSessionId) form.set('liveSessionId', voiceMeta.liveSessionId);
+      form.set('waveform', JSON.stringify(voiceMeta.waveform));
+      form.set('audio', clipBlob, 'clip');
+      if (fallbackBytes) {
+        form.set(
+          'audioFallback',
+          new Blob([fallbackBytes.buffer as ArrayBuffer], { type: 'audio/wav' }),
+          'fallback.wav'
+        );
+      }
       const res = await apiFetchRetry('/api/voice/send', {
         method: 'POST',
-        body: JSON.stringify(voicePayload),
+        body: form,
       });
       if (res.status === 401) {
         setAuthUser(null);

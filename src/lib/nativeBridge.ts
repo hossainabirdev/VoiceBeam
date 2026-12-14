@@ -113,7 +113,10 @@ export async function syncNativeTranslateVoicePref(pref: string): Promise<void> 
 export async function preloadNativeTranslate(
   targetLang: string | null
 ): Promise<boolean> {
-  if (!isNativeCapacitor() || !targetLang) return false;
+  if (!targetLang) return false;
+  // Web/PWA: server translate, nothing to preload — ready at once
+  // (returning false left the Chrome picker stuck on 'failed').
+  if (!isNativeCapacitor()) return true;
   try {
     const res = await VoiceBeamNative.preloadTranslate({ targetLang });
     return res?.ready === true;
@@ -237,6 +240,29 @@ export async function detectDeviceBrand(): Promise<DeviceBrand> {
 
 export function isNativeCapacitor(): boolean {
   return Capacitor.isNativePlatform();
+}
+
+const WINDOWS_TRAY_STORAGE_KEY = 'voicebeam_windows_tray';
+
+/** True inside the VoiceBeam Windows tray app (WebView2 shell). The tray
+ *  window loads the live site with ?vb_windows=1; the marker is then
+ *  persisted so in-app navigation that drops the query still counts.
+ *  Download/install buttons hide here — the app is already installed. */
+export function isWindowsTrayApp(): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    if (new URLSearchParams(window.location.search).get('vb_windows') === '1') {
+      try {
+        localStorage.setItem(WINDOWS_TRAY_STORAGE_KEY, '1');
+      } catch {
+        // storage unavailable — query marker alone still counts this load
+      }
+      return true;
+    }
+    return localStorage.getItem(WINDOWS_TRAY_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function getStoredNativeTokens(): { fcmToken: string | null; voipToken: string | null } {

@@ -1,0 +1,29 @@
+# VoiceBeam Windows tray app — © 2026 Md. Abir Hossain. All Rights Reserved.
+# Fingerprint: VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e
+[package]
+name = "voicebeam-windows"
+version = "0.1.16"
+description = "VoiceBeam Windows tray app — voice straight out of the PC speaker, even with the window closed to tray"
+authors = ["Md. Abir Hossain"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2.10", features = ["tray-icon", "wry"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+
+# Must match the webview2-com version wry (via tauri 2.10) links against,
+# or the PermissionRequested handler type will not satisfy its bound.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+
+# Smallest exe for low-end PCs: size-optimised, stripped, single codegen unit.
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = true
+panic = "abort"
