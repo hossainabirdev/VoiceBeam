@@ -21,7 +21,7 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import { PushNotifications, type ActionPerformed, type PushNotificationSchema, type Token } from '@capacitor/push-notifications';
 import { apiFetch } from './api';
 import type { VoiceTargetType } from '../types';
-import type { TranslatePackStatus, TranslatePrefs } from './voiceTranslate';
+import type { TranslatePrefs } from './voiceTranslate';
 
 export type RuntimePlatform = 'android' | 'ios' | 'web';
 
@@ -58,14 +58,8 @@ export interface VoiceBeamNativePlugin {
   preloadTranslate(options: { targetLang: string }): Promise<{ ready?: boolean }> ;
   /** Both pack statuses for the picker: ML Kit translation model +
    *  on-device speech-recognition packs (installed/pending/downloadable). */
-  getTranslatePackStatus(options: {
-    targetLang: string;
-  }): Promise<TranslatePackStatus>;
   /** Download missing packs: translation model + recognition packs
    *  for the candidate source locales. Resolves with fresh status. */
-  downloadTranslatePacks(options: {
-    targetLang: string;
-  }): Promise<TranslatePackStatus>;
   /** On-device transcribe -> translate -> speak. spoken=false means the
    *  caller must play the original voice instead. */
   translateAndSpeak(options: {
@@ -123,28 +117,8 @@ export async function preloadNativeTranslate(
 }
 
 /** Both pack statuses for the picker; null on web/older APK. */
-export async function getNativeTranslatePackStatus(
-  targetLang: string | null
-): Promise<TranslatePackStatus | null> {
-  if (!isNativeCapacitor() || !targetLang) return null;
-  try {
-    return (await VoiceBeamNative.getTranslatePackStatus({ targetLang })) ?? null;
-  } catch {
-    return null; // older APK: picker shows checking/unavailable honestly
-  }
-}
 
 /** Download translation + recognition packs; null on web/older APK. */
-export async function downloadNativeTranslatePacks(
-  targetLang: string | null
-): Promise<TranslatePackStatus | null> {
-  if (!isNativeCapacitor() || !targetLang) return null;
-  try {
-    return (await VoiceBeamNative.downloadTranslatePacks({ targetLang })) ?? null;
-  } catch {
-    return null;
-  }
-}
 
 /** Ask native to speak the clip translated; false = play original.
  *  The reason is ALWAYS surfaced by the caller — no silent fallback. */

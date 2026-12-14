@@ -54,6 +54,8 @@ export interface Env {
   OWNERSHIP_LOG?: KVNamespace;
   /** Comma-separated owner @IDs allowed to review reports (e.g. "MRABIR,MR_ABIR"). */
   OWNER_IDS?: string;
+  /** Workers AI binding for server-side voice translation (no API key). */
+  AI?: Ai;
 }
 
 type VoiceTargetType = 'channel' | 'direct';
@@ -188,7 +190,7 @@ interface VapidKeyPair {
 // Latest published APK fallback version. If GitHub API is unreachable,
 // this fallback constant is used. Otherwise worker automatically reads
 // the latest GitHub release tag (cached for 30 minutes).
-const LATEST_APK_VERSION = '0.1.14';
+const LATEST_APK_VERSION = '0.1.15';
 
 const SESSION_COOKIE_NAME = 'voxbeam_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30;
@@ -275,6 +277,32 @@ function sniffClipMime(b: Uint8Array): { mime: string; ext: string } {
   if (b.length > 4 && b[0]===0x4f && b[1]===0x67 && b[2]===0x67 && b[3]===0x53) return { mime:'audio/ogg', ext:'ogg' };
   if (b.length > 8 && b[4]===0x66 && b[5]===0x74 && b[6]===0x79 && b[7]===0x70) return { mime:'audio/mp4', ext:'m4a' };
   return { mime:'audio/wav', ext:'wav' };
+}
+
+
+// ── Server-side voice translation (Workers AI, free tier) ───────────
+// Whisper large-v3-turbo transcribes + detects language; m2m100-1.2b
+// translates. No API keys: the AI binding is account-scoped. Free tier
+// is 10,000 neurons/day; exhaustion surfaces as reason
+// 'server-unavailable' and the original voice plays (never silent).
+const TRANSLATE_LANGS = ['en','bn','es','hi','ur','ar','fr','de','pt','ru','zh','ja'];
+const WHISPER_MODEL = '@cf/openai/whisper-large-v3-turbo';
+const TRANSLATE_MODEL = '@cf/meta/m2m100-1.2b';
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+}
+function parseClipIdFromAudioUrl(audioUrl: string): { clipId: string; clipSig: string } | null {
+  try {
+    const u = new URL(audioUrl, 'https://voicebeam.hossainabirdev.workers.dev');
+    const m = u.pathname.match(/^\/api\/audio\/([a-zA-Z0-9_-]{6,64})\.(wav|webm|ogg|m4a)$/);
+    if (!m) return null;
+    return { clipId: m[1], clipSig: u.searchParams.get('clipSig') || '' };
+  } catch { return null; }
 }
 
 function fromBase64(b64: string): Uint8Array {
@@ -2905,6 +2933,95 @@ export class VoiceRelayDO extends DurableObject<Env> {
         headers['Content-Disposition'] = `attachment; filename="voicebeam-voice.${sniffed.ext}"`;
       }
       return new Response(toArrayBuffer(clipBytes), { headers });
+    }
+
+
+    if (pathname === '/api/voice/translate' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as {
+        audioUrl?: string; clipId?: string; targetLang?: string;
+      };
+      const targetLang = String(body.targetLang || '').toLowerCase();
+      if (!TRANSLATE_LANGS.includes(targetLang)) {
+        return Response.json({ ok: false, reason: 'bad-target' }, { status: 400 });
+      }
+      const parsed = body.audioUrl ? parseClipIdFromAudioUrl(String(body.audioUrl)) : null;
+      const clipId = parsed?.clipId || String(body.clipId || '');
+      if (!/^[a-zA-Z0-9_-]{6,64}$/.test(clipId)) {
+        return Response.json({ ok: false, reason: 'bad-clip' }, { status: 400 });
+      }
+      const msg = this.sql
+        .exec<MessageRow>('SELECT * FROM messages WHERE id = ?', clipId)
+        .toArray()[0];
+      if (!msg) return Response.json({ ok: false, reason: 'clip-not-found' }, { status: 404 });
+      if (msg.target_type !== 'direct' || msg.kind !== 'voice') {
+        return Response.json({ ok: false, reason: 'not-translatable' }, { status: 403 });
+      }
+      // Dual auth mirroring /api/audio/: session cookie + access check,
+      // or the signed clipSig capability from the push payload
+      // (closed-app native service may have no WebView cookie).
+      const authAcc = await this.getAuthAccount(request);
+      let rateKey: string;
+      if (authAcc) {
+        if (!this.canUserAccessMessage(authAcc.user_id, msg)) {
+          return Response.json({ ok: false, reason: 'unauthorized' }, { status: 403 });
+        }
+        if (this.isSuspended(authAcc.user_id)) {
+          return Response.json({ ok: false, reason: 'unauthorized' }, { status: 403 });
+        }
+        rateKey = `translate:${authAcc.user_id}`;
+      } else {
+        const sig = parsed?.clipSig || '';
+        const validSig = sig ? await verifyClipToken(sig, clipId, this.getSessionSecret()) : false;
+        if (!validSig) return Response.json({ ok: false, reason: 'unauthorized' }, { status: 401 });
+        rateKey = `translate-clip:${clipId}`;
+      }
+      if (!this.checkRateLimit(rateKey, 60, 60 * 60 * 1000)) {
+        return Response.json({ ok: false, reason: 'rate-limited' }, { status: 429 });
+      }
+      if (msg.created_at < Date.now() - 24 * 60 * 60 * 1000) {
+        return Response.json({ ok: false, reason: 'clip-not-found' }, { status: 404 });
+      }
+      const clip = this.sql
+        .exec<{ data: ArrayBuffer }>('SELECT data FROM audio_clips WHERE id = ?', clipId)
+        .toArray()[0];
+      if (!clip?.data) return Response.json({ ok: false, reason: 'clip-not-found' }, { status: 404 });
+      let clipBytes: Uint8Array = new Uint8Array(clip.data);
+      if (clipBytes.length > 10 * 1024 * 1024) {
+        return Response.json({ ok: false, reason: 'too-long' }, { status: 413 });
+      }
+      if (isAdpcmWavBytes(clipBytes)) {
+        const pcm = transcodeAdpcmToPcmWav(clipBytes);
+        if (pcm) clipBytes = pcm;
+      }
+      if (!this.env.AI) {
+        return Response.json({ ok: false, reason: 'server-unavailable' }, { status: 503 });
+      }
+      try {
+        const stt = (await this.env.AI.run(WHISPER_MODEL as never, {
+          audio: bytesToBase64(clipBytes),
+          task: 'transcribe',
+          vad_filter: true,
+        } as never)) as { text?: string; transcription_info?: { language?: string }; language?: string };
+        const transcript = String(stt?.text || '').trim();
+        if (!transcript) return Response.json({ ok: false, reason: 'no-speech' });
+        let sourceLang = String(stt?.transcription_info?.language || stt?.language || '')
+          .toLowerCase().split('-')[0];
+        if (!TRANSLATE_LANGS.includes(sourceLang)) sourceLang = '';
+        if (sourceLang && sourceLang === targetLang) {
+          return Response.json({ ok: false, reason: 'same-language', sourceLang });
+        }
+        const tr = (await this.env.AI.run(TRANSLATE_MODEL as never, {
+          text: transcript.slice(0, 2000),
+          ...(sourceLang ? { source_lang: sourceLang } : {}),
+          target_lang: targetLang,
+        } as never)) as { translated_text?: string };
+        const translatedText = String(tr?.translated_text || '').trim();
+        if (!translatedText) return Response.json({ ok: false, reason: 'empty-translation', sourceLang });
+        return Response.json({ ok: true, translatedText, sourceLang: sourceLang || undefined, targetLang });
+      } catch (err) {
+        console.error('voice translate AI failed', err);
+        return Response.json({ ok: false, reason: 'server-unavailable' }, { status: 503 });
+      }
     }
 
     // Authenticated routes below

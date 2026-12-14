@@ -55,15 +55,11 @@ import {
   resetSessionTranslatePrefs,
   saveLastTranslatePick,
   setSessionTranslatePrefs,
-  summarizePackStatus,
   translateLanguageLabel,
   withTranslateChoice,
-  type TranslatePackStatus,
   type TranslatePrefs,
 } from '../lib/voiceTranslate';
 import {
-  downloadNativeTranslatePacks,
-  getNativeTranslatePackStatus,
   isNativeCapacitor,
   preloadNativeTranslate,
   syncNativeTranslatePrefs,
@@ -268,11 +264,6 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
     code: string;
     status: 'downloading' | 'ready' | 'failed';
   } | null>(null);
-  // BOTH packs (ML Kit translation + speech recognition) for the
-  // picker language — recognition was the invisible missing half.
-  const [translatePackStatus, setTranslatePackStatus] =
-    useState<TranslatePackStatus | null>(null);
-  const [translatePackBusy, setTranslatePackBusy] = useState(false);
   // Translate is native-APK only: on PWA/web/desktop the globe button is
   // not rendered at all (no layout gap beside bell/shield).
   const [showTranslateButton] = useState(() =>
@@ -303,22 +294,9 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
     }
     setTranslateSearch('');
     setTranslatePickerId(friendId);
-    // Warm model + TTS for the likely choice while the user decides,
-    // and show BOTH pack statuses honestly in the picker.
-    const likely = translatePrefs[friendId] || lastTranslatePick;
+    // Warm the TTS voice for the likely choice; translation itself
+    // runs on the server (Workers AI), no packs to download.
     void preloadNativeTranslate(translatePrefs[friendId] || lastTranslatePick);
-    setTranslatePackStatus(null);
-    if (likely) {
-      void getNativeTranslatePackStatus(likely).then(setTranslatePackStatus);
-    }
-  };
-  const downloadTranslatePacks = (code: string) => {
-    setTranslatePackBusy(true);
-    void downloadNativeTranslatePacks(code)
-      .then((status) => {
-        if (status) setTranslatePackStatus(status);
-      })
-      .finally(() => setTranslatePackBusy(false));
   };
   const chooseTranslate = (friendId: string, code: string | null) => {
     const next = withTranslateChoice(translatePrefs, friendId, code);
@@ -337,18 +315,10 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
     }
     saveLastTranslatePick(code);
     setLastTranslatePick(code);
-    // Keep the picker open with honest progress while BOTH on-demand
-    // packs download (translation model + recognition packs), then
-    // close smoothly only when both are actually ready. If a pack is
-    // still missing the picker stays open showing which one and a
-    // download button — never a false "ready".
+    // Server translation: nothing to download. Warm TTS, show ready,
+    // then close smoothly.
     setTranslateDownload({ friendId, code, status: 'downloading' });
-    void Promise.all([
-      preloadNativeTranslate(code),
-      downloadNativeTranslatePacks(code),
-    ]).then(([modelReady, packStatus]) => {
-      if (packStatus) setTranslatePackStatus(packStatus);
-      const ready = modelReady && summarizePackStatus(packStatus).ready;
+    void preloadNativeTranslate(code).then((ready) => {
       setTranslateDownload((cur) =>
         cur && cur.friendId === friendId && cur.code === code
           ? { ...cur, status: ready ? 'ready' : 'failed' }
@@ -1511,17 +1481,17 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                                     {translateDownload.status === 'downloading' && (
                                       <>
                                         <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-500" />
-                                        Downloading language pack…
+                                        Preparing translation…
                                       </>
                                     )}
                                     {translateDownload.status === 'ready' && (
                                       <>
                                         <Check className="w-3.5 h-3.5 text-emerald-500" />
-                                        Ready — works offline now
+                                        Ready — server translation on
                                       </>
                                     )}
                                     {translateDownload.status === 'failed' && (
-                                      <>Download failed — original voice will play</>
+                                      <>Could not prepare — original voice will play</>
                                     )}
                                   </p>
                                   <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
@@ -1537,44 +1507,6 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                                   </div>
                                 </div>
                               )}
-                            {(() => {
-                              const packCode =
-                                translateDownload?.friendId === u.userId
-                                  ? translateDownload.code
-                                  : translateCode || lastTranslatePick;
-                              if (!packCode) return null;
-                              const summary = summarizePackStatus(
-                                translatePackStatus?.targetLang === packCode
-                                  ? translatePackStatus
-                                  : null
-                              );
-                              return (
-                                <div
-                                  role="status"
-                                  aria-live="polite"
-                                  className="mt-1 rounded-xl bg-zinc-50 dark:bg-zinc-900 px-2.5 py-2 space-y-1"
-                                >
-                                  <p className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">
-                                    {summary.translateLabel}
-                                  </p>
-                                  <p className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">
-                                    {summary.recognitionLabel}
-                                  </p>
-                                  {!summary.ready && (
-                                    <button
-                                      type="button"
-                                      disabled={translatePackBusy}
-                                      onClick={() => downloadTranslatePacks(packCode)}
-                                      className="min-h-[36px] w-full rounded-lg bg-orange-500 px-2 text-[11px] font-bold text-white disabled:opacity-60 cursor-pointer"
-                                    >
-                                      {translatePackBusy
-                                        ? 'Downloading packs…'
-                                        : 'Download translation + recognition packs'}
-                                    </button>
-                                  )}
-                                </div>
-                              );
-                            })()}
                           </div>
                         </>
                       )}

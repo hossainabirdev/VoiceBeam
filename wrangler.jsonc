@@ -4,6 +4,7 @@
   "main": "worker/index.ts",
   "compatibility_date": "2025-09-01",
   "workers_dev": true,
+  "ai": { "binding": "AI" },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",

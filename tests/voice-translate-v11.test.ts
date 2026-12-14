@@ -31,7 +31,6 @@ import {
   saveLastTranslatePick,
   setSessionTranslatePrefs,
   translateTargetFor,
-  translationConfident,
   voiceMatchFromSender,
   withTranslateChoice,
 } from '../src/lib/voiceTranslate';
@@ -106,27 +105,12 @@ test('gate: emergency/channel/live-archive/own/other-target never translated', (
   assert.equal(translateTargetFor(prefs, directClip, null), null);
 });
 
-test('confidence gate + voice matching clamps', () => {
-  assert.equal(translationConfident(0.9, 'es', 'bn'), true);
-  assert.equal(translationConfident(0.55, 'es', 'bn'), true);
-  assert.equal(translationConfident(0.54, 'es', 'bn'), false);
-  assert.equal(translationConfident(0.9, 'und', 'bn'), false);
-  assert.equal(translationConfident(0.9, 'bn', 'bn'), false);
-  assert.equal(translationConfident(null, 'es', 'bn'), true);
-  const female = voiceMatchFromSender(220, 1.1);
-  assert.equal(female.genderHint, 'female');
-  assert.ok(female.pitch >= 0.7 && female.pitch <= 1.4);
-  assert.equal(female.rate, 1.1);
-  const male = voiceMatchFromSender(100, 2);
-  assert.equal(male.genderHint, 'male');
-  assert.equal(male.rate, 1.2);
-  assert.deepEqual(voiceMatchFromSender(null, null), {
-    pitch: 1,
-    rate: 1,
-    genderHint: 'unknown',
-  });
-  assert.equal(voiceMatchFromSender(400, 0.1).pitch, 1.4);
-  assert.equal(voiceMatchFromSender(60, 0.1).pitch, 0.7);
+test('voice matching clamps (server STT, native TTS match)', () => {
+  assert.equal(voiceMatchFromSender(220, 1).genderHint, 'female');
+  assert.equal(voiceMatchFromSender(100, 2).rate, 1.2);
+  assert.deepEqual(voiceMatchFromSender(null, null), { pitch: 1, rate: 1, genderHint: 'unknown' });
+  assert.equal(voiceMatchFromSender(400, 1).pitch, 1.4);
+  assert.equal(voiceMatchFromSender(60, 1).pitch, 0.7);
   assert.equal(voiceMatchFromSender(120, 0.1).rate, 0.85);
 });
 
@@ -162,39 +146,22 @@ test('web coordinator + bridge: translate race, original fallback, manual untouc
   assert.match(bridge, /export async function nativeTranslateAndSpeak/);
 });
 
-test('native engine: on-device, native mirror for closed-app, hard cap, fallbacks', () => {
+test('native engine: server translate, native mirror, hard cap, fallbacks', () => {
   const engine = read(`${KT}/VoiceTranslateEngine.kt`);
-  assert.match(engine, /getSharedPreferences/); // closed-app mirror
-  assert.match(engine, /clearSessionPrefs\(context: Context\)/);
-  assert.match(engine, /fun preloadModels\(targetLang: String, onReady:/);
-  assert.match(engine, /listOf\("en", "bn", "es", "hi", "ur", "ar"\)/);
-  assert.match(engine, /fmt=adpcm/);
-  assert.match(engine, /CookieManager\.getInstance\(\)\.getCookie/);
-  assert.match(engine, /audioFormat == 0x11/); // IMA ADPCM decode
-  assert.match(engine, /resampleTo16k/);
+  assert.match(engine, /translate_session_prefs_json/);
+  assert.match(engine, /clearSessionPrefs/);
+  assert.match(engine, /api\/voice\/translate/);
+  assert.match(engine, /X-Requested-With/);
+  assert.match(engine, /CookieManager/);
   assert.match(engine, /estimatePitchHz/);
-  assert.match(engine, /coerceIn\(0\.7f, 1\.4f\)/);
-  assert.match(engine, /coerceIn\(0\.85f, 1\.2f\)/);
-  assert.match(engine, /createOnDeviceSpeechRecognizer/);
-  assert.match(engine, /EXTRA_AUDIO_SOURCE/);
-  assert.match(engine, /ENCODING_PCM_16BIT/);
-  assert.match(engine, /0\.6s silence/);
-  assert.match(engine, /EXTRA_ENABLE_LANGUAGE_DETECTION/);
-  for (const tag of ['bn-BD','en-US','es-ES','hi-IN','ur-PK','ar-SA','fr-FR','de-DE','pt-BR','ru-RU','zh-CN','ja-JP']) {
-    assert.ok(engine.includes(`"${tag}"`), tag);
-  }
-  assert.match(engine, /MIN_CONFIDENCE = 0\.55f/);
-  assert.match(engine, /LanguageIdentification\.getClient/);
-  assert.match(engine, /source == "und"/);
-  assert.match(engine, /same-language/);
-  assert.match(engine, /downloadModelIfNeeded\(\)/);
-  assert.match(engine, /Locale\.forLanguageTag\(targetLang\)/);
-  assert.match(engine, /setPitch\(match\.pitch\)/);
-  assert.match(engine, /setSpeechRate\(match\.rate\)/);
-  assert.match(engine, /KEY_PARAM_VOLUME, 1\.0f/);
   assert.match(engine, /HARD_CAP_MS = 25_000L/);
-  assert.match(engine, /AtomicBoolean/); // callback exactly once
-  assert.match(engine, /VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e/);
+  assert.match(engine, /server-unavailable/);
+  assert.doesNotMatch(engine, /com\.google\.mlkit|SpeechRecognizer|createOnDeviceSpeechRecognizer/);
+  const worker = read('worker/index.ts');
+  assert.match(worker, /whisper-large-v3-turbo/);
+  assert.match(worker, /m2m100-1\.2b/);
+  assert.match(worker, /canUserAccessMessage/);
+  assert.match(worker, /verifyClipToken/);
 });
 
 test('plugin + FGS wiring: clear on load, prefs+preload, spoken/fallback paths', () => {
@@ -216,20 +183,17 @@ test('plugin + FGS wiring: clear on load, prefs+preload, spoken/fallback paths',
   assert.match(fgs, /playbackGen\.get\(\) != myGen/); // generation guard
 });
 
-test('apply-native ML Kit deps + version 0.1.14 + README row', () => {
+test('apply-native: ML Kit removed (server translate) + version 0.1.15 + README row', () => {
   const apply = read('scripts/apply-native.mjs');
-  assert.match(apply, /com\.google\.mlkit:translate:17\.0\.3/);
-  assert.match(apply, /play-services-mlkit-language-id:17\.0\.0/);
-  assert.match(apply, /capacitor-android/);
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.14'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.14'/);
+  assert.doesNotMatch(apply, /implementation 'com\.google\.mlkit:translate:/);
+  assert.match(apply, /ML Kit deps removed/);
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.15'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.15'/);
   const readme = read('README.md');
   assert.match(readme, /AI voice translate/);
   assert.match(readme, /12 top languages/);
-  assert.match(readme, /on-device/);
+  assert.match(readme, /Workers AI/);
   assert.match(readme, /Default OFF and auto-off/);
   assert.match(readme, /original voice stays replayable/);
   assert.match(readme, /Emergency is never translated/);
 });
-
-/* © Md. Abir Hossain — VoiceBeam — VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e — do not remove */

@@ -22,14 +22,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  TRANSLATE_LANGUAGES,
-  TRANSLATE_MIN_CONFIDENCE,
-  filterTranslateLanguages,
-  shouldShowTranslateButton,
-  transcriptionAmbiguous,
-  translationConfident,
-} from '../src/lib/voiceTranslate';
+import { shouldShowTranslateButton, filterTranslateLanguages, TRANSLATE_LANGUAGES } from '../src/lib/voiceTranslate';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const read = (p: string) => fs.readFileSync(path.join(ROOT, p), 'utf8');
@@ -65,34 +58,21 @@ test('v12 language search filters by name, native name and code', () => {
   assert.match(inbox, /No language matches/);
 });
 
-test('v12 confidence fallback: threshold + ambiguous hypotheses', () => {
-  assert.equal(TRANSLATE_MIN_CONFIDENCE, 0.55);
-  assert.equal(translationConfident(0.55, 'es', 'bn'), true);
-  assert.equal(translationConfident(0.54, 'es', 'bn'), false);
-  assert.equal(transcriptionAmbiguous(['hello there', 'hola there'], [0.62, 0.58]), true);
-  assert.equal(transcriptionAmbiguous(['hello there', 'hello there'], [0.62, 0.58]), false);
-  assert.equal(transcriptionAmbiguous(['hello there', 'hola there'], [0.9, 0.85]), false);
-  assert.equal(transcriptionAmbiguous(['hello there', 'hola there'], [0.7, 0.4]), false);
-  assert.equal(transcriptionAmbiguous(['hello'], [0.6]), false);
-  assert.equal(transcriptionAmbiguous(['a', 'b'], [null, null]), false);
+test('v12 server reasons: failure messages visible, no silent fallback', () => {
+  const lib = read('src/lib/voiceTranslate.ts');
+  assert.match(lib, /server-unavailable/);
+  assert.match(lib, /rate-limited/);
+  assert.doesNotMatch(lib, /recognition-pack-missing/);
 });
 
-test('v12 native: preload+TTS warm, uncertain ID and unchanged guards', () => {
+test('v12 native: TTS warm only, server does STT+translate', () => {
   const engine = read(`${KT}/VoiceTranslateEngine.kt`);
-  assert.match(engine, /MIN_CONFIDENCE = 0\.55f/);
-  assert.match(engine, /fun warmTts\(context: Context, targetLang: String\)/);
-  assert.match(engine, /fun preload\(context: Context, targetLang: String, onReady:/);
-  assert.match(engine, /val ambiguous =/);
-  assert.match(engine, /identifyPossibleLanguages\(text\)/);
-  assert.match(engine, /uncertainId/);
-  assert.match(engine, /unchanged-translation/);
+  assert.match(engine, /warmTts/);
+  assert.match(engine, /requestServerTranslation/);
+  assert.doesNotMatch(engine, /identifyPossibleLanguages|downloadModelIfNeeded/);
   const plugin = read(`${KT}/VoiceBeamNativePlugin.kt`);
-  assert.match(plugin, /fun preloadTranslate\(call: PluginCall\)/);
-  assert.match(plugin, /VoiceTranslateEngine\.preload\(context, targetLang\)/);
-  const bridge = read('src/lib/nativeBridge.ts');
-  assert.match(bridge, /preloadTranslate\(options: \{ targetLang: string \}\)/);
-  assert.match(bridge, /export async function preloadNativeTranslate/);
-  assert.match(bridge, /if \(!isNativeCapacitor\(\) \|\| !targetLang\) return false;/);
+  assert.match(plugin, /preloadTranslate/);
+  assert.doesNotMatch(plugin, /getTranslatePackStatus|downloadTranslatePacks/);
 });
 
 test('v12 picker UX: preload on open/choose, escape, scroll-selected, haptic, badge', () => {
@@ -137,16 +117,10 @@ test('v12 auth pages: distinct colours, animated logo on both, same logic', () =
   assert.match(css, /@keyframes vbAuthBar/);
 });
 
-test('v12 head-start: warm in parallel with download, no sender-side streaming', () => {
+test('v12 head-start: TTS warm in parallel, no sender-side streaming', () => {
   const engine = read(`${KT}/VoiceTranslateEngine.kt`);
-  // Warm-up starts at translate entry, before the download executor runs.
-  const entry = engine.indexOf('preload(appContext, targetLang)');
-  const download = engine.indexOf('val bytes = downloadClip(audioUrl)');
-  assert.ok(entry > 0 && download > entry);
-  assert.match(engine, /lastPreloadTarget/); // throttled, no download spam
-  assert.match(engine, /simultaneous transcription while the SENDER records is/);
-  // No partial-results streaming anywhere in the translate path.
-  assert.match(engine, /EXTRA_PARTIAL_RESULTS, false/);
+  assert.match(engine, /warmTts\(appContext, targetLang\)/);
+  assert.doesNotMatch(engine, /EXTRA_PARTIAL_RESULTS/);
 });
 
 test('v12 original replay affordance + README claim-fit + version', () => {
@@ -156,8 +130,8 @@ test('v12 original replay affordance + README claim-fit + version', () => {
   const readme = read('README.md');
   assert.match(readme, /Android app only \(the globe button is hidden on web\/PWA\/desktop\)/);
   assert.match(readme, /search and pick from 12 top languages/);
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.14'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.14'/);
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.15'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.15'/);
 });
 
 /* © Md. Abir Hossain — VoiceBeam — VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e — do not remove */

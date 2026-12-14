@@ -175,13 +175,13 @@ jobs:
 
       # APK SIZE GATE: v0.1.12 shipped 71.9 MB (ML Kit native libs for
       # 4 ABIs + bundled language-id model). Slim build must stay
-      # under 20 MB or the run fails loudly instead of shipping fat.
-      - name: APK size gate (max 20 MB)
+      # under 10 MB or the run fails loudly instead of shipping fat.
+      - name: APK size gate (max 10 MB)
         run: |
           size=$(stat -c%s android/app/build/outputs/apk/release/VoiceBeam.apk)
           echo "VoiceBeam.apk size: $size bytes"
-          if [ "$size" -gt 20971520 ]; then
-            echo "::error::APK too large: $size bytes (>20 MB). Check ML Kit deps/ABI filters in scripts/apply-native.mjs."
+          if [ "$size" -gt 10485760 ]; then
+            echo "::error::APK too large: $size bytes (>10 MB). Check native deps/ABI filters in scripts/apply-native.mjs."
             exit 1
           fi
 

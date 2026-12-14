@@ -345,7 +345,7 @@ class VoiceBeamNativePlugin : Plugin() {
             }
         }
         VoiceTranslateEngine.setSessionPrefs(context, prefs)
-        // Preload on-device models for each distinct target right away.
+        // Warm TTS for each distinct target (server does STT+translate).
         prefs.values.distinct().forEach { target ->
             VoiceTranslateEngine.preload(context, target)
         }
@@ -359,55 +359,13 @@ class VoiceBeamNativePlugin : Plugin() {
             call.resolve(JSObject().put("ready", false))
             return
         }
-        // Resolves when the on-demand language pack is present (or
-        // failed) so the UI can show downloading -> ready honestly.
+        // Server translate: no packs to download; resolves ready
+        // after warming the TTS voice for the target language.
         VoiceTranslateEngine.preload(context, targetLang) { ready ->
             call.resolve(JSObject().put("ready", ready))
         }
     }
 
-
-    private fun packStatusObject(
-        status: VoiceTranslateEngine.PackStatus
-    ): JSObject {
-        fun arr(list: List<String>): com.getcapacitor.JSArray {
-            val out = com.getcapacitor.JSArray()
-            for (item in list) out.put(item)
-            return out
-        }
-        return JSObject()
-            .put("targetLang", status.targetLang)
-            .put("translateReady", status.translateReady)
-            .put("recognitionInstalled", arr(status.recognitionInstalled))
-            .put("recognitionPending", arr(status.recognitionPending))
-            .put("recognitionDownloadable", arr(status.recognitionDownloadable))
-            .put("sdk", status.sdk)
-            .put("recognizerAvailable", status.recognizerAvailable)
-    }
-
-    @PluginMethod
-    fun getTranslatePackStatus(call: PluginCall) {
-        val targetLang = call.getString("targetLang") ?: ""
-        if (targetLang.isBlank()) {
-            call.reject("targetLang required")
-            return
-        }
-        VoiceTranslateEngine.packStatus(context, targetLang) { status ->
-            call.resolve(packStatusObject(status))
-        }
-    }
-
-    @PluginMethod
-    fun downloadTranslatePacks(call: PluginCall) {
-        val targetLang = call.getString("targetLang") ?: ""
-        if (targetLang.isBlank()) {
-            call.reject("targetLang required")
-            return
-        }
-        VoiceTranslateEngine.downloadPacks(context, targetLang) { status ->
-            call.resolve(packStatusObject(status))
-        }
-    }
 
     @PluginMethod
     fun translateAndSpeak(call: PluginCall) {

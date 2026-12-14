@@ -620,15 +620,11 @@ class VoicePlaybackForegroundService : Service() {
     ) {
         val detail = when (reason) {
             "same-language" -> "already in $targetLang"
-            "recognition-pack-missing" ->
-                "speech-recognition pack not downloaded — open VoiceBeam globe picker"
-            "model-download-failed" -> "translation pack download failed"
+            "server-unavailable" -> "translation server unavailable — original voice played"
+            "rate-limited" -> "translation limit reached for now — original voice played"
+            "unauthorized" -> "translation not authorized for this clip"
             "tts-voice-missing" -> "no text-to-speech voice for $targetLang"
-            "low-confidence", "ambiguous", "no-match", "no-speech" ->
-                "speech was not clear enough to translate"
-            "unknown-language" -> "spoken language could not be identified"
-            "api-too-old", "recognizer-unavailable" ->
-                "on-device translate unavailable on this phone"
+            "no-speech" -> "speech was not clear enough to translate"
             "timeout" -> "translation took too long"
             else -> "translation could not be completed"
         }

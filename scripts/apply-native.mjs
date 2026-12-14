@@ -57,36 +57,16 @@ if (fs.existsSync(androidTarget)) {
     } else {
       console.log('firebase-messaging already present in app/build.gradle.');
     }
-    // Voice translate engine (VoiceTranslateEngine.kt) uses ML Kit
-    // on-device translation + language identification — free, no API
-    // keys. SLIM: language-id is the UNBUNDLED Play Services variant
-    // (model downloads on demand, not in the APK); translate models
-    // are likewise on-demand downloads, never bundled. The translate
-    // native library is the size driver, so abiFilters below keep
-    // only real-phone ABIs (arm64 + armv7, no x86 emulator libs).
+    // Voice translate is SERVER-side (Workers AI) since v0.1.15:
+    // no ML Kit native libraries in the APK (they bloated it to
+    // 17-72 MB and on-device Bangla recognition was unreliable).
+    // Strip any ML Kit deps a previous apply-native run added.
     let gradleText = fs.readFileSync(appBuildGradle, 'utf8');
-    // Remove the old bundled language-id dep if a previous run added it.
-    gradleText = gradleText.replace(
-      /\n\s*implementation 'com\.google\.mlkit:language-id:[^']*'/g, '');
+    gradleText = gradleText
+      .replace(/\n\s*implementation 'com\.google\.mlkit:[^']*'/g, '')
+      .replace(/\n\s*implementation 'com\.google\.android\.gms:play-services-mlkit-[^']*'/g, '');
     fs.writeFileSync(appBuildGradle, gradleText);
-    const mlkitDeps = [
-      "    implementation 'com.google.mlkit:translate:17.0.3'",
-      "    implementation 'com.google.android.gms:play-services-mlkit-language-id:17.0.0'",
-    ];
-    const missing = mlkitDeps.filter((d) => !gradleText.includes(d.split("'")[1]));
-    if (missing.length > 0) {
-      const lines = gradleText.split('\n');
-      const idx = lines.findIndex((l) => l.includes("implementation project(':capacitor-android')"));
-      if (idx !== -1) {
-        lines.splice(idx + 1, 0, ...missing);
-        fs.writeFileSync(appBuildGradle, lines.join('\n'));
-        console.log('Added ML Kit translate + language-id to app/build.gradle.');
-      } else {
-        console.log('WARNING: could not find capacitor-android dependency line in app/build.gradle; ML Kit deps NOT added.');
-      }
-    } else {
-      console.log('ML Kit translate + language-id already present in app/build.gradle.');
-    }
+    console.log('ML Kit deps removed (server-side translate, slim APK).');
   }
 
   // Stamp APK versionName/versionCode from LATEST_APK_VERSION in
@@ -109,7 +89,7 @@ if (fs.existsSync(androidTarget)) {
     if (!gradle.includes('abiFilters')) {
       gradle = gradle.replace(
         /(defaultConfig\s*\{)/,
-        '$1\n        // Slim APK: real-phone ABIs only (ML Kit native lib per ABI is large)\n        ndk { abiFilters "arm64-v8a", "armeabi-v7a" }'
+        '$1\n        // Slim APK: real-phone ABIs only (no x86 emulator libs)\n        ndk { abiFilters "arm64-v8a", "armeabi-v7a" }'
       );
     }
     if (!gradle.includes('useLegacyPackaging')) {

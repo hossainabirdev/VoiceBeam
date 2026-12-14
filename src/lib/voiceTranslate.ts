@@ -41,7 +41,7 @@ export interface TranslateLanguage {
   nativeName: string;
 }
 
-/** Top 12 languages only (slim APK); models download on demand. */
+/** Top 12 languages only (slim APK); server-side Workers AI translation. */
 export const TRANSLATE_LANGUAGES: TranslateLanguage[] = [
   { code: 'en', name: 'English', nativeName: 'English' },
   { code: 'bn', name: 'Bengali', nativeName: 'বাংলা' },
@@ -96,54 +96,6 @@ export function translateLanguageLabel(code: string): string {
   return lang ? `${lang.nativeName} (${lang.name})` : code;
 }
 
-/**
- * Explicit BCP-47 recognition locale per top-12 code. The recognizer
- * must NEVER be left on the device-default locale: a Bangla clip fed
- * to an en-US recognizer (or one whose bn pack is missing) fails or
- * garbles, which was the silent "translate does nothing" bug.
- */
-export const RECOGNITION_LOCALES: Record<string, string> = {
-  en: 'en-US',
-  bn: 'bn-BD',
-  es: 'es-ES',
-  hi: 'hi-IN',
-  ur: 'ur-PK',
-  ar: 'ar-SA',
-  fr: 'fr-FR',
-  de: 'de-DE',
-  pt: 'pt-BR',
-  ru: 'ru-RU',
-  zh: 'zh-CN',
-  ja: 'ja-JP',
-};
-
-export function recognitionLocaleFor(code: string): string | null {
-  return RECOGNITION_LOCALES[code] ?? null;
-}
-
-/**
- * Candidate SOURCE languages to try, most likely first for this
- * user base (Bangla/Hindi/Urdu/Spanish/English lead). The target
- * language goes last: it is only tried so a same-language clip can
- * be labelled honestly instead of mistranslated. Native mirrors
- * this order for its explicit-locale retry ladder (API 33, where
- * Android 14 language detection does not exist).
- */
-const CANDIDATE_SOURCE_ORDER = [
-  'bn', 'hi', 'ur', 'es', 'en', 'ar', 'fr', 'de', 'pt', 'ru', 'zh', 'ja',
-];
-
-export function candidateSourceCodes(targetLang: string): string[] {
-  const ordered = CANDIDATE_SOURCE_ORDER.filter((c) => c !== targetLang);
-  if (isTranslateLanguageCode(targetLang)) ordered.push(targetLang);
-  return ordered;
-}
-
-export function candidateRecognitionLocales(targetLang: string): string[] {
-  return candidateSourceCodes(targetLang)
-    .map((c) => RECOGNITION_LOCALES[c])
-    .filter((l): l is string => Boolean(l));
-}
 
 /** friendId -> target language code. Absent friend = OFF. */
 export type TranslatePrefs = Record<string, string>;
@@ -240,71 +192,6 @@ export function translateTargetFor(
   return isTranslateLanguageCode(code) ? code : null;
 }
 
-/** Below this recognizer confidence the original voice plays instead. */
-export const TRANSLATE_MIN_CONFIDENCE = 0.55;
-
-/**
- * Sane confidence: Android recognizers report -1 (or omit the array)
- * when they have no score, and some OEM builds report >1 or NaN.
- * Anything outside 0..1 is "unknown" (null), never a hard fail and
- * never blind trust — the other gates (language ID, ambiguity,
- * unchanged-text) still decide.
- */
-export function normalizeRecognizerConfidence(
-  raw: number | undefined | null
-): number | null {
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
-  if (raw < 0 || raw > 1) return null;
-  return raw;
-}
-
-/**
- * Ambiguous transcription: the top two hypotheses disagree and their
- * scores are too close to trust — play the original, never guess.
- * Invalid/absent scores cannot prove ambiguity.
- */
-export function transcriptionAmbiguous(
-  texts: readonly (string | null | undefined)[],
-  scores: readonly (number | null | undefined)[]
-): boolean {
-  const top = texts[0]?.trim().toLowerCase();
-  const second = texts[1]?.trim().toLowerCase();
-  const topScore = normalizeRecognizerConfidence(scores[0]);
-  const secondScore = normalizeRecognizerConfidence(scores[1]);
-  if (!top || !second || top === second) return false;
-  if (topScore === null || secondScore === null) return false;
-  return topScore < 0.75 && topScore - secondScore < 0.08;
-}
-
-/** Confidence gate: uncertain transcription / unknown or same language fails. */
-export function translationConfident(
-  confidence: number | undefined | null,
-  sourceLang: string | undefined | null,
-  targetLang: string | undefined | null
-): boolean {
-  if (!sourceLang || sourceLang === 'und' || !targetLang) return false;
-  if (sourceLang === targetLang) return false;
-  const sane = normalizeRecognizerConfidence(confidence);
-  if (sane === null) return true; // unknown score: other gates decide
-  return sane >= TRANSLATE_MIN_CONFIDENCE;
-}
-
-/**
- * ML Kit language-ID gate: weak top score, or a close runner-up,
- * means we do not know the source language — original voice plays
- * with an "unknown-language" reason instead of a wrong guess.
- */
-export function languageIdConfident(
-  topConfidence: number | undefined | null,
-  runnerUpConfidence?: number | undefined | null
-): boolean {
-  const top = normalizeRecognizerConfidence(topConfidence);
-  if (top === null || top < 0.55) return false;
-  const runnerUp = normalizeRecognizerConfidence(runnerUpConfidence);
-  if (runnerUp !== null && top < 0.8 && top - runnerUp < 0.1) return false;
-  return true;
-}
-
 export interface VoiceMatch {
   pitch: number;
   rate: number;
@@ -348,42 +235,25 @@ export interface TranslateOutcome {
 }
 
 const FAILURE_MESSAGES: Record<string, string> = {
-  'same-language': 'already in your chosen language',
-  'recognition-pack-missing':
-    'speech-recognition language pack is not downloaded on this phone yet — open the globe picker and download it',
-  'recognition-unsupported':
-    'on-device speech recognition is not available for this language on this phone',
-  'recognizer-unavailable':
-    'on-device speech recognition is not available on this phone',
-  'recognizer-busy': 'the speech recognizer was busy',
-  'recognizer-permission': 'microphone permission is needed for on-device recognition',
-  'no-match': 'the speech could not be understood clearly',
-  'speech-timeout': 'no clear speech was detected',
-  'no-speech': 'no clear speech was detected',
-  'low-confidence': 'the transcription was not confident enough',
-  ambiguous: 'the transcription was ambiguous',
-  'unknown-language': 'the spoken language could not be identified confidently',
-  'unsupported-language': 'the spoken language is not supported for translation',
-  'model-download-failed':
-    'the translation language pack could not be downloaded — check connection and retry from the globe picker',
-  'translate-failed': 'translation failed on this phone',
-  'language-id-failed': 'the spoken language could not be identified',
+  'same-language': 'already in your language',
+  'server-unavailable': 'translation server unavailable (free daily limit may be reached)',
+  'rate-limited': 'translation limit reached for now',
+  unauthorized: 'translation not authorized for this clip',
+  'clip-not-found': 'voice clip no longer available',
+  'not-translatable': 'this voice cannot be translated',
+  'bad-target': 'unsupported language',
+  'bad-clip': 'voice clip not found',
+  'too-long': 'voice clip too long to translate',
+  'no-speech': 'speech was not clear enough to translate',
   'empty-translation': 'translation came back empty',
-  'unchanged-translation': 'translation did not change the text',
-  'tts-failed': 'the translated voice could not be spoken on this phone',
-  'tts-voice-missing':
-    'no text-to-speech voice for the chosen language is installed on this phone',
+  'translate-failed': 'translation could not be completed',
+  'tts-failed': 'could not speak the translation',
+  'tts-voice-missing': 'no text-to-speech voice for this language on this phone',
   timeout: 'translation took too long',
-  'api-too-old': 'this Android version is too old for on-device voice translate',
-  'download-failed': 'the voice clip could not be downloaded for translation',
-  'decode-failed': 'the voice clip could not be decoded for translation',
-  'too-short': 'the voice clip was too short to translate',
-  'bad-target': 'the chosen language is not supported',
   'missing-args': 'translation could not start',
-  'not-native': 'voice translate works in the Android app only',
-  'plugin-error': 'voice translate is unavailable in this app build — update the app',
-  'bad-result': 'voice translate returned an unexpected result',
-  'recognizer-error': 'speech recognition failed on this phone',
+  'not-native': 'translation needs the Android app',
+  'plugin-error': 'translation could not start',
+  'bad-result': 'translation could not be completed',
 };
 
 /** Human sentence for why the ORIGINAL voice is playing. Never empty. */
@@ -412,78 +282,6 @@ export function translateOutcomeBadge(outcome: TranslateOutcome): string {
     return `Original · already ${outcome.targetLang}`;
   }
   return 'Original · not translated';
-}
-
-/* ── Picker pack status: BOTH packs must be visible ─────────────── */
-
-/**
- * One target language needs two on-device packs before translate can
- * work: the ML Kit translation model AND a speech-recognition pack
- * for the SOURCE language(s). Showing only the translation pack was
- * misleading — recognition was the missing half.
- */
-export interface TranslatePackStatus {
-  targetLang: string;
-  /** ML Kit translation model for common sources -> target. */
-  translateReady: boolean;
-  /** Recognition locales already installed on-device. */
-  recognitionInstalled: string[];
-  /** Recognition locales downloading / scheduled. */
-  recognitionPending: string[];
-  /** Recognition locales supported but needing download. */
-  recognitionDownloadable: string[];
-  /** Android API level (recognition needs 33+, detection 34+). */
-  sdk: number;
-  /** On-device recognizer present at all. */
-  recognizerAvailable: boolean;
-}
-
-export interface PackStatusSummary {
-  translateLabel: string;
-  recognitionLabel: string;
-  /** True only when both packs can actually serve a clip now. */
-  ready: boolean;
-  /** Recognition locales the picker should offer to download. */
-  downloadableLocales: string[];
-}
-
-export function summarizePackStatus(
-  status: TranslatePackStatus | null | undefined
-): PackStatusSummary {
-  if (!status) {
-    return {
-      translateLabel: 'Translation pack: checking…',
-      recognitionLabel: 'Speech recognition pack: checking…',
-      ready: false,
-      downloadableLocales: [],
-    };
-  }
-  const translateLabel = status.translateReady
-    ? 'Translation pack: ready'
-    : 'Translation pack: not downloaded yet';
-  let recognitionLabel: string;
-  if (status.sdk < 33 || !status.recognizerAvailable) {
-    recognitionLabel =
-      'Speech recognition: not available on this phone (needs Android 13+ on-device recognition)';
-  } else if (status.recognitionInstalled.length > 0) {
-    recognitionLabel = `Speech recognition pack: ready (${status.recognitionInstalled.join(', ')})`;
-  } else if (status.recognitionPending.length > 0) {
-    recognitionLabel = `Speech recognition pack: downloading (${status.recognitionPending.join(', ')})…`;
-  } else if (status.recognitionDownloadable.length > 0) {
-    recognitionLabel = `Speech recognition pack: not downloaded (${status.recognitionDownloadable.join(', ')})`;
-  } else {
-    recognitionLabel = 'Speech recognition pack: no supported language found on this phone';
-  }
-  return {
-    translateLabel,
-    recognitionLabel,
-    ready:
-      status.translateReady &&
-      status.sdk >= 33 &&
-      status.recognizerAvailable &&
-      status.recognitionInstalled.length > 0,
-    downloadableLocales: status.recognitionDownloadable,
-  };
 }
 
 /* ── Session-only active state (memory; dies with the app) ────────── */

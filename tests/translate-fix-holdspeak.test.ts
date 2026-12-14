@@ -2,19 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  candidateRecognitionLocales,
-  candidateSourceCodes,
-  languageIdConfident,
-  loadTranslatePrefs,
-  normalizeRecognizerConfidence,
-  recognitionLocaleFor,
-  summarizePackStatus,
-  transcriptionAmbiguous,
-  translateFailureMessage,
-  translateOutcomeBadge,
-  translationConfident,
-} from '../src/lib/voiceTranslate';
+import { loadTranslatePrefs, translateFailureMessage, translateOutcomeBadge } from '../src/lib/voiceTranslate';
 import {
   HOLD_SPEAK_CAPTURE_GAIN,
   LOUDNESS_MAX_GAIN,
@@ -29,46 +17,25 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const read = (p: string) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 const KT = 'native/android/app/src/main/java/dev/hossainabir/voicebeam';
 
-test('fix1 explicit source language: candidate locales, Bangla first', () => {
-  assert.equal(recognitionLocaleFor('bn'), 'bn-BD');
-  assert.equal(recognitionLocaleFor('hi'), 'hi-IN');
-  assert.equal(recognitionLocaleFor('ko'), null);
-  // Target en: likely sources first, target last (same-language label).
-  assert.deepEqual(candidateSourceCodes('en').slice(0, 4),
-    ['bn', 'hi', 'ur', 'es']);
-  assert.equal(candidateSourceCodes('en').at(-1), 'en'); // target last
-  assert.deepEqual(candidateRecognitionLocales('en').slice(0, 4),
-    ['bn-BD', 'hi-IN', 'ur-PK', 'es-ES']);
-  // Target bn: Bangla still tried last so same-language is labelled.
-  const forBn = candidateSourceCodes('bn');
-  assert.equal(forBn[forBn.length - 1], 'bn');
-  assert.equal(forBn[0], 'hi');
-  assert.equal(candidateSourceCodes('bn').length, 12); // top12 kept
-  const engine = read(`${KT}/VoiceTranslateEngine.kt`);
-  assert.match(engine, /putExtra\(RecognizerIntent\.EXTRA_LANGUAGE, locale\)/);
-  assert.match(engine, /checkRecognitionSupport\(/);
-  assert.match(engine, /triggerModelDownload\(/);
-  assert.match(engine, /ModelDownloadListener/);
-  assert.match(engine, /EXTRA_ENABLE_LANGUAGE_DETECTION/);
-  assert.match(engine, /EXTRA_ENABLE_LANGUAGE_SWITCH/);
-  assert.match(engine, /LANGUAGE_SWITCH_BALANCED/);
-  assert.match(engine, /onLanguageDetection/);
-  assert.match(engine, /DETECTED_LANGUAGE/);
-  assert.match(engine, /recognition-pack-missing/);
-  assert.match(engine, /"bn" to "bn-BD"/);
+test('fix1 server STT: Whisper detects source language (Bangla included)', () => {
+  const worker = read('worker/index.ts');
+  assert.match(worker, /WHISPER_MODEL = '@cf\/openai\/whisper-large-v3-turbo'/);
+  assert.match(worker, /TRANSLATE_MODEL = '@cf\/meta\/m2m100-1\.2b'/);
+  assert.match(worker, /transcription_info/);
+  assert.match(read('wrangler.jsonc'), /"ai": \{ "binding": "AI" \}/);
 });
 
 test('fix2 no silent fallback: reason messages, badges, same-language', () => {
   assert.match(
-    translateFailureMessage('recognition-pack-missing'),
-    /Original voice — speech-recognition language pack is not downloaded/
+    translateFailureMessage('server-unavailable'),
+    /Original voice — translation server unavailable/
   );
   assert.match(
     translateFailureMessage('same-language', 'bn', 'bn'),
     /already in বাংলা/
   );
-  assert.match(translateFailureMessage('low-confidence', 'es', 'bn'),
-    /not confident enough \(heard: Español/);
+  assert.match(translateFailureMessage('no-speech', 'es', 'bn'),
+    /not clear enough.*heard: Español/);
   assert.match(translateFailureMessage(undefined), /Original voice —/);
   assert.equal(
     translateOutcomeBadge({ spoken: true, sourceLang: 'es', targetLang: 'bn' }),
@@ -111,64 +78,18 @@ test('fix3 closed-app: native mirror, UI opens OFF, FGS uses mirror', () => {
   assert.match(inbox, /syncNativeTranslatePrefs\(\{\}\)/); // inbox mount clears
 });
 
-test('fix4 picker: both pack statuses + download action', () => {
-  const summary = summarizePackStatus({
-    targetLang: 'bn',
-    translateReady: true,
-    recognitionInstalled: [],
-    recognitionPending: [],
-    recognitionDownloadable: ['bn-BD', 'es-ES'],
-    sdk: 34,
-    recognizerAvailable: true,
-  });
-  assert.equal(summary.ready, false); // translation alone is not ready
-  assert.match(summary.translateLabel, /Translation pack: ready/);
-  assert.match(summary.recognitionLabel, /not downloaded \(bn-BD, es-ES\)/);
-  assert.deepEqual(summary.downloadableLocales, ['bn-BD', 'es-ES']);
-  const ready = summarizePackStatus({
-    targetLang: 'bn', translateReady: true,
-    recognitionInstalled: ['es-ES'], recognitionPending: [],
-    recognitionDownloadable: [], sdk: 33, recognizerAvailable: true,
-  });
-  assert.equal(ready.ready, true);
-  const old = summarizePackStatus({
-    targetLang: 'bn', translateReady: true,
-    recognitionInstalled: ['es-ES'], recognitionPending: [],
-    recognitionDownloadable: [], sdk: 32, recognizerAvailable: false,
-  });
-  assert.equal(old.ready, false);
-  assert.match(old.recognitionLabel, /Android 13\+/);
-  const inbox = read('src/components/ContactInboxPanel.tsx');
-  assert.match(inbox, /summary\.translateLabel/);
-  assert.match(inbox, /summary\.recognitionLabel/);
-  assert.match(inbox, /Download translation \+ recognition packs/);
-  assert.match(inbox, /downloadNativeTranslatePacks\(code\)/);
+test('fix4 picker: server translation, no packs to download', () => {
+  const panel = read('src/components/ContactInboxPanel.tsx');
+  assert.match(panel, /Ready — server translation on/);
+  assert.doesNotMatch(panel, /Download translation \+ recognition packs/);
   const bridge = read('src/lib/nativeBridge.ts');
-  assert.match(bridge, /getTranslatePackStatus/);
-  assert.match(bridge, /downloadTranslatePacks/);
-  const plugin = read(`${KT}/VoiceBeamNativePlugin.kt`);
-  assert.match(plugin, /fun getTranslatePackStatus\(call: PluginCall\)/);
-  assert.match(plugin, /fun downloadTranslatePacks\(call: PluginCall\)/);
+  assert.doesNotMatch(bridge, /getNativeTranslatePackStatus|downloadNativeTranslatePacks/);
 });
 
-test('fix5 confidence sane: -1/NaN/>1 unknown, gates still decide', () => {
-  assert.equal(normalizeRecognizerConfidence(-1), null);
-  assert.equal(normalizeRecognizerConfidence(Number.NaN), null);
-  assert.equal(normalizeRecognizerConfidence(1.7), null);
-  assert.equal(normalizeRecognizerConfidence(undefined), null);
-  assert.equal(normalizeRecognizerConfidence(0), 0);
-  assert.equal(normalizeRecognizerConfidence(0.8), 0.8);
-  // Unknown score does not hard-fail; low real score does.
-  assert.equal(translationConfident(-1, 'es', 'bn'), true);
-  assert.equal(translationConfident(0.4, 'es', 'bn'), false);
-  assert.equal(translationConfident(0.9, 'bn', 'bn'), false); // same lang
-  assert.equal(transcriptionAmbiguous(['hola', 'hello'], [-1, -1]), false);
-  assert.equal(transcriptionAmbiguous(['hola', 'hello'], [0.62, 0.58]), true);
-  assert.equal(languageIdConfident(0.9, 0.05), true);
-  assert.equal(languageIdConfident(0.6, 0.55), false);
-  assert.equal(languageIdConfident(-1), false);
-  const engine = read(`${KT}/VoiceTranslateEngine.kt`);
-  assert.match(engine, /fun saneConfidence\(raw: Float\?\): Float\?/);
+test('fix5 server failure reasons surface honestly', () => {
+  assert.match(translateFailureMessage('rate-limited'), /Original voice/);
+  assert.match(translateFailureMessage('unauthorized'), /Original voice/);
+  assert.match(translateFailureMessage(undefined), /Original voice —/);
 });
 
 test('holdspeak loudness gain: quiet boosted, loud unchanged, ceiling', () => {

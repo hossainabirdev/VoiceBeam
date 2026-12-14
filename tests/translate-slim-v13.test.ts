@@ -15,33 +15,32 @@ test('v13 slim: exactly top 12 languages', () => {
   assert.equal(filterTranslateLanguages('korean').length, 0);
 });
 
-test('v13 slim: unbundled language-id, no bundled model dep, ABI filters', () => {
+test('v13 slim: ML Kit removed entirely, ABI filters kept', () => {
   const apply = read('scripts/apply-native.mjs');
-  assert.match(apply, /play-services-mlkit-language-id:17\.0\.0/);
-  assert.doesNotMatch(apply, /implementation 'com\.google\.mlkit:language-id:/);
+  assert.doesNotMatch(apply, /implementation 'com\.google\.mlkit:translate:/);
+  assert.doesNotMatch(apply, /implementation 'com\.google\.android\.gms:play-services-mlkit-/);
   assert.match(apply, /abiFilters "arm64-v8a", "armeabi-v7a"/);
   assert.doesNotMatch(apply, /x86_64/);
   assert.match(apply, /useLegacyPackaging = true/);
 });
 
-test('v13 slim: workflow APK size gate 20MB + version 0.1.14', () => {
+test('v13 slim: workflow APK size gate 10MB + version 0.1.15', () => {
   const wf = read('.github/workflows/voicebeam-android-apk.yml');
-  assert.match(wf, /APK size gate \(max 20 MB\)/);
-  assert.match(wf, /20971520/);
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.14'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.14'/);
+  assert.match(wf, /APK size gate \(max 10 MB\)/);
+  assert.match(wf, /10485760/);
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.15'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.15'/);
   assert.match(read('README.md'), /12 top languages/);
 });
 
-test('v13 polish: download progress -> ready state, honest failure', () => {
+test('v13 polish: preparing -> ready state, honest failure', () => {
   const panel = read('src/components/ContactInboxPanel.tsx');
-  assert.match(panel, /Downloading language pack/);
-  assert.match(panel, /Ready — works offline now/);
-  assert.match(panel, /Download failed — original voice will play/);
+  assert.match(panel, /Preparing translation/);
+  assert.match(panel, /Ready — server translation on/);
+  assert.match(panel, /Could not prepare — original voice will play/);
   assert.match(panel, /animate-spin/);
   const plugin = read('native/android/app/src/main/java/dev/hossainabir/voicebeam/VoiceBeamNativePlugin.kt');
   assert.match(plugin, /put\("ready", ready\)/);
   const engine = read('native/android/app/src/main/java/dev/hossainabir/voicebeam/VoiceTranslateEngine.kt');
-  assert.match(engine, /downloadModelIfNeeded\(\)/);
-  assert.doesNotMatch(engine, /ko-KR|id-ID/);
+  assert.doesNotMatch(engine, /downloadModelIfNeeded|com\.google\.mlkit/);
 });
