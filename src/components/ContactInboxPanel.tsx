@@ -45,6 +45,13 @@ import {
   X,
 } from 'lucide-react';
 import { ToggleSwitch } from './ToggleSwitch';
+import {
+  INBOX_INITIAL_FRIEND_COUNT,
+  filterInboxFriends,
+  getVisibleInboxFriends,
+  nextInboxVisibleCount,
+  normalizeInboxQuery,
+} from '../lib/inboxPagination';
 import type {
   ChannelInvite,
   ChannelSummary,
@@ -253,35 +260,63 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
     }
   }, [incomingRequests]);
 
-  const friendQueryClean = searchId.trim().toLowerCase().replace(/^@/, '');
-  const filteredFriends = friendQueryClean
-    ? friends.filter(
-        (f) =>
-          f.userId.toLowerCase().includes(friendQueryClean) ||
-          f.displayName.toLowerCase().includes(friendQueryClean)
-      )
-    : friends;
-  // Inbox top shows only 3 friends — per-user personalized: this
-  // user's own most recent/active friends first (latest voice/ring
-  // interaction in their inbox, then online, then last seen). The
-  // rest are found via search.
-  const lastInteractionAt = (uid: string) =>
-    messages.reduce((latest, m) => {
-      const involved =
-        m.targetType === 'direct' && (m.senderId === uid || m.targetUserId === uid);
-      return involved ? Math.max(latest, m.createdAt || 0) : latest;
-    }, 0);
-  const visibleFriends = friendQueryClean
-    ? filteredFriends
-    : [...filteredFriends]
-        .sort((a, b) => {
-          const byRecent = lastInteractionAt(b.userId) - lastInteractionAt(a.userId);
-          if (byRecent !== 0) return byRecent;
-          const byActive = Number(b.online || b.isTalking) - Number(a.online || a.isTalking);
-          if (byActive !== 0) return byActive;
-          return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
-        })
-        .slice(0, 3);
+  const friendQueryClean = normalizeInboxQuery(searchId);
+  const filteredFriends = filterInboxFriends(friends, searchId);
+  // Inbox scroll (v8): personalized top 3 first — this user's own
+  // most recent/active friends (latest direct interaction, then
+  // online/talking, then last seen, then name/@ID). Scrolling down
+  // loads ALL remaining friends serially in that same stable order,
+  // one batch at a time via the sentinel below the friend cards.
+  // Search bypasses pagination: every match shows immediately.
+  const [visibleFriendCount, setVisibleFriendCount] = useState(
+    INBOX_INITIAL_FRIEND_COUNT
+  );
+  const inboxScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const friendsSentinelRef = React.useRef<HTMLDivElement | null>(null);
+  // A new/cleared search restarts from the personalized top 3.
+  useEffect(() => {
+    setVisibleFriendCount(INBOX_INITIAL_FRIEND_COUNT);
+  }, [friendQueryClean]);
+  const inboxFriends = React.useMemo(
+    () =>
+      getVisibleInboxFriends({
+        friends,
+        messages,
+        query: searchId,
+        visibleCount: visibleFriendCount,
+      }),
+    [friends, messages, searchId, visibleFriendCount]
+  );
+  const visibleFriends = inboxFriends.visible;
+  const hasMoreFriends = inboxFriends.hasMore;
+  const totalOrderedFriends = inboxFriends.total;
+  useEffect(() => {
+    if (inboxFriends.isSearching || !hasMoreFriends) return;
+    const sentinel = friendsSentinelRef.current;
+    if (!sentinel) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      // Very old WebView without IO: never trap friends behind scroll.
+      setVisibleFriendCount(totalOrderedFriends);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleFriendCount((current) =>
+            nextInboxVisibleCount(current, totalOrderedFriends)
+          );
+        }
+      },
+      { root: inboxScrollRef.current, rootMargin: '240px 0px', threshold: 0 }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [
+    inboxFriends.isSearching,
+    hasMoreFriends,
+    totalOrderedFriends,
+    visibleFriends.length,
+  ]);
   const [inviteInputs, setInviteInputs] = useState<Record<string, string>>({});
   const [adminBusy, setAdminBusy] = useState(false);
   const [adminError, setAdminError] = useState<string | null>(null);
@@ -840,7 +875,10 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
       </div>
 
       {/* 2. Scrollable Serial Inbox: Friend Requests -> Friends List -> Private Channels */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4">
+      <div
+        ref={inboxScrollRef}
+        className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden p-3 space-y-4"
+      >
         {/* Emergency (optional): only shown when user enabled it in Settings */}
         {emergencyEnabled && (
         <div className="rounded-2xl border border-red-200 dark:border-red-500/30 bg-red-50/60 dark:bg-red-950/20 p-2 space-y-2">
@@ -1041,9 +1079,11 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
             )}
           </div>
 
-          {!friendQueryClean && friends.length > 3 && (
-            <p className="px-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-              Top 3 shown — search above for others.
+          {!friendQueryClean && totalOrderedFriends > INBOX_INITIAL_FRIEND_COUNT && (
+            <p className="px-1 text-[11px] leading-snug text-zinc-500 dark:text-zinc-400 tabular-nums">
+              {hasMoreFriends
+                ? `Showing ${visibleFriends.length} of ${totalOrderedFriends} — scroll down for more friends.`
+                : 'All friends shown.'}
             </p>
           )}
           {friends.length === 0 ? (
@@ -1061,7 +1101,8 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
               No friend matches &ldquo;{searchId.trim()}&rdquo; — press Find to look up an exact @username.
             </p>
           ) : (
-            visibleFriends.map((u) => {
+            <>
+            {visibleFriends.map((u) => {
               const active = targetType === 'direct' && targetUserId === u.userId;
               const isRinging = activeRingUserId === u.userId;
               const isRingBusy = ringBusyId === u.userId;
@@ -1424,7 +1465,27 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                   </div>
                 </div>
               );
-            })
+            })}
+            {/* Inbox-scroll sentinel: approaching it loads the next
+                batch of friends serially (see inboxPagination). */}
+            {!friendQueryClean && hasMoreFriends && (
+              <div ref={friendsSentinelRef} className="min-w-0 py-1 text-center">
+                <p
+                  aria-live="polite"
+                  className="text-[11px] leading-snug text-zinc-500 dark:text-zinc-400"
+                >
+                  Loading more friends…
+                </p>
+              </div>
+            )}
+            {!friendQueryClean &&
+              !hasMoreFriends &&
+              totalOrderedFriends > INBOX_INITIAL_FRIEND_COUNT && (
+                <p className="py-1 text-center text-[11px] leading-snug text-zinc-500 dark:text-zinc-400">
+                  All friends shown
+                </p>
+              )}
+            </>
           )}
         </div>
 

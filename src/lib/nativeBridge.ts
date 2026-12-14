@@ -41,6 +41,7 @@ export interface VoiceBeamNativePlugin {
   openPermissionSettings(options: { id: string }): Promise<{ opened: boolean }>;
   getFcmToken(): Promise<{ token: string | null }>;
   getDeviceInfo(): Promise<{ manufacturer: string; brand: string; model: string; sdk: number }>;
+  getPushDiagnostics(): Promise<PushDiagnostics>;
   /** Installed APK versionName (e.g. "0.1.9"); absent on APKs <= v0.1.8. */
   getAppVersion(): Promise<{ version: string | null }>;
   getVoipToken(): Promise<{ token: string | null }>;
@@ -59,7 +60,40 @@ export interface VoiceBeamNativePlugin {
   ): Promise<PluginListenerHandle>;
 }
 
+export interface PushDiagnostics {
+  manufacturer: string;
+  brand: string;
+  model: string;
+  sdk: number;
+  tokenRegistered: boolean;
+  lastPushAt: number;
+  lastPushType: string;
+  ignoringBatteryOptimizations: boolean;
+  notificationsEnabled: boolean;
+}
+
 export const VoiceBeamNative = registerPlugin<VoiceBeamNativePlugin>('VoiceBeamNative');
+
+/** Push status for Settings; null on web/older APK (never throws). */
+export async function getPushDiagnostics(): Promise<PushDiagnostics | null> {
+  if (!isNativeCapacitor()) return null;
+  try {
+    return (await VoiceBeamNative.getPushDiagnostics()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Open a native settings screen by id; false = could not open. */
+export async function openNativeSettingsScreen(id: string): Promise<boolean> {
+  if (!isNativeCapacitor()) return false;
+  try {
+    const res = await VoiceBeamNative.openPermissionSettings({ id });
+    return Boolean(res?.opened);
+  } catch {
+    return false;
+  }
+}
 
 export async function openExternalUrl(url: string): Promise<boolean> {
   if (!url.startsWith('https://')) return false;
@@ -91,14 +125,16 @@ export function getRuntimePlatform(): RuntimePlatform {
   return 'web';
 }
 
-export type DeviceBrand = 'infinix' | 'samsung' | 'oppo' | 'xiaomi' | 'vivo' | 'generic';
+export type DeviceBrand = 'infinix' | 'samsung' | 'oppo' | 'xiaomi' | 'vivo' | 'huawei' | 'oneplus' | 'generic';
 
 export function brandFromName(raw: string): DeviceBrand {
   const n = raw.toLowerCase();
   // Transsion family (Infinix / Tecno / Itel) shares XOS-style killing.
   if (/infinix|tecno|itel|transsion/.test(n)) return 'infinix';
   if (/samsung/.test(n)) return 'samsung';
-  if (/oppo|realme|oneplus|coloros/.test(n)) return 'oppo';
+  if (/oneplus|oxygenos/.test(n)) return 'oneplus';
+  if (/huawei|honor|emui|harmonyos|magic ?os/.test(n)) return 'huawei';
+  if (/oppo|realme|coloros/.test(n)) return 'oppo';
   if (/xiaomi|redmi|poco|miui|hyperos/.test(n)) return 'xiaomi';
   // Vivo family (Vivo / iQOO) shares FuntouchOS/OriginOS background killing.
   if (/vivo|iqoo|funtouch|originos/.test(n)) return 'vivo';

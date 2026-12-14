@@ -29,6 +29,8 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
         const val KEY_FOREGROUND_AT = "app_foreground_at"
         const val KEY_RECEIVED_VOLUME = "received_volume_percent"
         const val KEY_PLAYED_IDS = "played_msg_ids"
+        const val KEY_LAST_PUSH_AT = "last_push_at"
+        const val KEY_LAST_PUSH_TYPE = "last_push_type"
         private const val WORKER_ORIGIN = "https://voicebeam.hossainabirdev.workers.dev"
         private val tokenExecutor = Executors.newSingleThreadExecutor()
 
@@ -137,6 +139,14 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
         val data = message.data
+        // Record every push arrival (even foreground) so Settings can
+        // show honest push status — no silent failures on MIUI/HyperOS.
+        try {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putLong(KEY_LAST_PUSH_AT, System.currentTimeMillis())
+                .putString(KEY_LAST_PUSH_TYPE, (data["type"] ?: "push").lowercase())
+                .apply()
+        } catch (_: Throwable) { /* diagnostics only */ }
         if (data.isEmpty()) return
 
         val type = (data["type"] ?: "").lowercase()

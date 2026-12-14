@@ -25,7 +25,16 @@ import {
   ShieldAlert,
   SlidersHorizontal,
 } from 'lucide-react';
-import { getRuntimePlatform, isNativeCapacitor } from '../lib/nativeBridge';
+import {
+  detectDeviceBrand,
+  getPushDiagnostics,
+  getRuntimePlatform,
+  isNativeCapacitor,
+  openNativeSettingsScreen,
+  type DeviceBrand,
+  type PushDiagnostics,
+} from '../lib/nativeBridge';
+import { OEM_GUIDES } from '../lib/oemGuide';
 import { ToggleSwitch } from './ToggleSwitch';
 import {
   checkAllPermissions,
@@ -66,6 +75,8 @@ export const PermissionsHubSection: React.FC<PermissionsHubSectionProps> = ({
   const [helpBanner, setHelpBanner] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [busyId, setBusyId] = useState<PermissionId | null>(null);
+  const [brand, setBrand] = useState<DeviceBrand>('generic');
+  const [pushDiag, setPushDiag] = useState<PushDiagnostics | null>(null);
   const actionInFlightRef = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -73,6 +84,10 @@ export const PermissionsHubSection: React.FC<PermissionsHubSectionProps> = ({
     try {
       const next = await checkAllPermissions(platform);
       setStatuses(next);
+      if (platform === 'android') {
+        setBrand(await detectDeviceBrand());
+        setPushDiag(await getPushDiagnostics());
+      }
     } finally {
       setChecking(false);
     }
@@ -160,6 +175,52 @@ export const PermissionsHubSection: React.FC<PermissionsHubSectionProps> = ({
           )}
         </div>
       </div>
+
+      {platform === 'android' && isNativeCapacitor() && pushDiag && (
+        <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3 space-y-1.5">
+          <p className="text-xs font-bold">Push status</p>
+          <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug">
+            {pushDiag.tokenRegistered
+              ? 'Push token registered on this phone.'
+              : 'No push token yet — closed-app voice cannot reach this phone. Open the app once with internet.'}
+            {pushDiag.lastPushAt > 0
+              ? ` Last push received ${new Date(pushDiag.lastPushAt).toLocaleString()}${pushDiag.lastPushType ? ` (${pushDiag.lastPushType})` : ''}.`
+              : ' No push received yet on this install.'}
+            {pushDiag.notificationsEnabled ? '' : ' Notifications are OFF for VoiceBeam.'}
+          </p>
+        </div>
+      )}
+
+      {platform === 'android' && isNativeCapacitor() && (
+        <div className="rounded-2xl border border-orange-300 dark:border-orange-500/40 bg-orange-50/70 dark:bg-orange-500/10 p-3 space-y-2">
+          <p className="text-xs font-bold">{OEM_GUIDES[brand].title}</p>
+          <p className="text-[11px] text-zinc-600 dark:text-zinc-300 leading-snug">
+            {OEM_GUIDES[brand].intro}
+          </p>
+          {OEM_GUIDES[brand].steps.map((step) => (
+            <button
+              key={step.id + step.label}
+              type="button"
+              onClick={() =>
+                void openNativeSettingsScreen(step.id).then((opened) => {
+                  if (!opened) {
+                    setHelpBanner(
+                      'Could not open that screen on this phone. Open Settings → Apps → VoiceBeam and turn on autostart, battery unrestricted, and background pop-up manually.'
+                    );
+                  }
+                })
+              }
+              className="w-full min-h-[38px] px-3 rounded-xl border border-orange-300 dark:border-orange-500/40 bg-white dark:bg-zinc-900 text-left text-[11px] font-semibold text-zinc-700 dark:text-zinc-200 cursor-pointer"
+            >
+              {step.label}
+            </button>
+          ))}
+          <p className="text-[11px] text-zinc-500 dark:text-zinc-400 leading-snug">
+            Also allow background/mobile data for VoiceBeam. If you force-stop the app, open
+            VoiceBeam once again — no phone lets push wake a force-stopped app.
+          </p>
+        </div>
+      )}
 
       <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 divide-y divide-zinc-200 dark:divide-zinc-800/80">
         {defs.map((def) => {

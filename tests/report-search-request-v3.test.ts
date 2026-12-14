@@ -121,10 +121,9 @@ describe('about github link off + emergency label + compact settings', () => {
     assert.match(panel, /\? 'Hold for Emergency'/);
     assert.doesNotMatch(panel, /alerts \$\{emergencyContactIds\.length\}\/5 chosen/);
   });
-  it('inbox top 3 + emergency picker max 3 suggestions', () => {
-    assert.match(panel, /lastInteractionAt/);
-    assert.match(panel, /\.slice\(0, 3\)/);
-    assert.match(panel, /Top 3 shown/);
+  it('inbox top 3 first + scroll for rest, emergency picker max 3 suggestions', () => {
+    assert.match(panel, /getVisibleInboxFriends/);
+    assert.match(panel, /scroll down for more friends/);
     assert.match(settings, /SEARCH FRIEND TO ADD/);
     assert.match(settings, /indexOf\(f\) < 3/);
   });

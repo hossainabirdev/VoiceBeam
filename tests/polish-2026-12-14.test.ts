@@ -174,7 +174,7 @@ describe('settings + search polish', () => {
     const inbox = read('src/components/ContactInboxPanel.tsx');
     assert.match(inbox, /placeholder="Search friends or find @username"/);
     assert.ok(!inbox.includes('placeholder="Search friends by name or @ID"'));
-    assert.match(inbox, /const friendQueryClean = searchId\.trim\(\)/);
+    assert.match(inbox, /const friendQueryClean = normalizeInboxQuery\(searchId\)/);
   });
   it('friend-card Voice/Ring/Live shortcuts stay', () => {
     const inbox = read('src/components/ContactInboxPanel.tsx');

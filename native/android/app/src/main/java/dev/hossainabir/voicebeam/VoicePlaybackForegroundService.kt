@@ -51,6 +51,85 @@ class VoicePlaybackForegroundService : Service() {
 
         private const val FG_NOTIFICATION_ID = 41002
         private const val WORKER_ORIGIN = "https://voicebeam.hossainabirdev.workers.dev"
+        private const val KEY_PENDING_ACKS = "pending_native_acks"
+        private val ackExecutor = Executors.newSingleThreadExecutor()
+
+        /** Persisted ack queue: a Delivered/Heard ack that could not
+         *  reach the server (offline, OEM kill) is stored and retried
+         *  on next service/plugin start — sender state is never faked
+         *  and never stuck. Entries are "msgId|phase". */
+        fun flushPendingAcks(context: Context) {
+            ackExecutor.execute {
+                val prefs = context.getSharedPreferences(
+                    VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE
+                )
+                val pending = prefs.getStringSet(KEY_PENDING_ACKS, emptySet())
+                    ?.toList() ?: return@execute
+                for (entry in pending) {
+                    val parts = entry.split("|", limit = 2)
+                    if (parts.size != 2) continue
+                    if (postAckRaw(context, parts[0], parts[1])) {
+                        val now = prefs.getStringSet(KEY_PENDING_ACKS, emptySet())
+                            ?.toMutableSet() ?: mutableSetOf()
+                        now.remove(entry)
+                        prefs.edit().putStringSet(KEY_PENDING_ACKS, now).apply()
+                    }
+                }
+            }
+        }
+
+        private fun persistPendingAck(context: Context, msgId: String, phase: String) {
+            try {
+                val prefs = context.getSharedPreferences(
+                    VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE
+                )
+                val now = prefs.getStringSet(KEY_PENDING_ACKS, emptySet())
+                    ?.toMutableSet() ?: mutableSetOf()
+                now.add("$msgId|$phase")
+                while (now.size > 50) now.remove(now.first())
+                prefs.edit().putStringSet(KEY_PENDING_ACKS, now).apply()
+            } catch (_: Throwable) { /* web ack queue also retries on open */ }
+        }
+
+        private fun postAckRaw(context: Context, msgId: String, phase: String): Boolean {
+            val safeId = msgId.replace("\\", "").replace("\"", "")
+            var delayMs = 800L
+            for (attempt in 1..4) {
+                var conn: HttpURLConnection? = null
+                try {
+                    val url = "$WORKER_ORIGIN/api/voice/ack"
+                    conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 6000
+                        readTimeout = 6000
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json")
+                        setRequestProperty("X-Requested-With", "VoiceBeam")
+                        val cookies = try {
+                            CookieManager.getInstance().getCookie(url)
+                        } catch (_: Throwable) { null }
+                        if (!cookies.isNullOrBlank()) {
+                            setRequestProperty("Cookie", cookies)
+                        }
+                    }
+                    conn.outputStream.use {
+                        it.write("{\"id\":\"$safeId\",\"phase\":\"$phase\"}".toByteArray())
+                    }
+                    val code = conn.responseCode
+                    if (code in 200..299) return true
+                    if (code in 400..499) return true
+                } catch (_: Throwable) {
+                    // retry below
+                } finally {
+                    try { conn?.disconnect() } catch (_: Throwable) { }
+                }
+                if (attempt < 4) {
+                    try { Thread.sleep(delayMs) } catch (_: InterruptedException) { return false }
+                    delayMs *= 2
+                }
+            }
+            return false
+        }
     }
 
     private data class PendingPlayback(
@@ -93,6 +172,7 @@ class VoicePlaybackForegroundService : Service() {
         }
 
         VoiceBeamMessagingService.ensureChannel(this)
+        flushPendingAcks(applicationContext)
         val senderName = intent?.getStringExtra(EXTRA_SENDER_NAME) ?: "VoiceBeam"
         val isVoiceClip = action == ACTION_PLAY_VOICE_CLIP
         val item = PendingPlayback(
@@ -680,51 +760,11 @@ class VoicePlaybackForegroundService : Service() {
         }
     }
 
-    /** POST an ack phase with bounded retries. Returns true on 2xx. */
+    /** Ack with persistence: failure is queued, never faked/dropped. */
     private fun postAck(msgId: String, phase: String): Boolean {
-        val safeId = msgId.replace("\\", "").replace("\"", "")
-        var delayMs = 800L
-        for (attempt in 1..4) {
-            var conn: HttpURLConnection? = null
-            try {
-                val url = "$WORKER_ORIGIN/api/voice/ack"
-                conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 6000
-                    readTimeout = 6000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("X-Requested-With", "VoiceBeam")
-                    val cookies = try {
-                        CookieManager.getInstance().getCookie(url)
-                    } catch (_: Throwable) {
-                        null
-                    }
-                    if (!cookies.isNullOrBlank()) {
-                        setRequestProperty("Cookie", cookies)
-                    }
-                }
-                conn.outputStream.use {
-                    it.write("{\"id\":\"$safeId\",\"phase\":\"$phase\"}".toByteArray())
-                }
-                val code = conn.responseCode
-                if (code in 200..299) return true
-                if (code in 400..499) return false
-            } catch (_: Throwable) {
-                // retry below; clip stays on server meanwhile
-            } finally {
-                try {
-                    conn?.disconnect()
-                } catch (_: Throwable) {
-                    // ignore
-                }
-            }
-            if (attempt < 4) {
-                try { Thread.sleep(delayMs) } catch (_: InterruptedException) { return false }
-                delayMs *= 2
-            }
-        }
-        return false
+        val ok = postAckRaw(applicationContext, msgId, phase)
+        if (!ok) persistPendingAck(applicationContext, msgId, phase)
+        return ok
     }
 
     private fun stopPlaybackOnly() {

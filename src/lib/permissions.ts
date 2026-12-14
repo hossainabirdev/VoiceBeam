@@ -175,6 +175,18 @@ const BRAND_GUIDES: Record<DeviceBrand, Partial<Record<PermissionId, string>>> =
     battery_optimization:
       'Vivo/iQOO (FuntouchOS/OriginOS): Settings → Battery → Background power consumption management → VoiceBeam → Allow high background power consumption. Also Settings → Apps → VoiceBeam → Battery → Unrestricted if shown.',
   },
+  huawei: {
+    autostart:
+      'Huawei/Honor (EMUI/MagicOS): Settings → Apps → VoiceBeam → App launch → turn OFF Manage automatically, then turn ON Auto-launch, Secondary launch and Run in background.',
+    battery_optimization:
+      'Huawei/Honor: Settings → Battery → App launch → VoiceBeam → Manage manually with Run in background ON; also Settings → Apps → VoiceBeam → Battery → allow background activity if shown.',
+  },
+  oneplus: {
+    autostart:
+      'OnePlus (OxygenOS): Settings → Apps → VoiceBeam → Allow auto-launch / background running ON if shown. Also lock VoiceBeam in Recents (long-press → Lock).',
+    battery_optimization:
+      'OnePlus (OxygenOS): Settings → Battery → VoiceBeam → Unrestricted / Do not optimize. Turn OFF Deep optimization for VoiceBeam if shown.',
+  },
   generic: {
     autostart:
       'Open device Settings → Apps / Battery → Autostart (or App Launch) → Enable VoiceBeam.',

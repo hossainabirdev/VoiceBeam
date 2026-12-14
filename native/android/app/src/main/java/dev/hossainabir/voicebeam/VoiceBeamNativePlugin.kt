@@ -75,6 +75,7 @@ class VoiceBeamNativePlugin : Plugin() {
         super.load()
         activeInstance = this
         VoiceBeamMessagingService.ensureChannel(context)
+        VoicePlaybackForegroundService.flushPendingAcks(context)
     }
 
     override fun handleOnDestroy() {
@@ -269,6 +270,29 @@ class VoiceBeamNativePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun getPushDiagnostics(call: PluginCall) {
+        val prefs = context.getSharedPreferences(
+            VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE
+        )
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val ignoringBattery = try {
+            pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+        } catch (_: Throwable) { false }
+        call.resolve(
+            JSObject()
+                .put("manufacturer", Build.MANUFACTURER ?: "")
+                .put("brand", Build.BRAND ?: "")
+                .put("model", Build.MODEL ?: "")
+                .put("sdk", Build.VERSION.SDK_INT)
+                .put("tokenRegistered", !prefs.getString(VoiceBeamMessagingService.KEY_FCM_TOKEN, null).isNullOrBlank())
+                .put("lastPushAt", prefs.getLong(VoiceBeamMessagingService.KEY_LAST_PUSH_AT, 0L))
+                .put("lastPushType", prefs.getString(VoiceBeamMessagingService.KEY_LAST_PUSH_TYPE, "") ?: "")
+                .put("ignoringBatteryOptimizations", ignoringBattery)
+                .put("notificationsEnabled", NotificationManagerCompat.from(context).areNotificationsEnabled())
+        )
+    }
+
+    @PluginMethod
     fun getAppVersion(call: PluginCall) {
         // Installed APK versionName, stamped at build time from
         // LATEST_APK_VERSION in worker/index.ts (see apply-native.mjs).
@@ -361,6 +385,43 @@ class VoiceBeamNativePlugin : Plugin() {
             }
             "autostart" -> {
                 candidates.addAll(buildOemAutostartIntents())
+            }
+            // Xiaomi (MIUI/HyperOS) push-reliability screens. Every
+            // candidate is resolveActivity-guarded; app-info fallback
+            // below catches ROMs where these do not exist.
+            "xiaomi_autostart" -> {
+                candidates.add(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")))
+                candidates.add(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")).putExtra("extra_pkgname", context.packageName))
+            }
+            "xiaomi_battery" -> {
+                candidates.add(Intent().setComponent(ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")).putExtra("package_name", context.packageName).putExtra("package_label", "VoiceBeam"))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    candidates.add(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).setData(pkgUri))
+                    candidates.add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }
+            }
+            "xiaomi_popup" -> {
+                // Other permissions (background pop-up / lock screen):
+                // MIUI permissions editor, else app info where the
+                // toggles live on HyperOS.
+                candidates.add(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")).putExtra("extra_pkgname", context.packageName))
+                candidates.add(Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.permissions.AppPermissionsEditorActivity")).putExtra("extra_pkgname", context.packageName))
+            }
+            "oem_battery" -> {
+                // Brand battery screens first, standard Android fallback.
+                candidates.add(Intent().setComponent(ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")).putExtra("package_name", context.packageName).putExtra("package_label", "VoiceBeam"))
+                candidates.add(Intent().setComponent(ComponentName("com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity")))
+                candidates.add(Intent().setComponent(ComponentName("com.coloros.oppoguardelf", "com.coloros.powermanager.fuelgaue.PowerUsageModelActivity")))
+                candidates.add(Intent().setComponent(ComponentName("com.vivo.abe", "com.vivo.applicationbehaviorengine.ui.ExcessivePowerManagerActivity")))
+                candidates.add(Intent().setComponent(ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.power.ui.HwPowerManagerActivity")))
+                candidates.add(Intent().setComponent(ComponentName("com.transsion.phonemaster", "com.transsion.phonemaster.activity.MainActivity")))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    candidates.add(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).setData(pkgUri))
+                    candidates.add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }
+            }
+            "app_info" -> {
+                candidates.add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(pkgUri))
             }
         }
 
