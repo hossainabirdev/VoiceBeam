@@ -11,7 +11,7 @@
   "files": {
     ".env.example": "e7ce604980994681d701633c7d99bb52b113004b11678b8409d6489150014f48",
     ".github/workflows/voicebeam-android-apk.yml": "bb40edc8d45759c031a298a5643fc625efce86fad080d012ab93f6ddc59cb8a2",
-    ".github/workflows/voicebeam-windows-tray.yml": "00dff857e3db7be2de93a221f00e28ea638a3dadfc78f9f1f05e4cc148306f55",
+    ".github/workflows/voicebeam-windows-tray.yml": "faacff9890fe2b700c86e440bbc83b91c6ea382ad66ea3d244a3f0f0a09e0286",
     ".gitignore": "386e2d1003f664c85cabae8bc115932fe5f7e9beebd6acb623f2ed5409f10ab1",
     "AGENTS.md": "fd467f79657978a9486858e193ccc9002a65bcbf941d813f472fdda9c687e956",
     "AI-NOTICE.md": "4abf5c8b4fd37d47ff4a1a9eb654ddfec999d07f33cbeb1fe12dcca80cc406f4",
@@ -171,6 +171,7 @@
     "tsconfig.json": "4a196b20bdede4859e2db46fca2ea4f8ac1f3cb5946aa44f60ee661cda556ab9",
     "tsconfig.worker.json": "e9374906a6b3128db7c03cee2439b873429780d81a6718927edd6b781c672570",
     "vite.config.ts": "84810b16926451c4316de183eddb674233449e997da1a606a24875f1f618b9f6",
+    "windows/frontend/index.html": "fd06a31371597b282b1fe61d034c5505495c3396638221b3416cb4599aa25442",
     "windows/src-tauri/Cargo.lock": "0e9cd813d5ae3bdf3a70a31f92f07be614827c0d1c91dc1f7b99c62bedc7e77a",
     "windows/src-tauri/Cargo.toml": "0b7368dda05666bac2440a005b34538cf073cf68963e2d8d9520e521bee50980",
     "windows/src-tauri/build.rs": "66c668dce476e0747ddcb7cd23e453fa1b521e26a6eadb824ef737cda1a68b1e",
@@ -181,14 +182,14 @@
     "windows/src-tauri/icons/icon.ico": "c9e9dff5b0d014e8710a8cd468d332b709a7b48467297f2aa74a98aece20d63d",
     "windows/src-tauri/icons/icon.png": "a19c0f0b5bbfa9f22b9cd3ea3b06f642ad2e6097368d15cbfc662c66f2c7dfb9",
     "windows/src-tauri/src/main.rs": "4f4dc43c24d0ec6767b718c784fc02ab84db6d38a26326fe122ba626a3e957dc",
-    "windows/src-tauri/tauri.conf.json": "e6f12ef37e7ae38ddbd1dc61fc95b2acdbad290b6c488a925ad2482fb18829dc",
+    "windows/src-tauri/tauri.conf.json": "53a17fa97237586cc6ab4121799f418f041f4cca6509f9a50affe0c0683b1484",
     "worker/index.ts": "c3899bb482d01e535b104362a725c9dc426f1dca8779bb31ad176538fa21bf03",
     "worker/ownership-signal.ts": "0129ee4a2234763ec49e43be137e79a91ea9db2ed9a6dcdcba84bd1cc54f1f6b",
     "wrangler.jsonc": "372cb6d4880c151478fda9e44352a480a71db355949441799b1d27d2bedfdf61"
   },
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
-  "signature": "YGSCapxIjVIxcZThp7yq695250eZsMgxdHfQwXJGPYNjCC9ROk/zXP1YNaf1bC8hkP7YmARXWDuQY8gl+aBGAw==",
+  "signature": "BWV44N2j6Nz/qmdG8svXNz3qk6JKGf03UHVqGLbm+q3qSNwvrr+ZD4NjGbn6WZCc0Xva2Z/IgwCqgT2pInqwAA==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-14T15:44:01.919Z",
-  "signedAt": "2026-12-14T15:44:09.755Z"
+  "generatedAt": "2026-12-14T15:57:19.398Z",
+  "signedAt": "2026-12-14T15:57:27.365Z"
 }

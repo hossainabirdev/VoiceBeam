@@ -1,5 +1,5 @@
 # © 2026 Md. Abir Hossain — VoiceBeam — VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e
-name: Build Windows Tray App
+name: Windows App
 
 # VoiceBeam Windows tray app (Tauri + WebView2): runs on push when the
 # windows/ folder changes, or manually from the Actions tab. Builds
@@ -46,6 +46,17 @@ jobs:
           restore-keys: |
             cargo-windows-
 
+      # Run #1 failed because .gitignore (dist/) silently kept the Tauri
+      # frontend placeholder out of the commit. Fail fast with a clear
+      # message if it ever goes missing again.
+      - name: Verify tray frontend placeholder exists
+        shell: pwsh
+        run: |
+          if (-not (Test-Path windows/frontend/index.html)) {
+            Write-Error 'windows/frontend/index.html missing from checkout - Tauri frontendDist would fail the build'
+            exit 1
+          }
+
       - name: Build tray app (release)
         run: cargo build --release --locked --manifest-path windows/src-tauri/Cargo.toml
 
@@ -72,10 +83,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # gh release view exits non-zero when the tag does not exist yet;
+          # that is expected on the first publish, not a step failure.
+          $PSNativeCommandUseErrorActionPreference = $false
           $tag = 'windows-v0.1.16'
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title 'VoiceBeam Windows v0.1.16' --latest=false --notes 'VoiceBeam Windows tray app: run once, it stays in the system tray (clock er pashe). Window X = hide to tray, voice/ring keep playing loudly until PC shutdown or tray Quit. Starts with Windows (toggle in tray menu). Unsigned exe: SmartScreen -> More info -> Run anyway.'
+            gh release create $tag --title 'VoiceBeam Windows' --latest=false --notes 'VoiceBeam Windows tray app: run once, it stays in the system tray (clock er pashe). Window X = hide to tray, voice/ring keep playing loudly until PC shutdown or tray Quit. Starts with Windows (toggle in tray menu). Unsigned exe: SmartScreen -> More info -> Run anyway.'
           }
           gh release edit $tag --latest=false
           gh release upload $tag VoiceBeam-Windows.exe --clobber
