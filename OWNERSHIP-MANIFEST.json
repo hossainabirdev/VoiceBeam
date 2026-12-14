@@ -124,6 +124,7 @@
     "src/types.ts": "89f7a2ad346dc19afec722e21fcc728365fea90ae8c1d99e3a8c8a40ad447295",
     "tests/adpcm.test.ts": "3fa1a3dc4f34fcbf6ea650a34e515e993004268e0308ec58777f1e45bc5bd45c",
     "tests/audio.test.ts": "e24d20ea9db8ec3569a0d757d975a3c62ea58212988f5bbaf870ea81e298cf4d",
+    "tests/build-fix-v5.test.ts": "5757fa13a0efe5a3aea70cee46dd0fcca5b4afd15f95855cf2510f1130452233",
     "tests/clarity.test.ts": "153d79ab381f8cc38ec53632b75af1056231e55a384ad3a6bd16630c042ce4b8",
     "tests/copyright-watermark.test.ts": "149671ed01c1b523ea44a1c3c86f660a1f49769eea88fe5c1896f11f98cae530",
     "tests/delivered-heard-j2-v4.test.ts": "f6ac1b11e43c045df774de8d9cf73a8f90fcbd5b57874ac2ecf52c75d2879af9",
@@ -148,13 +149,13 @@
     "tsconfig.json": "4a196b20bdede4859e2db46fca2ea4f8ac1f3cb5946aa44f60ee661cda556ab9",
     "tsconfig.worker.json": "e9374906a6b3128db7c03cee2439b873429780d81a6718927edd6b781c672570",
     "vite.config.ts": "84810b16926451c4316de183eddb674233449e997da1a606a24875f1f618b9f6",
-    "worker/index.ts": "20e53ba5e3349b345218da4fa81bb116449367abeeac1213b21b9c93b6e7468c",
+    "worker/index.ts": "b56292f2c9b9ea9e782eb351b300dda4d9bd42913b77b0cfd3436b91ff0d2ca8",
     "worker/ownership-signal.ts": "0129ee4a2234763ec49e43be137e79a91ea9db2ed9a6dcdcba84bd1cc54f1f6b",
     "wrangler.jsonc": "7ea541cc8c66b880bb705c124dcd2793e6a958f4c44109e23a52171788f59d09"
   },
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
-  "signature": "8E94cGJY7PduaZhpB0gXc0ppdeiLHTRNT/MMXPUdUqkuDjsXyq2sH0+o1I5rUqspaJezs672LJ4+phY44me/CA==",
+  "signature": "CpvvKrF8/q4K5N6yWhGpCpG+/OoDDbcZC3mNy3+3+pEHZfwzxw9nlc5icUKa0wDxwKIY62mZsYJ6AvG4Cj9QCQ==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-14T04:33:43.212Z",
-  "signedAt": "2026-12-14T04:33:50.459Z"
+  "generatedAt": "2026-12-14T06:54:20.213Z",
+  "signedAt": "2026-12-14T06:54:27.537Z"
 }

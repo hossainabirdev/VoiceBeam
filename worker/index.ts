@@ -1930,7 +1930,6 @@ export class VoiceRelayDO extends DurableObject<Env> {
 
   private buildSessionCookieHeader(request: Request, token: string, maxAgeSec: number): string {
     const url = new URL(request.url);
-    if (url.pathname === '/ownership-signal') return handleOwnershipSignal(request, env);
     const isHttps =
       url.protocol === 'https:' ||
       request.headers.get('x-forwarded-proto') === 'https';
@@ -5577,6 +5576,9 @@ function withSecurityHeaders(res: Response): Response {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === '/ownership-signal') {
+      return withSecurityHeaders(await handleOwnershipSignal(request, env));
+    }
     if (url.pathname.startsWith('/api/') || url.pathname === '/ws') {
       const id = env.RELAY.idFromName('global-relay-v1');
       const stub = env.RELAY.get(id);
