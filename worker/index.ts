@@ -100,6 +100,7 @@ type MessageRow = {
   kind: 'voice' | 'live-archive';
   live_session_id?: string | null;
   heard_at?: number | null;
+  delivered_at?: number | null;
   waveform: string;
 };
 
@@ -150,6 +151,7 @@ interface VoiceMessageRecord {
   kind: 'voice' | 'live-archive';
   liveSessionId?: string;
   heardAt?: number;
+  deliveredAt?: number;
   waveform: number[];
 }
 
@@ -1144,6 +1146,11 @@ export class VoiceRelayDO extends DurableObject<Env> {
     } catch {
       // column already present
     }
+    try {
+      this.sql.exec('ALTER TABLE messages ADD COLUMN delivered_at INTEGER');
+    } catch {
+      // column already present
+    }
     // Multi-device web push: subscriptions used to be keyed by user_id,
     // so signing in on PC overwrote the phone PWA subscription (and vice
     // versa) — mobile PWA voice push silently stopped arriving. Rebuild
@@ -1982,6 +1989,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       kind: r.kind,
       liveSessionId: r.live_session_id || undefined,
       heardAt: r.heard_at || undefined,
+      deliveredAt: r.delivered_at || undefined,
       waveform,
     };
   }
@@ -2006,7 +2014,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
     }
     this.sql.exec('DELETE FROM messages WHERE created_at < ?', cutoff);
     this.sql.exec(
-      'DELETE FROM audio_clips WHERE id NOT IN (SELECT id FROM messages)'
+      'DELETE FROM audio_clips WHERE id NOT IN (SELECT id FROM messages) AND id NOT IN (SELECT id || \'__fb\' FROM messages)'
     );
     for (const row of expired) {
       if (row.target_type === 'direct') {
@@ -2871,7 +2879,21 @@ export class VoiceRelayDO extends DurableObject<Env> {
         return new Response(null, { status: 404 });
       }
       let clipBytes: Uint8Array = new Uint8Array(clip.data);
-      if (url.searchParams.get('fmt') !== 'adpcm' && isAdpcmWavBytes(clipBytes)) {
+      const fmt = url.searchParams.get('fmt');
+      if (fmt === 'fallback' || fmt === 'fallbackpcm') {
+        // Sender-uploaded ADPCM copy for devices that cannot decode
+        // the original (e.g. WebM/Opus on Galaxy J2-era Chrome).
+        const fb = this.sql
+          .exec<{ data: ArrayBuffer }>('SELECT data FROM audio_clips WHERE id = ?', `${msgId}__fb`)
+          .toArray()[0];
+        if (!fb?.data) return new Response(null, { status: 404 });
+        clipBytes = new Uint8Array(fb.data);
+        if (fmt === 'fallbackpcm' && isAdpcmWavBytes(clipBytes)) {
+          const pcm = transcodeAdpcmToPcmWav(clipBytes);
+          if (pcm) clipBytes = pcm;
+        }
+      } else if (fmt !== 'adpcm' && isAdpcmWavBytes(clipBytes)) {
+        // fmt=pcm / no fmt: PCM WAV transcode for HTMLAudio elements.
         const pcm = transcodeAdpcmToPcmWav(clipBytes);
         if (pcm) clipBytes = pcm;
       }
@@ -4337,6 +4359,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         targetUserId?: string;
         durationMs?: number;
         audioBase64?: string;
+        audioFallbackBase64?: string;
         kind?: string;
         liveSessionId?: string;
         waveform?: number[];
@@ -4431,6 +4454,25 @@ export class VoiceRelayDO extends DurableObject<Env> {
         return Response.json({ ok: true, message: this.rowToMessage(dup), pushSent: 0 });
       }
 
+      // Optional compatibility copy (ADPCM WAV) for old devices.
+      if (typeof body.audioFallbackBase64 === 'string' && body.audioFallbackBase64.length > 100) {
+        try {
+          const fbB64 = body.audioFallbackBase64.includes(',')
+            ? body.audioFallbackBase64.split(',')[1]
+            : body.audioFallbackBase64;
+          const fbBytes = fromBase64(fbB64);
+          if (fbBytes.length >= 44 && fbBytes.length <= 10 * 1024 * 1024 && isAdpcmWavBytes(fbBytes)) {
+            this.sql.exec(
+              'INSERT OR REPLACE INTO audio_clips (id, data, created_at) VALUES (?, ?, ?)',
+              `${msgId}__fb`,
+              toArrayBuffer(fbBytes),
+              Date.now()
+            );
+          }
+        } catch (err) {
+          console.warn('[VoiceBeam] fallback clip store failed', err);
+        }
+      }
       const b64 = body.audioBase64.includes(',')
         ? body.audioBase64.split(',')[1]
         : body.audioBase64;
@@ -4628,7 +4670,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
     // the message + clip are deleted for both sides. Only the direct
     // receiver can trigger it — the sender replaying their own clip cannot.
     // Idempotent: an already-deleted id returns ok.
-    if (pathname === '/api/voice/heard' && request.method === 'POST') {
+    if ((pathname === '/api/voice/heard' || pathname === '/api/voice/ack') && request.method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as { id?: string; phase?: string };
       const msgId = typeof body.id === 'string' ? body.id : '';
       if (!msgId) {
@@ -4649,11 +4691,32 @@ export class VoiceRelayDO extends DurableObject<Env> {
           { status: 403 }
         );
       }
+      // Phase 'delivered': receiver DEVICE ack — clip reached the
+      // device ready to play. Only then may sender UI show Delivered.
+      // Idempotent: first ack wins, duplicates are no-ops.
+      if (body.phase === 'delivered') {
+        const deliveredAt = row.delivered_at || row.heard_at || Date.now();
+        if (!row.delivered_at && !row.heard_at) {
+          this.sql.exec('UPDATE messages SET delivered_at = ? WHERE id = ?', deliveredAt, msgId);
+          this.broadcastTargeted(
+            'direct',
+            '',
+            { type: 'voice:delivered', id: msgId, deliveredAt },
+            { targetUserId: row.target_user_id || undefined, senderId: row.sender_id }
+          );
+        }
+        return Response.json({ ok: true, delivered: true, deliveredAt, heardAt: row.heard_at || undefined });
+      }
       const heardAt = row.heard_at || Date.now();
+      if (body.phase === 'final' && !row.heard_at) {
+        // Removal requires Heard first — a final ack without a prior
+        // finished first play must never delete the clip.
+        return Response.json({ ok: false, deleted: false, needsFirst: true }, { status: 409 });
+      }
       if (body.phase === 'final' && row.heard_at) {
         // Stage 2: receiver's second manual play completed.
         // Remove audio + row for BOTH sides.
-        this.sql.exec('DELETE FROM audio_clips WHERE id = ?', msgId);
+        this.sql.exec('DELETE FROM audio_clips WHERE id = ? OR id = ?', msgId, `${msgId}__fb`);
         this.sql.exec('DELETE FROM messages WHERE id = ?', msgId);
         this.broadcastTargeted(
           'direct',
@@ -4668,7 +4731,22 @@ export class VoiceRelayDO extends DurableObject<Env> {
       // to their own copy until then. Native closed-app reports send
       // no phase and land here. 24h cleanup still applies.
       if (!row.heard_at) {
-        this.sql.exec('UPDATE messages SET heard_at = ? WHERE id = ?', heardAt, msgId);
+        // A finished loud play proves delivery too (old APKs ack only
+        // Heard); delivered_at never lands after heard_at.
+        this.sql.exec(
+          'UPDATE messages SET heard_at = ?, delivered_at = COALESCE(delivered_at, ?) WHERE id = ?',
+          heardAt,
+          heardAt,
+          msgId
+        );
+        if (!row.delivered_at) {
+          this.broadcastTargeted(
+            'direct',
+            '',
+            { type: 'voice:delivered', id: msgId, deliveredAt: heardAt },
+            { targetUserId: row.target_user_id || undefined, senderId: row.sender_id }
+          );
+        }
       }
       this.broadcastTargeted(
         'direct',
@@ -4676,7 +4754,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         { type: 'voice:heard', id: msgId, heardAt },
         { targetUserId: row.target_user_id || undefined, senderId: row.sender_id }
       );
-      return Response.json({ ok: true, deleted: false, heardAt });
+      return Response.json({ ok: true, deleted: false, heardAt, deliveredAt: row.delivered_at || heardAt });
     }
 
     if (pathname === '/api/voice/ping' && request.method === 'POST') {
@@ -5177,7 +5255,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           ch
         );
       }
-      this.sql.exec('DELETE FROM audio_clips WHERE id NOT IN (SELECT id FROM messages)');
+      this.sql.exec('DELETE FROM audio_clips WHERE id NOT IN (SELECT id FROM messages) AND id NOT IN (SELECT id || \'__fb\' FROM messages)');
 
       for (const ws of this.ctx.getWebSockets()) {
         const att = ws.deserializeAttachment() as WsAttachment | null;

@@ -72,9 +72,9 @@ test('native tone fallback never reports heard', () => {
 test('heard indicator: heard_at tombstone, WS event, sender tick', () => {
   const worker = readFileSync(new URL('../worker/index.ts', import.meta.url), 'utf8');
   assert.match(worker, /ALTER TABLE messages ADD COLUMN heard_at INTEGER/);
-  assert.match(worker, /UPDATE messages SET heard_at = \? WHERE id = \?/);
+  assert.match(worker, /UPDATE messages SET heard_at = \?, delivered_at = COALESCE/);
   assert.match(worker, /type: 'voice:heard', id: msgId, heardAt/);
-  assert.match(worker, /DELETE FROM audio_clips WHERE id = \?/);
+  assert.match(worker, /DELETE FROM audio_clips WHERE id = \? OR id = \?/);
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.match(app, /data\.type === 'voice:heard'/);
   const row = readFileSync(new URL('../src/components/VoiceMessageRow.tsx', import.meta.url), 'utf8');

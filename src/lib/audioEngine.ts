@@ -872,6 +872,46 @@ export async function blobToBase64(blob: Blob): Promise<string> {
   return btoa(binary);
 }
 
+
+/** Playback attempt order for a clip URL. Old devices (e.g. Galaxy J2
+ *  era Chrome) often cannot decode WebM/Opus at all: after the
+ *  original-format attempts, fall back to the sender-uploaded ADPCM
+ *  copy (pure-JS decode) and finally a PCM WAV transcode that every
+ *  HTMLAudio element can play. Quality on modern devices is untouched
+ *  because the first attempt is the original clip. */
+export function clipPlaybackAttempts(url: string): Array<{ kind: 'webaudio' | 'element'; url: string; label: string }> {
+  const isApi = url.includes('/api/audio/');
+  const withFmt = (fmt: string) => (isApi ? url + (url.includes('?') ? '&' : '?') + 'fmt=' + fmt : url);
+  const attempts: Array<{ kind: 'webaudio' | 'element'; url: string; label: string }> = [
+    { kind: 'webaudio', url: withFmt('adpcm'), label: 'webaudio-original' },
+    { kind: 'element', url, label: 'element-original' },
+  ];
+  if (isApi) {
+    attempts.push({ kind: 'webaudio', url: withFmt('fallback'), label: 'webaudio-fallback-adpcm' });
+    attempts.push({ kind: 'element', url: withFmt('fallbackpcm'), label: 'element-fallback-pcm' });
+    attempts.push({ kind: 'element', url: withFmt('pcm'), label: 'element-pcm' });
+  }
+  return attempts;
+}
+
+/** decodeAudioData with callback form for old engines whose
+ *  decodeAudioData returns no Promise (pre-2017 Chrome/WebView). */
+export function decodeAudioDataCompat(ctx: AudioContext, buf: ArrayBuffer): Promise<AudioBuffer> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const ok = (b: AudioBuffer) => { if (!settled) { settled = true; resolve(b); } };
+    const bad = (e: unknown) => { if (!settled) { settled = true; reject(e instanceof Error ? e : new Error('decodeAudioData failed')); } };
+    try {
+      const maybePromise = ctx.decodeAudioData(buf, ok, bad) as unknown as Promise<AudioBuffer> | undefined;
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.then(ok, bad);
+      }
+    } catch (err) {
+      bad(err);
+    }
+  });
+}
+
 export class VoiceAudioEngine {
   private ctx: AudioContext | null = null;
   private outputBoostNode: GainNode | null = null;
@@ -884,6 +924,10 @@ export class VoiceAudioEngine {
   private idleSuspendTimer: number | null = null;
   private activePlaybackEl: HTMLAudioElement | null = null;
   private activeBufferSource: AudioBufferSourceNode | null = null;
+  // Bumped on every play/stop so an interrupted clip's onended can
+  // never be mistaken for a finished play (false Heard guard).
+  private playbackGen = 0;
+  public lastPlaybackError: string | null = null;
   // Ring/emergency oscillators currently scheduled, so Stop can silence
   // them instantly instead of waiting for the tone pattern to finish.
   private activeToneOscillators = new Set<OscillatorNode>();
@@ -1503,143 +1547,182 @@ export class VoiceAudioEngine {
     onBlocked?: () => void
   ): Promise<boolean> {
     this.stopAudioPlayback();
+    const gen = ++this.playbackGen;
+    this.lastPlaybackError = null;
+    const errors: string[] = [];
 
-    // Try Web Audio decoded loud-boost playback first for consistent speaker volume
-    try {
-      const ctx = await this.unlockContext();
-      if (ctx.state !== 'running') {
-        throw new Error('AudioContext suspended');
+    // onEnded fires ONLY on a natural finish of THIS generation.
+    // Interrupting (stop/preempt/manual toggle) bumps the generation,
+    // so a stopped clip can never report Heard.
+    const finish = () => {
+      if (gen !== this.playbackGen) return;
+      this.playbackGen++;
+      if (this.progressTimer) {
+        window.clearInterval(this.progressTimer);
+        this.progressTimer = null;
       }
-      // Ask the worker for the compact ADPCM original; old clients that
-      // don't send this get a PCM transcode, so both directions work.
-      const fetchUrl = url.includes('/api/audio/')
-        ? url + (url.includes('?') ? '&' : '?') + 'fmt=adpcm'
-        : url;
-      const res = await fetch(fetchUrl, { credentials: 'same-origin' });
-      if (res.ok) {
-        const arrayBuf = await res.arrayBuffer();
-        const adpcm = decodeAdpcmWav(new Uint8Array(arrayBuf));
-        let decoded: AudioBuffer;
-        if (adpcm) {
-          decoded = ctx.createBuffer(1, adpcm.samples.length, adpcm.sampleRate);
-          const chData = decoded.getChannelData(0);
-          for (let i = 0; i < adpcm.samples.length; i++) {
-            chData[i] = adpcm.samples[i] / 32768;
-          }
-        } else {
-          decoded = await ctx.decodeAudioData(arrayBuf);
-        }
-        const src = ctx.createBufferSource();
-        src.buffer = decoded;
-        // Voiced-frame RMS normalization (~10ms frames above silence floor)
-        // keeps consecutive clips at consistent -16dBFS loudness regardless
-        // of pauses or device mic differences.
-        const ch = decoded.getChannelData(0);
-        const frameLen = Math.max(80, Math.round(decoded.sampleRate * 0.01));
-        let peak = 0;
-        let voicedSq = 0;
-        let voicedSamples = 0;
-        let rawSq = 0;
-        for (let f = 0; f + frameLen <= ch.length; f += frameLen) {
-          let fSq = 0;
-          for (let i = f; i < f + frameLen; i++) {
-            const v = ch[i];
-            fSq += v * v;
-            const a = Math.abs(v);
-            if (a > peak) peak = a;
-          }
-          rawSq += fSq;
-          const fRms = Math.sqrt(fSq / frameLen);
-          if (fRms > 0.006) {
-            voicedSq += fSq;
-            voicedSamples += frameLen;
-          }
-        }
-        const effectiveRms =
-          voicedSamples > 0
-            ? Math.sqrt(voicedSq / voicedSamples)
-            : ch.length > 0
-              ? Math.sqrt(rawSq / ch.length)
-              : 0;
-        let makeupGain =
-          effectiveRms > 0.003 ? Math.max(0.45, Math.min(6.0, 0.16 / effectiveRms)) : 1;
-        if (peak * makeupGain > 1.25) {
-          makeupGain = Math.max(0.45, 1.25 / Math.max(peak, 0.01));
-        }
-        const makeup = ctx.createGain();
-        makeup.gain.value = makeupGain;
-        src.connect(makeup);
-        makeup.connect(this.outputBoostNode || ctx.destination);
-        this.activeBufferSource = src;
+      this.activeBufferSource = null;
+      this.activePlaybackEl = null;
+      this.scheduleIdleSuspend();
+      onEnded?.();
+    };
 
-        const startedAt = ctx.currentTime;
-        const duration = Math.max(0.1, decoded.duration);
-
-        this.progressTimer = window.setInterval(() => {
-          const elapsed = ctx.currentTime - startedAt;
-          onProgress?.(Math.min(1, elapsed / duration));
-        }, 60);
-
-        src.onended = () => {
-          if (this.progressTimer) {
-            window.clearInterval(this.progressTimer);
-            this.progressTimer = null;
-          }
-          if (this.activeBufferSource === src) {
-            this.activeBufferSource = null;
-          }
-          this.scheduleIdleSuspend();
-          onEnded?.();
-        };
-
-        src.start();
-        return true;
+    for (const attempt of clipPlaybackAttempts(url)) {
+      if (gen !== this.playbackGen) return false;
+      try {
+        const started =
+          attempt.kind === 'webaudio'
+            ? await this.tryWebAudioClip(attempt.url, gen, onProgress, finish)
+            : await this.tryElementClip(attempt.url, gen, onProgress, finish);
+        if (started) return true;
+        errors.push(`${attempt.label}: not started`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        errors.push(`${attempt.label}: ${msg}`);
+        console.warn('[VoiceBeam] clip playback attempt failed', attempt.label, err);
       }
-    } catch {
-      // Fallback to HTML5 Audio element
     }
 
-    const audio = new Audio(url);
+    if (gen === this.playbackGen) {
+      this.lastPlaybackError = errors.join('; ') || 'playback failed';
+      console.warn('[VoiceBeam] clip could not play on this device', this.lastPlaybackError);
+      this.scheduleIdleSuspend();
+      onBlocked?.();
+    }
+    return false;
+  }
+
+  private async tryWebAudioClip(
+    fetchUrl: string,
+    gen: number,
+    onProgress: ((progress: number) => void) | undefined,
+    finish: () => void
+  ): Promise<boolean> {
+    const ctx = await this.unlockContext();
+    if (ctx.state !== 'running') throw new Error('AudioContext suspended');
+    const res = await fetch(fetchUrl, { credentials: 'same-origin' });
+    if (!res.ok) throw new Error(`clip fetch HTTP ${res.status}`);
+    const arrayBuf = await res.arrayBuffer();
+    if (arrayBuf.byteLength < 44) throw new Error('clip too small');
+    const adpcm = decodeAdpcmWav(new Uint8Array(arrayBuf));
+    let decoded: AudioBuffer;
+    if (adpcm) {
+      decoded = ctx.createBuffer(1, adpcm.samples.length, adpcm.sampleRate);
+      const chData = decoded.getChannelData(0);
+      for (let i = 0; i < adpcm.samples.length; i++) {
+        chData[i] = adpcm.samples[i] / 32768;
+      }
+    } else {
+      decoded = await decodeAudioDataCompat(ctx, arrayBuf);
+    }
+    if (gen !== this.playbackGen) return false;
+    if (!decoded || decoded.duration <= 0 || decoded.length === 0) {
+      throw new Error('decoded clip empty');
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = decoded;
+    // Voiced-frame RMS normalization keeps clips at consistent loudness.
+    const ch = decoded.getChannelData(0);
+    const frameLen = Math.max(80, Math.round(decoded.sampleRate * 0.01));
+    let peak = 0;
+    let voicedSq = 0;
+    let voicedSamples = 0;
+    let rawSq = 0;
+    for (let f = 0; f + frameLen <= ch.length; f += frameLen) {
+      let fSq = 0;
+      for (let i = f; i < f + frameLen; i++) {
+        const v = ch[i];
+        fSq += v * v;
+        const a = Math.abs(v);
+        if (a > peak) peak = a;
+      }
+      rawSq += fSq;
+      if (Math.sqrt(fSq / frameLen) > 0.006) {
+        voicedSq += fSq;
+        voicedSamples += frameLen;
+      }
+    }
+    const effectiveRms =
+      voicedSamples > 0
+        ? Math.sqrt(voicedSq / voicedSamples)
+        : ch.length > 0
+          ? Math.sqrt(rawSq / ch.length)
+          : 0;
+    let makeupGain =
+      effectiveRms > 0.003 ? Math.max(0.45, Math.min(6.0, 0.16 / effectiveRms)) : 1;
+    if (peak * makeupGain > 1.25) {
+      makeupGain = Math.max(0.45, 1.25 / Math.max(peak, 0.01));
+    }
+    const makeup = ctx.createGain();
+    makeup.gain.value = makeupGain;
+    src.connect(makeup);
+    makeup.connect(this.outputBoostNode || ctx.destination);
+    this.activeBufferSource = src;
+    const startedAt = ctx.currentTime;
+    const duration = Math.max(0.1, decoded.duration);
+    this.progressTimer = window.setInterval(() => {
+      onProgress?.(Math.min(1, (ctx.currentTime - startedAt) / duration));
+    }, 60);
+    src.onended = () => {
+      // Natural finish only: a stop() also fires onended, but then
+      // either the generation moved on or elapsed << duration.
+      if (gen !== this.playbackGen) return;
+      if (ctx.currentTime - startedAt < duration - 0.2) return;
+      finish();
+    };
+    src.start();
+    return true;
+  }
+
+  private async tryElementClip(
+    clipUrl: string,
+    gen: number,
+    onProgress: ((progress: number) => void) | undefined,
+    finish: () => void
+  ): Promise<boolean> {
+    const audio = new Audio(clipUrl);
+    audio.preload = 'auto';
     audio.volume = Math.max(0, Math.min(1, this.receivedVolumePercent / 100));
     audio.setAttribute('playsinline', 'true');
     this.activePlaybackEl = audio;
-
     audio.addEventListener('timeupdate', () => {
       if (audio.duration && Number.isFinite(audio.duration)) {
         onProgress?.(Math.min(1, audio.currentTime / audio.duration));
       }
     });
-
     audio.addEventListener('ended', () => {
-      if (this.activePlaybackEl === audio) {
-        this.activePlaybackEl = null;
-      }
-      this.scheduleIdleSuspend();
-      onEnded?.();
+      if (gen === this.playbackGen) finish();
     });
-
-    audio.addEventListener('error', () => {
-      if (this.activePlaybackEl === audio) {
-        this.activePlaybackEl = null;
+    // Old engines: play() may never settle and error may never fire.
+    // Require real progress (playing event / currentTime advancing)
+    // within 4s, else treat as failed and move to next fallback.
+    const started = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (v: boolean) => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(v);
+        }
+      };
+      const timer = window.setTimeout(() => done(audio.currentTime > 0 && !audio.paused), 4000);
+      audio.addEventListener('playing', () => done(true));
+      audio.addEventListener('error', () => done(false));
+      const playPromise = audio.play() as unknown as Promise<void> | undefined;
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => done(false));
       }
-      this.scheduleIdleSuspend();
-      onBlocked?.();
     });
-
-    try {
-      await audio.play();
-      return true;
-    } catch {
-      if (this.activePlaybackEl === audio) {
-        this.activePlaybackEl = null;
-      }
-      this.scheduleIdleSuspend();
-      onBlocked?.();
-      return false;
+    if (!started) {
+      try { audio.pause(); } catch { /* already stopped */ }
+      if (this.activePlaybackEl === audio) this.activePlaybackEl = null;
+      throw new Error(audio.error ? `media error ${audio.error.code}` : 'element playback did not start');
     }
+    return true;
   }
 
   public stopAudioPlayback(): void {
+    this.playbackGen++;
     for (const osc of this.activeToneOscillators) {
       try {
         osc.stop();

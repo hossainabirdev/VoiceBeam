@@ -20,6 +20,7 @@
 import React from 'react';
 import { Bell, Download, Play, Radio, Square } from 'lucide-react';
 import type { VoiceMessage } from '../types';
+import { voiceAckState } from '../lib/ackQueue';
 
 interface VoiceMessageRowProps {
   message: VoiceMessage;
@@ -131,14 +132,35 @@ export const VoiceMessageRow: React.FC<VoiceMessageRowProps> = React.memo(({
             <span>{formatDuration(message.durationMs)}</span>
             <span aria-hidden="true">·</span>
             <span>{formatClock(message.createdAt)}</span>
-            {message.targetType === 'direct' && (isOwn || message.heardAt) && (
-              <span
-                className={`whitespace-nowrap ${message.heardAt ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-zinc-400 dark:text-zinc-500'}`}
-                title={message.heardAt ? `Heard ${formatClock(message.heardAt)}` : 'Delivered, not heard yet'}
-              >
-                {message.heardAt ? (isOwn ? `✓✓ Heard ${formatClock(message.heardAt)}` : '✓ Heard') : '✓ Delivered'}
-              </span>
-            )}
+            {message.targetType === 'direct' && (isOwn || message.heardAt) && (() => {
+              const ack = voiceAckState(message);
+              const label = !isOwn
+                ? '✓ Heard'
+                : ack === 'heard'
+                  ? `✓✓ Heard ${formatClock(message.heardAt!)}`
+                  : ack === 'delivered'
+                    ? `✓✓ Delivered ${formatClock(message.deliveredAt!)}`
+                    : ack === 'sending'
+                      ? 'Sending…'
+                      : `✓ Sent ${formatClock(message.createdAt)}`;
+              const title = !isOwn
+                ? `Heard ${formatClock(message.heardAt!)}`
+                : ack === 'heard'
+                  ? `Heard ${formatClock(message.heardAt!)}`
+                  : ack === 'delivered'
+                    ? `Reached their device ${formatClock(message.deliveredAt!)}, not heard yet`
+                    : ack === 'sending'
+                      ? 'Sending…'
+                      : 'Sent — not reached their device yet';
+              return (
+                <span
+                  className={`whitespace-nowrap ${ack === 'heard' ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : ack === 'delivered' ? 'text-sky-600 dark:text-sky-400' : 'text-zinc-400 dark:text-zinc-500'}`}
+                  title={title}
+                >
+                  {label}
+                </span>
+              );
+            })()}
           </div>
         </div>
 

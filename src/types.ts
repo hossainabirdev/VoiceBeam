@@ -137,6 +137,11 @@ export interface VoiceMessage {
   // hear the clip copy auto-play again.
   liveSessionId?: string;
   heardAt?: number;
+  // Receiver-device ack time. Absent until the clip actually reached
+  // the receiver device — server accept alone is only 'Sent'.
+  deliveredAt?: number;
+  // Local-only optimistic send state ('sending' | 'queued').
+  localStatus?: string;
   waveform: number[];
 }
 

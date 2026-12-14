@@ -25,7 +25,7 @@ const worker = readFileSync('worker/index.ts', 'utf8');
 const row = readFileSync('src/components/VoiceMessageRow.tsx', 'utf8');
 test('heard row stays until second manual play removes both sides', () => {
   assert.match(app, /Stage 1 heard: row STAYS both sides/);
-  assert.match(app, /phase: 'final'/);
+  assert.match(app, /queueAck\(msg\.id, 'final'\)/);
   assert.match(worker, /body\.phase === 'final' && row\.heard_at/);
   assert.match(worker, /DELETE FROM messages WHERE id = \?/);
 });

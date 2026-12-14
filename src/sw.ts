@@ -337,6 +337,20 @@ sw.addEventListener('push', (event: SWPushEvent) => {
           const audioCache = await caches.open(AUDIO_CACHE);
           const audioRes = await fetch(fetchAudioUrl, { credentials: 'same-origin' });
           if (audioRes.ok) {
+            // Clip bytes reached this device: truthful Delivered ack.
+            // Only after a successful fetch — never on push alone.
+            if (isAlert && targetType === 'direct' && msgId) {
+              try {
+                await fetch('/api/voice/ack', {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'VoiceBeam' },
+                  body: JSON.stringify({ id: msgId, phase: 'delivered' }),
+                });
+              } catch (err) {
+                console.warn('[VoiceBeam SW] delivered ack failed', err);
+              }
+            }
             await audioCache.put(audioUrl || fetchAudioUrl, audioRes.clone());
             const keys = await audioCache.keys();
             if (keys.length > 30) {

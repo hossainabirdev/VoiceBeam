@@ -574,6 +574,11 @@ class VoicePlaybackForegroundService : Service() {
                 if (!downloaded) {
                     throw (lastErr ?: IllegalStateException("Clip download failed"))
                 }
+                // Clip bytes reached this device: truthful Delivered ack
+                // (sender UI must not show Delivered before this point).
+                if (currentTargetType == "direct" && currentMsgId.isNotBlank()) {
+                    postAck(currentMsgId, "delivered")
+                }
 
                 val ext = detectClipExtension(baseUrl, contentType, rawTmpFile)
                 val typedFile = File(cacheDir, "incoming_clip_${System.currentTimeMillis()}.$ext")
@@ -668,9 +673,21 @@ class VoicePlaybackForegroundService : Service() {
             return
         }
         executor.execute {
+            // Heard only after MediaPlayer completion (never on tone
+            // fallback / error). Retried so sender state cannot stick.
+            postAck(msgId, "first")
+            Handler(Looper.getMainLooper()).post { finishItemOrAdvanceQueue() }
+        }
+    }
+
+    /** POST an ack phase with bounded retries. Returns true on 2xx. */
+    private fun postAck(msgId: String, phase: String): Boolean {
+        val safeId = msgId.replace("\\", "").replace("\"", "")
+        var delayMs = 800L
+        for (attempt in 1..4) {
             var conn: HttpURLConnection? = null
             try {
-                val url = "$WORKER_ORIGIN/api/voice/heard"
+                val url = "$WORKER_ORIGIN/api/voice/ack"
                 conn = (URL(url).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 6000
@@ -687,11 +704,14 @@ class VoicePlaybackForegroundService : Service() {
                         setRequestProperty("Cookie", cookies)
                     }
                 }
-                val safeId = msgId.replace("\\", "").replace("\"", "")
-                conn.outputStream.use { it.write("{\"id\":\"$safeId\"}".toByteArray()) }
-                conn.responseCode
+                conn.outputStream.use {
+                    it.write("{\"id\":\"$safeId\",\"phase\":\"$phase\"}".toByteArray())
+                }
+                val code = conn.responseCode
+                if (code in 200..299) return true
+                if (code in 400..499) return false
             } catch (_: Throwable) {
-                // Clip stays on server; next manual play will clear it.
+                // retry below; clip stays on server meanwhile
             } finally {
                 try {
                     conn?.disconnect()
@@ -699,8 +719,12 @@ class VoicePlaybackForegroundService : Service() {
                     // ignore
                 }
             }
-            Handler(Looper.getMainLooper()).post { finishItemOrAdvanceQueue() }
+            if (attempt < 4) {
+                try { Thread.sleep(delayMs) } catch (_: InterruptedException) { return false }
+                delayMs *= 2
+            }
         }
+        return false
     }
 
     private fun stopPlaybackOnly() {

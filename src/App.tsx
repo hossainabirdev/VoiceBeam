@@ -98,6 +98,7 @@ import {
   encodeLiveChunkFrame,
   liveSessionHash,
   computeWaveformBars,
+  downsampleTo16kHz,
   encodeWavBase64,
   normalizeClipChunks,
   normalizeRingToneId,
@@ -114,6 +115,14 @@ import {
 import { isSenderMutedIn } from './lib/mute';
 import { echoGateFactor, smoothEchoGateFactor } from './lib/echoGate';
 import { canAutoClearAfterPlay, isReceiverOfDirectClip } from './lib/disappearing';
+import {
+  enqueueAck,
+  flushAcks,
+  loadPendingAcks,
+  savePendingAcks,
+  type AckPhase,
+  type PendingAck,
+} from './lib/ackQueue';
 import type {
   AuthUser,
   ChannelInvite,
@@ -591,6 +600,63 @@ export default function App() {
   // copy STAYS on both sides; sender may replay own copy meanwhile.
   // Stage 2: receiver manually plays it a second time to completion ->
   // removed for both sides. Sender replay never triggers either stage.
+  // Truthful ack chain: acks persist + retry with backoff until the
+  // server confirms. Delivered = clip reached this device; Heard =
+  // first loud play finished; final = second manual play finished.
+  const pendingAcksRef = useRef<PendingAck[]>(loadPendingAcks());
+  const ackFlushTimerRef = useRef<number | null>(null);
+  const deliveredAckedRef = useRef<Set<string>>(new Set());
+  const flushAckQueue = useCallback(async () => {
+    const remaining = await flushAcks(pendingAcksRef.current, async (ack) => {
+      const res = await apiFetch('/api/voice/ack', {
+        method: 'POST',
+        body: JSON.stringify({ id: ack.id, phase: ack.phase }),
+      });
+      // 409 needsFirst: server state already ahead/behind — drop ack,
+      // sync will reconcile. Other 4xx (403/404) also terminal.
+      if (res.status === 409 || res.status === 403 || res.status === 404) return true;
+      return res.ok;
+    });
+    pendingAcksRef.current = remaining;
+    savePendingAcks(remaining);
+    if (ackFlushTimerRef.current) window.clearTimeout(ackFlushTimerRef.current);
+    if (remaining.length > 0) {
+      const nextAt = Math.min(...remaining.map((a) => a.nextAt));
+      ackFlushTimerRef.current = window.setTimeout(
+        () => void flushAckQueue(),
+        Math.max(500, nextAt - Date.now())
+      );
+    }
+  }, []);
+  const queueAck = useCallback(
+    (id: string, phase: AckPhase) => {
+      pendingAcksRef.current = enqueueAck(pendingAcksRef.current, id, phase);
+      savePendingAcks(pendingAcksRef.current);
+      void flushAckQueue();
+    },
+    [flushAckQueue]
+  );
+  useEffect(() => {
+    void flushAckQueue();
+    const onOnline = () => void flushAckQueue();
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [flushAckQueue]);
+
+  const ackDelivered = useCallback(
+    (msg: { id: string; targetType: VoiceTargetType; senderId: string; targetUserId?: string; deliveredAt?: number; heardAt?: number }) => {
+      const me = authUserRef.current;
+      if (!me || msg.deliveredAt || msg.heardAt) return;
+      if (!isReceiverOfDirectClip(me.userId, msg)) return;
+      if (deliveredAckedRef.current.has(msg.id)) return;
+      deliveredAckedRef.current.add(msg.id);
+      queueAck(msg.id, 'delivered');
+    },
+    [queueAck]
+  );
+  const ackDeliveredRef = useRef(ackDelivered);
+  ackDeliveredRef.current = ackDelivered;
+
   const deleteHeardDirectClip = useCallback(
     (msg: { id: string; targetType: VoiceTargetType; senderId: string; targetUserId?: string }) => {
       const me = authUserRef.current;
@@ -601,12 +667,9 @@ export default function App() {
         prev.map((m) => (m.id === msg.id && !m.heardAt ? { ...m, heardAt } : m))
       );
       setIncomingAlert((curr) => (curr?.id === msg.id ? null : curr));
-      void apiFetch('/api/voice/heard', {
-        method: 'POST',
-        body: JSON.stringify({ id: msg.id, phase: 'first' }),
-      }).catch(() => {});
+      queueAck(msg.id, 'first');
     },
-    []
+    [queueAck]
   );
 
   const finalizeHeardDirectClip = useCallback(
@@ -616,12 +679,9 @@ export default function App() {
       if (!isReceiverOfDirectClip(me.userId, msg)) return;
       setMessages((prev) => prev.filter((m) => m.id !== msg.id));
       setIncomingAlert((curr) => (curr?.id === msg.id ? null : curr));
-      void apiFetch('/api/voice/heard', {
-        method: 'POST',
-        body: JSON.stringify({ id: msg.id, phase: 'final' }),
-      }).catch(() => {});
+      queueAck(msg.id, 'final');
     },
-    []
+    [queueAck]
   );
 
   // Verify existing HttpOnly session on boot
@@ -718,6 +778,8 @@ export default function App() {
               setPlayingId((curr) => (curr === msg.id ? null : curr));
               setPlayProgress(0);
               setIncomingAlert(msg);
+              setMicError('Voice could not play on this device — tap the voice to try again.');
+              window.setTimeout(() => setMicError(null), 6000);
               coordinator.completeClip(msg.id);
             }
           );
@@ -903,6 +965,7 @@ export default function App() {
 
   const handlePlayMessage = useCallback(
     async (message: VoiceMessage, clearAfter = false) => {
+      if (message.localStatus) return; // still sending/queued
       if (playingId === message.id) {
         voiceEngine.stopAudioPlayback();
         trafficRef.current?.stopManualClip();
@@ -940,6 +1003,8 @@ export default function App() {
           setPlayingId((curr) => (curr === message.id ? null : curr));
           setPlayProgress(0);
           setIncomingAlert(message);
+          setMicError('Voice could not play on this device — tap the voice to try again.');
+          window.setTimeout(() => setMicError(null), 6000);
           trafficRef.current?.completeClip(message.id);
         }
       );
@@ -1448,6 +1513,7 @@ export default function App() {
                 (m) => !clearedIdsRef.current.has(m.id)
               )
             );
+            for (const m of incomingMsgs) ackDeliveredRef.current(m);
             setIncomingAlert((curr) =>
               curr &&
               (curr.senderId === authUserId ||
@@ -1567,6 +1633,7 @@ export default function App() {
               }
             }
 
+            for (const m of incomingMsgs) ackDeliveredRef.current(m);
             const recentCutoff = Date.now() - OFFLINE_PLAY_WINDOW_MS;
             const missedAlerts = incomingMsgs
               .filter(
@@ -1576,6 +1643,7 @@ export default function App() {
                   !isQuietNow() &&
                   !busyModeRef.current &&
                   !isHeardLiveClip(m) &&
+                  !m.heardAt &&
                   (m.kind === 'voice' || m.kind === 'live-archive') &&
                   m.createdAt >= recentCutoff &&
                   !clearedIdsRef.current.has(m.id) &&
@@ -1638,13 +1706,21 @@ export default function App() {
             return;
           }
 
+          if (data.type === 'voice:delivered' && data.id) {
+            const deliveredAt = typeof data.deliveredAt === 'number' ? data.deliveredAt : Date.now();
+            setMessages((prev) =>
+              prev.map((m) => (m.id === data.id && !m.deliveredAt ? { ...m, deliveredAt } : m))
+            );
+            return;
+          }
+
           if (data.type === 'voice:heard' && data.id) {
             // Stage 1 heard: row STAYS both sides marked Heard.
             // Removal only after receiver's second manual play
             // (server then broadcasts voice:deleted).
             const heardAt = typeof data.heardAt === 'number' ? data.heardAt : Date.now();
             setMessages((prev) =>
-              prev.map((m) => (m.id === data.id && !m.heardAt ? { ...m, heardAt } : m))
+              prev.map((m) => (m.id === data.id && !m.heardAt ? { ...m, heardAt, deliveredAt: m.deliveredAt || heardAt } : m))
             );
             setIncomingAlert((curr) => (curr?.id === data.id ? null : curr));
             return;
@@ -1836,6 +1912,8 @@ export default function App() {
               if (prev.some((m) => m.id === incoming.id)) return prev;
               return [...prev, incoming].slice(-50);
             });
+            // Clip record reached this device: truthful Delivered ack.
+            ackDeliveredRef.current(incoming);
 
             // Archive copy of a live session already heard live here:
             // never auto-play it a second time, on any path.
@@ -2748,6 +2826,7 @@ export default function App() {
 
     let clipDurationMs = Math.max(260, Math.round(elapsedMs));
     let audioBase64 = '';
+    let audioFallbackBase64 = '';
     let audioMime = 'audio/wav';
     let waveform: number[] = [];
 
@@ -2756,6 +2835,21 @@ export default function App() {
       audioMime = sniffAudioMime(head).mime;
       audioBase64 = await blobToBase64(opusBlob);
       waveform = computeWaveformBarsFromFloats(new Float32Array(capturedPeaks), 28);
+      // Compatibility copy: old devices (Galaxy J2 era) cannot decode
+      // WebM/Opus. Decode our own clip here and upload an ADPCM WAV
+      // fallback alongside; modern receivers still play the Opus
+      // original first, so quality there is unchanged.
+      try {
+        const ctx = await voiceEngine.unlockContext();
+        const decoded = await ctx.decodeAudioData(await opusBlob.arrayBuffer());
+        const mono = decoded.getChannelData(0);
+        const pcm24 = downsampleTo16kHz(mono, decoded.sampleRate);
+        if (pcm24.length > 0) {
+          audioFallbackBase64 = encodeAdpcmWavBase64([pcm24], VOICE_SAMPLE_RATE);
+        }
+      } catch (err) {
+        console.warn('[VoiceBeam] fallback clip encode failed; sending Opus only', err);
+      }
     } else {
       const normalizedChunks = normalizeClipChunks(capturedChunks);
       let normalizedSamples = 0;
@@ -2784,12 +2878,42 @@ export default function App() {
       targetUserId: routeTargetId,
       durationMs: clipDurationMs,
       audioBase64,
+      audioFallbackBase64: audioFallbackBase64 || undefined,
       audioMime,
       kind: modeAtStop === 'live' ? 'live-archive' : 'voice',
       liveSessionId: modeAtStop === 'live' ? liveSessionIdRef.current || undefined : undefined,
       waveform,
     };
+    // Optimistic row: 'Sending…' until server accepts (then 'Sent').
+    // Delivered/Heard only ever come from receiver-device acks.
+    const meNow = authUserRef.current;
+    if (meNow && !autoClearRef.current) {
+      setMessages((prev) =>
+        prev.some((m) => m.id === msgId)
+          ? prev
+          : [
+              ...prev,
+              {
+                id: msgId,
+                channelCode: routeChannel,
+                targetType: routeType,
+                targetUserId: routeTargetId,
+                senderId: meNow.userId,
+                senderName: meNow.displayName,
+                durationMs: clipDurationMs,
+                createdAt: Date.now(),
+                audioUrl: '',
+                kind: modeAtStop === 'live' ? 'live-archive' : 'voice',
+                localStatus: 'sending',
+                waveform,
+              } as VoiceMessage,
+            ].slice(-50)
+      );
+    }
     const queueThisVoice = async () => {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msgId ? { ...m, localStatus: 'queued' } : m))
+      );
       const queued = await enqueueSend({
         id: msgId,
         kind: 'voice',
@@ -2832,6 +2956,7 @@ export default function App() {
           await queueThisVoice();
           return;
         }
+        setMessages((prev) => prev.filter((m) => m.id !== msgId));
         setMicError(data.error || 'Voice could not be sent.');
         return;
       }
@@ -2844,8 +2969,11 @@ export default function App() {
       });
       if (data.message && !autoClearRef.current) {
         setMessages((prev) => {
-          if (prev.some((m) => m.id === data.message!.id)) return prev;
-          return [...prev, data.message!].slice(-50);
+          const serverMsg = data.message!;
+          if (prev.some((m) => m.id === serverMsg.id)) {
+            return prev.map((m) => (m.id === serverMsg.id ? serverMsg : m));
+          }
+          return [...prev, serverMsg].slice(-50);
         });
       }
     } catch {
