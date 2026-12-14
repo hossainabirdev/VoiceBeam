@@ -291,6 +291,7 @@ class VoicePlaybackForegroundService : Service() {
             )
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setOngoing(true)
             .setSilent(true)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", stopPi)
             .build()
@@ -369,7 +370,12 @@ class VoicePlaybackForegroundService : Service() {
         // 85% setting = exactly phone volume; 100% = slightly above (capped).
         val factor = effectivePercent / 85f
         val streamMax = am.getStreamMaxVolume(stream).coerceAtLeast(1)
-        val target = Math.round(streamMax * phoneFraction * factor).coerceIn(0, streamMax)
+        // Closed-app voice must never be silent because media volume
+        // was left at/near zero (HyperOS keeps per-stream volumes):
+        // floor at 55% of the stream, emergency at 90%.
+        val floorFraction = if (isEmergency) 0.90f else 0.55f
+        val target = Math.round(streamMax * maxOf(phoneFraction * factor, floorFraction * (effectivePercent / 100f).coerceAtLeast(0.6f)))
+            .coerceIn(1, streamMax)
 
         when (stream) {
             AudioManager.STREAM_ALARM ->
@@ -387,7 +393,7 @@ class VoicePlaybackForegroundService : Service() {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val attrs = buildPlaybackAttributes(useRingStream, useAlarm)
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
                 .setAudioAttributes(attrs)
                 .setWillPauseWhenDucked(false)
                 .build()

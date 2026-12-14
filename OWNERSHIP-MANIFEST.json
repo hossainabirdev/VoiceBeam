@@ -28,11 +28,12 @@
     "metadata.json": "89963206d960466bbe0f4c6250ca8ed9cdc8f33122b1946574ded0f6f6172e3a",
     "native/android/app/build.gradle.snippet": "2284a58e1accb7c1409fb8e79c9f48c7174bdf0069c493ec036355fd6ebc1db1",
     "native/android/app/proguard-rules.pro": "e7932bf352be6c06c30f1389e53108c6e0da3cfdff2ec67b4e5277aff6be8929",
-    "native/android/app/src/main/AndroidManifest.xml": "3041d35fa61b7e3d62cdca31a1ce8ac2b4e2b5e664a7c2881aec5ce269f2c18a",
+    "native/android/app/src/main/AndroidManifest.xml": "12e2e27222a8cc168f5e20762c00b33fcf41811af11c2bab608484b13c2b1b1a",
     "native/android/app/src/main/java/dev/hossainabir/voicebeam/MainActivity.kt": "b63451e2d21e5caf1f2e10ed523fc881fda8afec19dab580981c8458326d8532",
-    "native/android/app/src/main/java/dev/hossainabir/voicebeam/VoiceBeamMessagingService.kt": "e09938ab8efffa4c8110d70b98594768bd13377ca4bd8841502a70c281f0490b",
+    "native/android/app/src/main/java/dev/hossainabir/voicebeam/VoiceBeamBootReceiver.kt": "e3029a903354cc53e7ae5c9e094e517cdd45588bda3908b75329c2c9e45abbc9",
+    "native/android/app/src/main/java/dev/hossainabir/voicebeam/VoiceBeamMessagingService.kt": "da151745a6f5ef446b60eeefc7050665c7daca506237130471617e4b803bea1f",
     "native/android/app/src/main/java/dev/hossainabir/voicebeam/VoiceBeamNativePlugin.kt": "96ecadf7233ac9d22e9b7cfad47e28cb37c057e7198ecd3ac22506602e34197c",
-    "native/android/app/src/main/java/dev/hossainabir/voicebeam/VoicePlaybackForegroundService.kt": "b7da09bc18e13343225051717f3b334ba0f2ccb406b9c4dae8180fe03b85dfe0",
+    "native/android/app/src/main/java/dev/hossainabir/voicebeam/VoicePlaybackForegroundService.kt": "bdd4beaa569a24542e3db4d65b15b935bb28e046185b92e46ddc80ac11c3e6f9",
     "native/android/app/src/main/res/drawable/ic_stat_voicebeam.xml": "dd70c2c25f67898efcf0531a930d7758b2ad7d2c75ce47aeeb9c584217057a44",
     "native/android/app/src/main/res/raw/tone_alert.wav": "fe0fa6bd008e207b84b07f405933f1f5bf45d8125218b348ee99b1a58215485f",
     "native/android/app/src/main/res/raw/tone_bell.wav": "fbd5c57f35a76128b8d5cc2d0ec25a650721bb0a518a351d4e9c6102fbbbfac5",
@@ -142,6 +143,7 @@
     "tests/polish-2026-12-14.test.ts": "4c3d1b4d3ea269286da6fcc1ff7c722e1bf2305b5ae58277b1539252b5f8b16c",
     "tests/push-and-apk.test.ts": "cfcf4b9ddb24626439d471af9a59c7d8f084be32c3019f7cf4238f12992b8482",
     "tests/quality-rebuild.test.ts": "09d729852f464e8f3b015f6b0113325d5f724062cb938de1e69d49a968695346",
+    "tests/redmi-note13pro-config-v10.test.ts": "1d0c9ef2028b47b35952486509a0c29596de7c3de2679910b1214556e08a81f0",
     "tests/report-search-request-v3.test.ts": "2bf67c25fb0693b00be531dec69b1d9c10916867565dfc33be91c7a4d8005803",
     "tests/row-simplify.test.ts": "c774674f603d1d764605922d0b1284b12199703fab1195677cadf7d29df5b577",
     "tests/slowvoice-mute.test.ts": "ec8da72d71c9138dba0331653f4cac9f49f52028941bcbcb1d718fe1ff81cb79",
@@ -158,8 +160,8 @@
     "wrangler.jsonc": "7ea541cc8c66b880bb705c124dcd2793e6a958f4c44109e23a52171788f59d09"
   },
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
-  "signature": "4Gs7hFLXlT2zGa4cKkSLUxtMecfsZrsjrTrdjZ3rFPOtumGf0LlRil0PAHMF72HEu9wXjjRNkjnGKcCHJATADA==",
+  "signature": "dTxwUdpafM+eIfLTBOGUUF85J27eBZIACo8OzO16eWGsn1RuhmIeQ4RyY9mb9DFPThCV8N8g95VfU5h6JY7UCw==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-14T09:15:23.249Z",
-  "signedAt": "2026-12-14T09:16:39.506Z"
+  "generatedAt": "2026-12-14T09:30:05.338Z",
+  "signedAt": "2026-12-14T09:30:12.027Z"
 }
