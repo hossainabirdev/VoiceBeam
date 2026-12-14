@@ -20,9 +20,6 @@
 package dev.hossainabir.voicebeam
 
 import android.content.Context
-
-package dev.hossainabir.voicebeam
-
 import android.media.AudioAttributes
 import android.os.Bundle
 import android.os.Handler
