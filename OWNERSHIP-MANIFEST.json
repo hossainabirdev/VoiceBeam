@@ -34,7 +34,7 @@
     "native/android/app/src/main/java/dev/hossainabir/voicebeam/VoiceBeamMessagingService.kt": "da151745a6f5ef446b60eeefc7050665c7daca506237130471617e4b803bea1f",
     "native/android/app/src/main/java/dev/hossainabir/voicebeam/VoiceBeamNativePlugin.kt": "6483ac464d7d720ea9363c23698d096a440470da64b5d2010ac6f6e1f6c41806",
     "native/android/app/src/main/java/dev/hossainabir/voicebeam/VoicePlaybackForegroundService.kt": "02d6b71a36e12a066a5ff1255f3c8d57993a62b8e32d28330bce1b2b1eccaac4",
-    "native/android/app/src/main/java/dev/hossainabir/voicebeam/VoiceTranslateEngine.kt": "69e17214c8e7aa286a261ca89b327315308d556381a581b571d83edca3d818bd",
+    "native/android/app/src/main/java/dev/hossainabir/voicebeam/VoiceTranslateEngine.kt": "5080b2452f44a6b551f63f2be6c1a9939fc38afdeafdbe9f4cab84b15005917e",
     "native/android/app/src/main/res/drawable/ic_stat_voicebeam.xml": "dd70c2c25f67898efcf0531a930d7758b2ad7d2c75ce47aeeb9c584217057a44",
     "native/android/app/src/main/res/raw/tone_alert.wav": "fe0fa6bd008e207b84b07f405933f1f5bf45d8125218b348ee99b1a58215485f",
     "native/android/app/src/main/res/raw/tone_bell.wav": "fbd5c57f35a76128b8d5cc2d0ec25a650721bb0a518a351d4e9c6102fbbbfac5",
@@ -130,6 +130,7 @@
     "tests/adpcm.test.ts": "3fa1a3dc4f34fcbf6ea650a34e515e993004268e0308ec58777f1e45bc5bd45c",
     "tests/all-fix-v14.test.ts": "9cd55c8f284a8de3997732e74854c7490b35eec28efdc4ef241a3e5b5507b117",
     "tests/audio.test.ts": "e24d20ea9db8ec3569a0d757d975a3c62ea58212988f5bbaf870ea81e298cf4d",
+    "tests/build-fix-v15.test.ts": "89d873ee98914bc939fcf5df1c141997762d471e22387430b4c9e5e724775fee",
     "tests/build-fix-v5.test.ts": "5757fa13a0efe5a3aea70cee46dd0fcca5b4afd15f95855cf2510f1130452233",
     "tests/clarity.test.ts": "153d79ab381f8cc38ec53632b75af1056231e55a384ad3a6bd16630c042ce4b8",
     "tests/copyright-watermark.test.ts": "d800a024173026792ead3ccf944d9e9ced4c5dc56e1dcad42a1d1ac62f8f05f4",
@@ -167,8 +168,8 @@
     "wrangler.jsonc": "7ea541cc8c66b880bb705c124dcd2793e6a958f4c44109e23a52171788f59d09"
   },
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
-  "signature": "tFQ4qYeXCHJh34XNCPanLEVGSnVBpRgfTqc/ZS74d6sdh32LqddISsOCyJT2rRg8yoB67mGmAQdZJisjh7OHBw==",
+  "signature": "869GyLPArNAHO627JMOPsqceAp2nFIusnvlNnKB6P5TRXJdJhQjmiBQ2CeobWyiYtnhsz3TLNYEmf4XhVYPvBw==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-14T12:18:06.927Z",
-  "signedAt": "2026-12-14T12:18:12.844Z"
+  "generatedAt": "2026-12-14T12:20:47.444Z",
+  "signedAt": "2026-12-14T12:21:37.253Z"
 }
