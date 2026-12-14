@@ -992,6 +992,16 @@ export default function App() {
       };
       if (!payload || !payload.type) return;
 
+      if (payload.type === 'sw:friend-request') {
+        // Push arrived while app open/background: show inbox requests.
+        setMobilePane('inbox');
+        navigator.vibrate?.([220, 80, 220]);
+        return;
+      }
+      if (payload.type === 'sw:report') {
+        setSettingsOpen(true);
+        return;
+      }
       if (payload.type === 'sw:cancel-ring') {
         setIncomingRing(null);
         voiceEngine.stopAudioPlayback();

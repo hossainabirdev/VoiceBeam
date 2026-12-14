@@ -23,6 +23,7 @@ import {
   Bell,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Hash,
   LogOut,
@@ -200,6 +201,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [unblockBusyId, setUnblockBusyId] = useState<string | null>(null);
   const [inviteBusy, setInviteBusy] = useState(false);
   const [emergencyDraft, setEmergencyDraft] = useState<string[]>([]);
+  const [emergencySearch, setEmergencySearch] = useState('');
   const [emergencySaving, setEmergencySaving] = useState(false);
   const [emergencyError, setEmergencyError] = useState<string | null>(null);
   const [emergencySaved, setEmergencySaved] = useState(false);
@@ -207,11 +209,89 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  // Compact accordion: many sections, short initial view. Account +
+  // Emergency start open; tap a header to expand/collapse. Content
+  // stays mounted (hidden) so toggle/form state never resets.
+  // Permissions + Privacy/Terms legal text are unchanged as-is inside
+  // their shells.
+  const [openSections, setOpenSections] = useState<Set<string>>(
+    () => new Set(['account', 'emergency'])
+  );
+  const toggleSection = (id: string) =>
+    setOpenSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const sectionClass = (id: string) =>
+    `space-y-2 rounded-2xl border border-zinc-200 dark:border-zinc-800 px-3 py-2.5 ${
+      openSections.has(id) ? '' : '[&>*:not(:first-child)]:hidden'
+    }`;
+  const headerClass =
+    'w-full min-h-[40px] font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5 cursor-pointer text-left';
+  const chevron = (id: string) => (
+    <ChevronDown
+      className={`w-4 h-4 ml-auto shrink-0 transition-transform ${openSections.has(id) ? 'rotate-180' : ''}`}
+    />
+  );
+  // Owner-only reports inbox (server returns 403 for non-owners -> hidden)
+  const [ownerReports, setOwnerReports] = useState<Array<{
+    id: string; reporterId: string; reportedId: string; reason: string;
+    details: string; status: string; createdAt: number; action: string;
+    reportedSuspended: boolean;
+  }> | null>(null);
+  const [ownerPending, setOwnerPending] = useState(0);
+  const [reportActionBusy, setReportActionBusy] = useState<string | null>(null);
+  const [reportActionMsg, setReportActionMsg] = useState<string | null>(null);
+
+  const loadOwnerReports = async () => {
+    try {
+      const res = await apiFetch('/api/owner/reports');
+      if (!res.ok) { setOwnerReports(null); return; }
+      const data = (await res.json()) as { reports?: typeof ownerReports; pendingCount?: number };
+      setOwnerReports(Array.isArray(data.reports) ? data.reports : []);
+      setOwnerPending(data.pendingCount || 0);
+    } catch { setOwnerReports(null); }
+  };
+
+  const actOnReport = async (reportId: string, action: string, reportedId: string) => {
+    setReportActionBusy(reportId + action);
+    try {
+      const res = await apiFetch('/api/owner/reports/action', {
+        method: 'POST',
+        body: JSON.stringify({ reportId, action }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (res.ok && data.ok) {
+        setReportActionMsg(
+          action === 'suspend' ? `@${reportedId} suspended — they cannot send voice, ring, or friend requests.`
+          : action === 'unsuspend' ? `@${reportedId} unsuspended.`
+          : action === 'dismiss' ? 'Report dismissed.'
+          : 'Report resolved.'
+        );
+        await loadOwnerReports();
+      } else {
+        setReportActionMsg(data.error || 'Could not apply action.');
+      }
+    } catch {
+      setReportActionMsg('Network error.');
+    } finally {
+      setReportActionBusy(null);
+    }
+  };
 
   const isNative = isNativeCapacitor();
 
   useEffect(() => {
     if (!open) return;
+    // Every Settings open starts compact: only Account + Emergency
+    // expanded. Delete Account is never directly revealed — header
+    // row only until clicked; its confirm dropdown starts closed.
+    setOpenSections(new Set(['account', 'emergency']));
+    setDeleteOpen(false);
+    setDeletePassword('');
+    setDeleteError(null);
 
     setNameInput(displayName);
     setBioInput(bio);
@@ -248,6 +328,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setFcmVerifiedAt(sync.verifiedAt);
       setFcmSyncError(sync.lastError);
     };
+    void loadOwnerReports();
     void apiFetch('/api/users/blocked')
       .then(async (res) => {
         if (res.ok) {
@@ -401,7 +482,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               Settings &amp; Controls
             </h2>
             <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300 truncate">
-              Account, alerts, permissions, audio, and privacy
+              Tap a section to open it
             </p>
           </div>
           <button
@@ -414,20 +495,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-6 pb-safe">
+        <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2.5 pb-safe">
           {/* Section 1: Account */}
-          <section className="space-y-3">
+          <section className={sectionClass('account')}>
             <div className="flex items-center justify-between gap-2">
-              <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+              <button type="button" aria-expanded={openSections.has('account')} onClick={() => toggleSection('account')} className={headerClass}>
                 <User className="w-3.5 h-3.5 text-orange-500 shrink-0" />
                 <span>Account</span>
-              </h3>
+              {chevron('account')}</button>
               <span className="font-mono text-xs font-semibold text-orange-600 dark:text-orange-400 truncate">
                 @{userId}
               </span>
             </div>
 
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3.5">
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3 space-y-3.5">
               {/* Theme Switcher */}
               <div className="flex items-center justify-between gap-2.5">
                 <div className="min-w-0">
@@ -601,19 +682,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
+          {/* Owner-only: Reports inbox (visible only to owner accounts) */}
+          {ownerReports !== null && (
+            <section className={sectionClass('reports')}>
+              <button type="button" aria-expanded={openSections.has('reports')} onClick={() => toggleSection('reports')} className={headerClass}>
+                <ShieldAlert className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                <span>Reports (Owner)</span>
+                {ownerPending > 0 && (
+                  <span className="ml-1 rounded-full bg-red-600 text-white text-[11px] font-bold px-2 py-0.5">{ownerPending} pending</span>
+                )}
+              {chevron('reports')}</button>
+              <div className="rounded-2xl border border-red-200 dark:border-red-900/50 bg-red-50/60 dark:bg-red-950/20 p-3 space-y-2.5">
+                <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+Reporter identity is visible only to you.
+                </p>
+                {reportActionMsg && (
+                  <p className="text-xs font-medium text-orange-800 dark:text-orange-200 bg-orange-50 dark:bg-orange-500/15 border border-orange-300 dark:border-orange-500/35 rounded-xl px-3 py-2">{reportActionMsg}</p>
+                )}
+                {ownerReports.length === 0 && (
+                  <p className="text-sm text-zinc-500 dark:text-zinc-400">No reports yet.</p>
+                )}
+                {ownerReports.map((r) => (
+                  <div key={r.id} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2.5 space-y-1.5">
+                    <p className="text-sm font-semibold">
+                      @{r.reportedId} <span className="font-normal text-zinc-500">reported by @{r.reporterId}</span>
+                    </p>
+                    <p className="text-xs text-zinc-600 dark:text-zinc-300">
+                      Reason: <strong>{r.reason}</strong> · {new Date(r.createdAt).toLocaleString()} · Status: <strong>{r.status}</strong>
+                      {r.reportedSuspended ? ' · SUSPENDED' : ''}
+                      {r.details ? ` · “${r.details}”` : ''}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {r.reportedSuspended ? (
+                        <button type="button" disabled={reportActionBusy !== null}
+                          onClick={() => void actOnReport(r.id, 'unsuspend', r.reportedId)}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-emerald-600 text-[11px] font-bold text-white cursor-pointer disabled:opacity-60">Unsuspend @{r.reportedId}</button>
+                      ) : (
+                        <button type="button" disabled={reportActionBusy !== null}
+                          onClick={() => void actOnReport(r.id, 'suspend', r.reportedId)}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-red-600 text-[11px] font-bold text-white cursor-pointer disabled:opacity-60">Suspend @{r.reportedId}</button>
+                      )}
+                      <button type="button" disabled={reportActionBusy !== null}
+                        onClick={() => void actOnReport(r.id, 'resolve', r.reportedId)}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-[11px] font-semibold cursor-pointer disabled:opacity-60">Resolve</button>
+                      <button type="button" disabled={reportActionBusy !== null}
+                        onClick={() => void actOnReport(r.id, 'dismiss', r.reportedId)}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 text-[11px] font-semibold cursor-pointer disabled:opacity-60">Dismiss</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           {/* Section 2: Emergency Contacts (max 5 chosen friends) */}
-          <section className="space-y-3">
-            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+          <section className={sectionClass('emergency')}>
+            <button type="button" aria-expanded={openSections.has('emergency')} onClick={() => toggleSection('emergency')} className={headerClass}>
               <Siren className="w-3.5 h-3.5 text-red-500 shrink-0" />
               <span>Emergency Button</span>
-            </h3>
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-2">
+            {chevron('emergency')}</button>
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3 space-y-2">
               <div className="flex items-center justify-between gap-2.5">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold">Show emergency button</p>
                   <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
-                    Optional. Turn on to show the Hold for Emergency button
-                    in your inbox.
+Show the emergency button in your inbox.
                   </p>
                 </div>
                 <ToggleSwitch
@@ -629,8 +762,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {emergencyEnabled && (
                 <>
               <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
-                Hold for Emergency alerts only these chosen friends (max 5) —
-                even if they muted you or it is quiet hours.
+Alerts these chosen friends (max 5), even if muted/quiet hours.
               </p>
                 <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-300">
                   Emergency alerts go to your chosen friends only — this is not an
@@ -642,7 +774,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Add an accepted friend first, then choose them here.
                 </p>
               ) : (
-                friends.map((f) => {
+                <>
+                <input
+                  type="text"
+                  value={emergencySearch}
+                  autoCapitalize="characters"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  onChange={(e) => setEmergencySearch(e.target.value.toUpperCase())}
+                  placeholder="SEARCH FRIEND TO ADD"
+                  aria-label="Search friend to add as emergency contact"
+                  className="w-full min-h-[40px] uppercase rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-sm font-semibold outline-none focus:border-orange-500"
+                />
+                {!emergencySearch.trim() && emergencyDraft.length === 0 && (
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">Search above to add emergency contacts.</p>
+                )}
+                {friends
+                  .filter((f) => {
+                    if (emergencyDraft.includes(f.userId)) return true;
+                    const q = emergencySearch.trim().toLowerCase().replace(/^@/, '');
+                    if (!q) return false;
+                    return f.userId.toLowerCase().includes(q) || f.displayName.toLowerCase().includes(q);
+                  })
+                  .filter((f, i, arr) => emergencyDraft.includes(f.userId) || arr.filter((x) => !emergencyDraft.includes(x.userId)).indexOf(f) < 3)
+                  .map((f) => {
                   const chosen = emergencyDraft.includes(f.userId);
                   const full = !chosen && emergencyDraft.length >= 5;
                   return (
@@ -677,7 +832,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       />
                     </div>
                   );
-                })
+                })}
+                </>
               )}
               {emergencyError && (
                 <p className="text-xs font-medium text-red-600 dark:text-red-400">
@@ -717,13 +873,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Section 3: Push & Wake Alerts */}
-          <section className="space-y-3">
-            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+          <section className={sectionClass('push')}>
+            <button type="button" aria-expanded={openSections.has('push')} onClick={() => toggleSection('push')} className={headerClass}>
               <Bell className="w-3.5 h-3.5 text-orange-500 shrink-0" />
               <span>Push &amp; Wake Alerts</span>
-            </h3>
+            {chevron('push')}</button>
 
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3.5">
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3 space-y-3.5">
               {isNative ? (
                 <div className="space-y-2.5">
                   <div className="flex items-start justify-between gap-2.5">
@@ -871,21 +1027,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          {/* Section 4: Permissions */}
-          <PermissionsHubSection
-            open={open}
-            onSubscribeWebPush={onSubscribeWebPush}
-            onOpenWizard={onOpenPermissionWizard}
-          />
+          {/* Section 4: Permissions (content exactly as-is, collapsible shell only) */}
+          <section className={sectionClass('permissions')}>
+            <button type="button" aria-expanded={openSections.has('permissions')} onClick={() => toggleSection('permissions')} className={headerClass}>
+              <ShieldCheck className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+              <span>Permissions</span>
+              {chevron('permissions')}
+            </button>
+            <PermissionsHubSection
+              open={open}
+              onSubscribeWebPush={onSubscribeWebPush}
+              onOpenWizard={onOpenPermissionWizard}
+            />
+          </section>
 
           {/* Section 5: Audio & Loudness */}
-          <section className="space-y-3">
-            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+          <section className={sectionClass('audio')}>
+            <button type="button" aria-expanded={openSections.has('audio')} onClick={() => toggleSection('audio')} className={headerClass}>
               <Volume2 className="w-3.5 h-3.5 text-orange-500 shrink-0" />
               <span>Audio &amp; Loudness</span>
-            </h3>
+            {chevron('audio')}</button>
 
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3.5">
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3 space-y-3.5">
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
@@ -960,13 +1123,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Section 6: Privacy & Auto-Clear */}
-          <section className="space-y-3">
-            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+          <section className={sectionClass('privacy')}>
+            <button type="button" aria-expanded={openSections.has('privacy')} onClick={() => toggleSection('privacy')} className={headerClass}>
               <ShieldCheck className="w-3.5 h-3.5 text-orange-500 shrink-0" />
               <span>Privacy &amp; Auto-Clear</span>
-            </h3>
+            {chevron('privacy')}</button>
 
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3.5">
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3 space-y-3.5">
               <div className="flex items-center justify-between gap-2.5">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold">Auto-clear after playback</p>
@@ -991,18 +1154,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Section: Busy Mode auto-reply */}
-          <section className="space-y-3">
-            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+          <section className={sectionClass('busy')}>
+            <button type="button" aria-expanded={openSections.has('busy')} onClick={() => toggleSection('busy')} className={headerClass}>
               <OctagonPause className="w-3.5 h-3.5 text-amber-500 shrink-0" />
               <span>Busy Mode</span>
-            </h3>
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4">
+            {chevron('busy')}</button>
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3">
               <div className="flex items-center justify-between gap-2.5">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold">Busy auto-reply</p>
                   <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
-                    Voice &amp; ring stay silent in inbox; sender is told you
-                    are busy. Emergency still blasts.
+Voice &amp; ring silent; sender told you're busy. Emergency still blasts.
                   </p>
                 </div>
                 <ToggleSwitch
@@ -1019,12 +1181,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Section 7: Quiet Hours */}
-          <section className="space-y-3">
-            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+          <section className={sectionClass('quiet')}>
+            <button type="button" aria-expanded={openSections.has('quiet')} onClick={() => toggleSection('quiet')} className={headerClass}>
               <MoonStar className="w-3.5 h-3.5 text-orange-500 shrink-0" />
               <span>Quiet Hours</span>
-            </h3>
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3.5">
+            {chevron('quiet')}</button>
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3 space-y-3.5">
               <div className="flex items-center justify-between gap-2.5">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold">Quiet hours</p>
@@ -1087,15 +1249,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
 
           {/* Section 8: Blocked Users */}
-          <section className="space-y-3">
-            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+          <section className={sectionClass('blocked')}>
+            <button type="button" aria-expanded={openSections.has('blocked')} onClick={() => toggleSection('blocked')} className={headerClass}>
               <Ban className="w-3.5 h-3.5 text-orange-500 shrink-0" />
               <span>Blocked Users ({blockedUsers.length})</span>
-            </h3>
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-2">
+            {chevron('blocked')}</button>
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3 space-y-2">
               {blockedUsers.length === 0 ? (
                 <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
-                  Nobody blocked. Blocked users cannot voice, ring, or request you.
+                  Nobody blocked.
                 </p>
               ) : (
                 blockedUsers.map((b) => (
@@ -1121,12 +1283,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </section>
 
           {/* Section: About, Privacy, Terms */}
-          <section className="space-y-3">
-            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+          <section className={sectionClass('about')}>
+            <button type="button" aria-expanded={openSections.has('about')} onClick={() => toggleSection('about')} className={headerClass}>
               <ShieldCheck className="w-3.5 h-3.5 text-orange-500 shrink-0" />
               <span>About VoiceBeam</span>
-            </h3>
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3.5 sm:p-4 space-y-3">
+            {chevron('about')}</button>
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3 space-y-3">
               <div className="min-w-0">
                 <p className="text-sm font-bold">VoiceBeam</p>
                 <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300 mt-0.5">
@@ -1136,7 +1298,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Developed by Md. Abir Hossain · © 2026 Md. Abir Hossain. All rights reserved.
                 </p>
                 <p className="text-xs mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
-                  <a href="https://github.com/hossainabirdev/VoiceBeam" target="_blank" rel="noreferrer" className="text-orange-600 dark:text-orange-400 font-semibold">GitHub</a>
                   <a href="https://voicebeam.hossainabirdev.workers.dev" target="_blank" rel="noreferrer" className="text-orange-600 dark:text-orange-400 font-semibold">Web App</a>
                 </p>
               </div>
@@ -1173,7 +1334,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <p><strong>Your control:</strong> mute, busy mode, quiet hours, and blocking decide who can reach your speaker.</p>
                   <p><strong>Delete your account:</strong> Settings → Delete Account permanently deletes your account, voice clips, friends, channels you created, settings, and push tokens. This cannot be undone.</p>
                   <p><strong>Age:</strong> VoiceBeam is for users aged 13 or older (16 or older where local law requires it). It is not directed at children.</p>
-                  <p><strong>Contact:</strong> privacy or legal questions — developer Md. Abir Hossain via GitHub (github.com/hossainabirdev).</p>
+                  <p><strong>Contact:</strong> privacy or legal questions — developer Md. Abir Hossain.</p>
                 </div>
               )}
               {aboutOpen === 'terms' && (
@@ -1193,25 +1354,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onLogout();
-            }}
-            className="w-full min-h-[46px] rounded-xl border border-red-300 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-sm font-semibold text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950/60 active:scale-[0.98] flex items-center justify-center gap-2 transition-all cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            <span>Sign Out of @{userId}</span>
-          </button>
 
           {/* Section: Delete Account */}
-          <section className="space-y-3">
-            <h3 className="font-display text-sm font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+          <section className={sectionClass('delete')}>
+            <button type="button" aria-expanded={openSections.has('delete')} onClick={() => toggleSection('delete')} className={headerClass}>
               <ShieldAlert className="w-3.5 h-3.5 text-red-500 shrink-0" />
               <span>Delete Account</span>
-            </h3>
-            <div className="rounded-2xl border border-red-200 dark:border-red-900/50 bg-red-50/60 dark:bg-red-950/20 p-3.5 sm:p-4 space-y-2.5">
+            {chevron('delete')}</button>
+            <div className="rounded-2xl border border-red-200 dark:border-red-900/50 bg-red-50/60 dark:bg-red-950/20 p-3 space-y-2.5">
               {!deleteOpen ? (
                 <>
                   <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
@@ -1271,6 +1421,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
             </div>
           </section>
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onLogout();
+            }}
+            className="w-full min-h-[46px] rounded-xl border border-red-300 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-sm font-semibold text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950/60 active:scale-[0.98] flex items-center justify-center gap-2 transition-all cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Sign Out of @{userId}</span>
+          </button>
+
 
         </div>
       </div>

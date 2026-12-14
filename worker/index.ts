@@ -52,6 +52,8 @@ export interface Env {
   VAPID_PRIVATE_KEY?: string;
   FCM_SERVICE_ACCOUNT?: string;
   OWNERSHIP_LOG?: KVNamespace;
+  /** Comma-separated owner @IDs allowed to review reports (e.g. "MRABIR,MR_ABIR"). */
+  OWNER_IDS?: string;
 }
 
 type VoiceTargetType = 'channel' | 'direct';
@@ -781,6 +783,15 @@ async function sendFcmV1DataMessage(
   collapseKey?: string
 ): Promise<{ ok: boolean; removeToken: boolean; transient: boolean }> {
   const cleanData = sanitizeFcmDataPayload(dataPayload);
+  // Friend-request / owner-report pushes are real notifications (like
+  // voice), NOT data-only ring/voice autoplay: carrying a notification
+  // payload makes Android show a tappable notification when the app is
+  // background/closed, and the native service stays silent in the
+  // foreground. No APK change needed for existing installs.
+  const isNoticePush =
+    (cleanData.type === 'friend_request' || cleanData.type === 'report') &&
+    Boolean(cleanData.title);
+
   const res = await fetch(
     `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`,
     {
@@ -793,6 +804,11 @@ async function sendFcmV1DataMessage(
         message: {
           token: deviceToken,
           data: cleanData,
+          ...(isNoticePush
+            ? {
+                notification: { title: cleanData.title, body: cleanData.body || '' },
+              }
+            : {}),
           android: {
             priority: 'HIGH',
             ttl: `${ttlSeconds}s`,
@@ -803,6 +819,16 @@ async function sendFcmV1DataMessage(
             // Emergency (panic) sends NO collapse key — every panic
             // must deliver.
             ...(collapseKey ? { collapse_key: collapseKey } : {}),
+            ...(isNoticePush
+              ? {
+                  notification: {
+                    channel_id: 'voicebeam_incoming_voice',
+                    sound: 'default',
+                    visibility: 'PUBLIC',
+                    notification_priority: 'PRIORITY_HIGH',
+                  },
+                }
+              : {}),
           },
           apns: {
             headers: {
@@ -1063,6 +1089,12 @@ export class VoiceRelayDO extends DurableObject<Env> {
       CREATE INDEX IF NOT EXISTS idx_blocks_blocked ON blocks(blocked_id);
       CREATE INDEX IF NOT EXISTS idx_emergency_user ON emergency_contacts(user_id);
       CREATE INDEX IF NOT EXISTS idx_reports_reported ON reports(reported_id, created_at);
+      CREATE TABLE IF NOT EXISTS suspensions (
+        user_id TEXT PRIMARY KEY,
+        reason TEXT NOT NULL DEFAULT '',
+        suspended_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
     `);
     // Channel-admin migrations for existing databases. ADD COLUMN throws
     // when the column already exists — that is expected and ignored.
@@ -1080,6 +1112,17 @@ export class VoiceRelayDO extends DurableObject<Env> {
       this.sql.exec("ALTER TABLE channels ADD COLUMN speak_mode TEXT NOT NULL DEFAULT 'normal'");
     } catch {
       // column already present
+    }
+    for (const col of [
+      "ALTER TABLE reports ADD COLUMN resolved_at INTEGER",
+      "ALTER TABLE reports ADD COLUMN resolved_by TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE reports ADD COLUMN action TEXT NOT NULL DEFAULT ''",
+    ]) {
+      try {
+        this.sql.exec(col);
+      } catch {
+        // column already present
+      }
     }
     try {
       this.sql.exec("ALTER TABLE accounts ADD COLUMN bio TEXT NOT NULL DEFAULT ''");
@@ -1237,8 +1280,10 @@ export class VoiceRelayDO extends DurableObject<Env> {
     // cancels fastest so no stale ring blasts later.
     const payloadType = (dataPayload.type || '').toLowerCase();
     const ttlSeconds =
-      payloadType === 'panic'
-        ? 600
+      payloadType === 'friend_request' || payloadType === 'report'
+        ? 86400
+        : payloadType === 'panic'
+          ? 600
         : payloadType === 'voice' || payloadType === 'voice:push'
           ? 300
           : payloadType === 'cancel'
@@ -1253,9 +1298,13 @@ export class VoiceRelayDO extends DurableObject<Env> {
     const collapseKey =
       payloadType === 'panic'
         ? undefined
-        : payloadType === 'voice' || payloadType === 'voice:push'
-          ? `voice:${dataPayload.senderId || ''}${collapseScope}`
-          : `ring:${dataPayload.senderId || ''}${collapseScope}`;
+        : payloadType === 'friend_request'
+          ? `friendreq:${dataPayload.senderId || ''}`
+          : payloadType === 'report'
+            ? `report:${dataPayload.reportedId || ''}`
+            : payloadType === 'voice' || payloadType === 'voice:push'
+              ? `voice:${dataPayload.senderId || ''}${collapseScope}`
+              : `ring:${dataPayload.senderId || ''}${collapseScope}`;
 
     // Token hygiene: rows not verified in 30+ days are stale devices —
     // prune instead of sending (heartbeat keeps live devices fresh).
@@ -1490,6 +1539,79 @@ export class VoiceRelayDO extends DurableObject<Env> {
    * go ONLY to these people (not all friends). Stale rows (friend removed
    * or blocked either way) are deleted on read/dispatch.
    */
+  /** Owner @IDs who receive/review reports. Env OWNER_IDS overrides;
+   *  default is the app owner's own accounts so it works out of the box. */
+  private ownerIds(): string[] {
+    const raw = String(this.env.OWNER_IDS || '').trim();
+    const ids = (raw ? raw.split(',') : ['MRABIR', 'MR_ABIR'])
+      .map((v) => normalizeUserId(v.trim()))
+      .filter(Boolean) as string[];
+    return [...new Set(ids)];
+  }
+
+  private isOwner(userId: string): boolean {
+    return this.ownerIds().includes(userId);
+  }
+
+  private isSuspended(userId: string): boolean {
+    if (!userId) return false;
+    return Boolean(
+      this.sql
+        .exec<{ user_id: string }>('SELECT user_id FROM suspensions WHERE user_id = ?', userId)
+        .toArray()[0]
+    );
+  }
+
+  /** Real-app notification push (web-push + FCM) for friend requests
+   *  and owner report alerts — same style/channel as voice notices,
+   *  never voice/ring autoplay. */
+  private async notifyUserPush(
+    userId: string,
+    notice: { type: 'friend_request' | 'report'; title: string; body: string; senderId: string; msgId: string; reportedId?: string }
+  ): Promise<void> {
+    const subs = this.sql
+      .exec<SubRow>('SELECT * FROM subscriptions WHERE user_id = ?', userId)
+      .toArray();
+    if (subs.length > 0) {
+      const vapid = await this.getVapidPair();
+      const payload = JSON.stringify({
+        type: notice.type === 'friend_request' ? 'friend-request:push' : 'report:push',
+        msgId: notice.msgId,
+        senderId: notice.senderId,
+        senderName: notice.title,
+        title: notice.title,
+        body: notice.body,
+        createdAt: Date.now(),
+      });
+      await Promise.all(
+        subs.map(async (sub) => {
+          try {
+            const status = await sendWebPushNotification(sub, payload, vapid);
+            if (status === 404 || status === 410) {
+              this.sql.exec('DELETE FROM subscriptions WHERE endpoint = ?', sub.endpoint);
+            }
+          } catch {
+            // transient push errors never fail the main action
+          }
+        })
+      );
+    }
+    const tokens = this.sql
+      .exec<PushTokenRow>('SELECT * FROM push_tokens WHERE user_id = ?', userId)
+      .toArray();
+    if (tokens.length > 0) {
+      await this.dispatchFcmDataPush(tokens, {
+        type: notice.type,
+        title: notice.title,
+        body: notice.body,
+        senderId: notice.senderId,
+        fromId: `@${notice.senderId}`,
+        msgId: notice.msgId,
+        reportedId: notice.reportedId || '',
+      });
+    }
+  }
+
   private getEmergencyContacts(ownerId: string): string[] {
     const rows = this.sql
       .exec<{ contact_id: string }>(
@@ -2916,6 +3038,12 @@ export class VoiceRelayDO extends DurableObject<Env> {
     }
 
     if (pathname === '/api/friends/request' && request.method === 'POST') {
+      if (this.isSuspended(account.user_id)) {
+        return Response.json(
+          { error: 'Your account is suspended by the VoiceBeam team. You cannot send friend requests.' },
+          { status: 403 }
+        );
+      }
       if (!this.checkRateLimit(`friendreq:${account.user_id}`, 20, 60 * 60 * 1000)) {
         return this.tooMany();
       }
@@ -2992,6 +3120,18 @@ export class VoiceRelayDO extends DurableObject<Env> {
         now
       );
       this.broadcastFriendsForAffected([account.user_id, cleanId]);
+      // Real-app friend-request notification (push, like voice) so the
+      // receiver knows even with the app closed. Quiet hours respected;
+      // blocked senders never reach here (rejected above).
+      if (!this.isInQuietHours(cleanId)) {
+        await this.notifyUserPush(cleanId, {
+          type: 'friend_request',
+          title: `Friend request from ${account.display_name} (@${account.user_id})`,
+          body: `@${account.user_id} wants to be your friend on VoiceBeam — tap to accept or decline`,
+          senderId: account.user_id,
+          msgId: `friendreq-${account.user_id}-${now}`,
+        });
+      }
       return Response.json({
         ok: true,
         status: 'outgoing_pending',
@@ -3175,8 +3315,8 @@ export class VoiceRelayDO extends DurableObject<Env> {
       return Response.json({ blocked: this.getBlockedList(account.user_id) });
     }
 
-    // Report: stored server-side for admin review. No email, no notice to
-    // the reported user.
+    // Report: stored server-side for owner review. No notice to the
+    // reported user, and reporting never blocks by itself.
     if (pathname === '/api/users/report' && request.method === 'POST') {
       if (!this.checkRateLimit(`report:${account.user_id}`, 10, 60 * 60 * 1000)) {
         return this.tooMany();
@@ -3198,29 +3338,119 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (!target) {
         return Response.json({ error: `No account exists with exact username @${cleanId}.` }, { status: 404 });
       }
+      const reportId = crypto.randomUUID();
+      const reportNow = Date.now();
       this.sql.exec(
         'INSERT INTO reports (id, reporter_id, reported_id, reason, details, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        crypto.randomUUID(),
+        reportId,
         account.user_id,
         cleanId,
         reason,
         String(body.details || '').slice(0, 500),
-        'open',
-        Date.now()
+        'pending',
+        reportNow
       );
-      // Reporter protection: reporting also blocks the reported account
-      // for the reporter (same cut-off as the Block button), so a report
-      // immediately stops further voice/ring/requests reaching them.
+      // Reporting NEVER auto-blocks, cuts friendship, or mutes — block
+      // happens only when the user taps Block themselves. A report is a
+      // request for the owner/team to review and act; notify owners.
+      for (const ownerId of this.ownerIds()) {
+        if (ownerId === account.user_id) continue;
+        await this.notifyUserPush(ownerId, {
+          type: 'report',
+          title: `New report: @${cleanId} (${reason})`,
+          body: `@${account.user_id} reported @${cleanId} for ${reason} — tap to review in Settings`,
+          senderId: account.user_id,
+          msgId: `report-${reportId}`,
+          reportedId: cleanId,
+        });
+      }
+      return Response.json({ ok: true, blocked: false });
+    }
+
+    // Owner-only reports inbox: list + act. Server-enforced authZ.
+    if (pathname === '/api/owner/reports' && request.method === 'GET') {
+      if (!this.isOwner(account.user_id)) {
+        return Response.json({ error: 'Owner access only.' }, { status: 403 });
+      }
+      const rows = this.sql
+        .exec<{
+          id: string; reporter_id: string; reported_id: string; reason: string;
+          details: string; status: string; created_at: number;
+          resolved_at: number | null; resolved_by: string; action: string;
+        }>('SELECT * FROM reports ORDER BY created_at DESC LIMIT 100')
+        .toArray();
+      const reports = rows.map((r) => ({
+        id: r.id,
+        reporterId: r.reporter_id,
+        reportedId: r.reported_id,
+        reason: r.reason,
+        details: r.details || '',
+        status: r.status === 'open' ? 'pending' : r.status,
+        createdAt: r.created_at,
+        resolvedAt: r.resolved_at,
+        resolvedBy: r.resolved_by || '',
+        action: r.action || '',
+        reportedSuspended: this.isSuspended(r.reported_id),
+      }));
+      return Response.json({
+        ok: true,
+        isOwner: true,
+        pendingCount: reports.filter((r) => r.status === 'pending').length,
+        reports,
+      });
+    }
+
+    if (pathname === '/api/owner/reports/action' && request.method === 'POST') {
+      if (!this.isOwner(account.user_id)) {
+        return Response.json({ error: 'Owner access only.' }, { status: 403 });
+      }
+      const body = (await request.json().catch(() => ({}))) as {
+        reportId?: string;
+        action?: string;
+      };
+      const action = String(body.action || '');
+      if (!['dismiss', 'resolve', 'suspend', 'unsuspend'].includes(action)) {
+        return Response.json({ error: 'Invalid action.' }, { status: 400 });
+      }
+      const report = this.sql
+        .exec<{ id: string; reported_id: string; reason: string }>(
+          'SELECT id, reported_id, reason FROM reports WHERE id = ?',
+          String(body.reportId || '')
+        )
+        .toArray()[0];
+      if (!report) {
+        return Response.json({ error: 'Report not found.' }, { status: 404 });
+      }
+      const now = Date.now();
+      if (action === 'suspend') {
+        this.sql.exec(
+          `INSERT INTO suspensions (user_id, reason, suspended_by, created_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET reason = excluded.reason,
+             suspended_by = excluded.suspended_by, created_at = excluded.created_at`,
+          report.reported_id,
+          report.reason,
+          account.user_id,
+          now
+        );
+      }
+      if (action === 'unsuspend') {
+        this.sql.exec('DELETE FROM suspensions WHERE user_id = ?', report.reported_id);
+      }
       this.sql.exec(
-        'INSERT OR IGNORE INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        'UPDATE reports SET status = ?, resolved_at = ?, resolved_by = ?, action = ? WHERE id = ?',
+        action === 'dismiss' ? 'dismissed' : 'resolved',
+        now,
         account.user_id,
-        cleanId,
-        Date.now()
+        action,
+        report.id
       );
-      this.sql.exec('DELETE FROM friendships WHERE pair_key = ?', this.getPairKey(account.user_id, cleanId));
-      this.sql.exec('DELETE FROM mutes WHERE user_id = ? AND muted_id = ?', account.user_id, cleanId);
-      this.broadcastFriendsForAffected([account.user_id, cleanId]);
-      return Response.json({ ok: true, blocked: true });
+      return Response.json({
+        ok: true,
+        action,
+        reportedId: report.reported_id,
+        reportedSuspended: this.isSuspended(report.reported_id),
+      });
     }
 
     // Emergency button visibility (optional feature, per user).
@@ -4094,6 +4324,12 @@ export class VoiceRelayDO extends DurableObject<Env> {
     }
 
     if (pathname === '/api/voice/send' && request.method === 'POST') {
+      if (this.isSuspended(account.user_id)) {
+        return Response.json(
+          { error: 'Your account is suspended by the VoiceBeam team. You cannot send voice.' },
+          { status: 403 }
+        );
+      }
       const body = (await request.json().catch(() => ({}))) as {
         id?: string;
         channelCode?: string;
@@ -4444,6 +4680,13 @@ export class VoiceRelayDO extends DurableObject<Env> {
     }
 
     if (pathname === '/api/voice/ping' && request.method === 'POST') {
+      const peek = (await request.clone().json().catch(() => ({}))) as { cancel?: boolean };
+      if (!peek.cancel && this.isSuspended(account.user_id)) {
+        return Response.json(
+          { error: 'Your account is suspended by the VoiceBeam team. You cannot ring.' },
+          { status: 403 }
+        );
+      }
       const body = (await request.json().catch(() => ({}))) as {
         id?: string;
         channelCode?: string;

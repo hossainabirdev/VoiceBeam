@@ -108,16 +108,17 @@ describe('ring stop latency', () => {
 });
 
 describe('report function', () => {
-  it('report stores a record and blocks for the reporter', () => {
+  it('report stores a pending record and never auto-blocks (v3)', () => {
     const worker = read('worker/index.ts');
     assert.match(worker, /INSERT INTO reports/);
-    assert.match(worker, /Reporter protection: reporting also blocks/);
-    assert.match(worker, /blocked: true/);
+    assert.match(worker, /Reporting NEVER auto-blocks/);
+    assert.match(worker, /blocked: false/);
   });
-  it('UI tells the user reporting also blocks', () => {
+  it('UI offers block as a separate choice only (v3)', () => {
     const inbox = read('src/components/ContactInboxPanel.tsx');
-    assert.match(inbox, /Reporting also blocks them/);
-    assert.match(inbox, /Reported & blocked/);
+    assert.doesNotMatch(inbox, /Reporting also blocks them/);
+    assert.match(inbox, /our team will review/);
+    assert.match(inbox, /Block them/);
   });
 });
 
@@ -160,14 +161,14 @@ describe('ring cancel reaches PWA', () => {
 });
 
 describe('settings + search polish', () => {
-  it('Emergency is section 2 and Delete Account is last', () => {
+  it('Emergency near top; Delete Account just above Sign Out (last)', () => {
     const settings = read('src/components/SettingsModal.tsx');
     const emergency = settings.indexOf('Section 2: Emergency');
     const push = settings.indexOf('Section 3: Push');
     const signOut = settings.indexOf('Sign Out of');
     const del = settings.indexOf('Section: Delete Account');
     assert.ok(emergency > -1 && push > emergency);
-    assert.ok(signOut > -1 && del > signOut);
+    assert.ok(signOut > -1 && del > -1 && signOut > del);
   });
   it('one search box filters friends and finds usernames', () => {
     const inbox = read('src/components/ContactInboxPanel.tsx');

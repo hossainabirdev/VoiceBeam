@@ -237,6 +237,8 @@ sw.addEventListener('push', (event: SWPushEvent) => {
         senderId?: string;
         scopeLabel?: string;
         senderName?: string;
+        title?: string;
+        body?: string;
         durationSec?: number;
         audioUrl?: string;
         signedAudioUrl?: string;
@@ -279,6 +281,33 @@ sw.addEventListener('push', (event: SWPushEvent) => {
             targetType: data.targetType === 'channel' ? 'channel' : 'direct',
             channelCode: data.channelCode || '',
           });
+        }
+        return;
+      }
+
+      // Friend-request + owner-report notices: real notifications in
+      // the same style as voice, never voice/ring autoplay.
+      if (data.type === 'friend-request:push' || data.type === 'report:push') {
+        const isReport = data.type === 'report:push';
+        const noticeClients = await sw.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        const visible = noticeClients.some((c) => c.visibilityState === 'visible');
+        if (!visible) {
+          try {
+            await sw.registration.showNotification(data.title || (isReport ? 'New VoiceBeam report' : 'Friend request'), {
+              body: data.body || (isReport ? 'Tap to review in Settings' : 'Tap to accept or decline'),
+              icon: '/pwa-192x192.png',
+              badge: '/pwa-192x192.png',
+              tag: isReport ? `voicebeam-report-${data.msgId || ''}` : `voicebeam-friendreq-${data.senderId || ''}`,
+              renotify: true,
+              requireInteraction: true,
+              vibrate: [220, 80, 220, 80, 320],
+              data: { isFriendRequest: !isReport, isReport, senderId: data.senderId || '', msgId: data.msgId || '' },
+              actions: [{ action: 'open', title: isReport ? 'Review' : 'View Request' }],
+            });
+          } catch { /* permission revoked */ }
+        }
+        for (const client of noticeClients) {
+          client.postMessage({ type: isReport ? 'sw:report' : 'sw:friend-request', senderId: data.senderId || '', msgId: data.msgId || '' });
         }
         return;
       }
@@ -431,7 +460,11 @@ sw.addEventListener('notificationclick', (event: SWNotificationEvent) => {
   const toneLabel = String(data.toneLabel || 'Soft Chime');
 
   let targetUrl = '/';
-  if (isPanic) {
+  if (data.isReport) {
+    targetUrl = '/?settings=1';
+  } else if (data.isFriendRequest) {
+    targetUrl = '/';
+  } else if (isPanic) {
     targetUrl = senderId ? `/?to=${encodeURIComponent(senderId)}` : '/';
   } else if (isRing) {
     const toneQuery = `&tone=${encodeURIComponent(toneId)}`;
@@ -467,7 +500,11 @@ sw.addEventListener('notificationclick', (event: SWNotificationEvent) => {
         if (client.focus) {
           await client.focus();
         }
-        if (isPanic) {
+        if (data.isReport) {
+          client.postMessage({ type: 'sw:report', senderId, msgId });
+        } else if (data.isFriendRequest) {
+          client.postMessage({ type: 'sw:friend-request', senderId, msgId });
+        } else if (isPanic) {
           client.postMessage({
             type: 'sw:incoming-panic',
             msgId,

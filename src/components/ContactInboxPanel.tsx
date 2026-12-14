@@ -234,6 +234,25 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
 
   // Friend search: filter inbox contacts by name or @ID (channel search
   // intentionally not included).
+  // In-app friend-request banner (real-app style): when a NEW request
+  // arrives while the app is open, announce it once. Initial load and
+  // push-notification taps do not re-announce (ids already seen).
+  const seenRequestIdsRef = React.useRef<Set<string> | null>(null);
+  const [newRequestFrom, setNewRequestFrom] = useState<string | null>(null);
+  useEffect(() => {
+    const ids = incomingRequests.map((r) => r.userId);
+    if (seenRequestIdsRef.current === null) {
+      seenRequestIdsRef.current = new Set(ids);
+      return;
+    }
+    const fresh = ids.filter((id) => !seenRequestIdsRef.current!.has(id));
+    seenRequestIdsRef.current = new Set(ids);
+    if (fresh.length > 0) {
+      setNewRequestFrom(fresh[fresh.length - 1]);
+      try { navigator.vibrate?.([220, 80, 220]); } catch { /* ignore */ }
+    }
+  }, [incomingRequests]);
+
   const friendQueryClean = searchId.trim().toLowerCase().replace(/^@/, '');
   const filteredFriends = friendQueryClean
     ? friends.filter(
@@ -242,6 +261,27 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
           f.displayName.toLowerCase().includes(friendQueryClean)
       )
     : friends;
+  // Inbox top shows only 3 friends — per-user personalized: this
+  // user's own most recent/active friends first (latest voice/ring
+  // interaction in their inbox, then online, then last seen). The
+  // rest are found via search.
+  const lastInteractionAt = (uid: string) =>
+    messages.reduce((latest, m) => {
+      const involved =
+        m.targetType === 'direct' && (m.senderId === uid || m.targetUserId === uid);
+      return involved ? Math.max(latest, m.createdAt || 0) : latest;
+    }, 0);
+  const visibleFriends = friendQueryClean
+    ? filteredFriends
+    : [...filteredFriends]
+        .sort((a, b) => {
+          const byRecent = lastInteractionAt(b.userId) - lastInteractionAt(a.userId);
+          if (byRecent !== 0) return byRecent;
+          const byActive = Number(b.online || b.isTalking) - Number(a.online || a.isTalking);
+          if (byActive !== 0) return byActive;
+          return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
+        })
+        .slice(0, 3);
   const [inviteInputs, setInviteInputs] = useState<Record<string, string>>({});
   const [adminBusy, setAdminBusy] = useState(false);
   const [adminError, setAdminError] = useState<string | null>(null);
@@ -492,16 +532,17 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
     }
   };
 
+  const [reportedPromptId, setReportedPromptId] = useState<string | null>(null);
+
   const handleReport = async (uid: string, reason: string) => {
     setSafetyBusyId(uid);
     try {
       const res = await onReportUser?.(uid, reason);
       if (res?.ok) {
-        setLookupResult((prev) =>
-          prev && prev.userId === uid ? { ...prev, relationStatus: 'blocked' } : prev
-        );
-        setSafetyId(null);
-        showTimedOk(`Reported & blocked @${uid} — they can no longer reach you. Our team will review.`);
+        // Report does NOT block or cut friendship. Offer Block as a
+        // separate choice only — the user decides.
+        setReportedPromptId(uid);
+        showTimedOk(`Reported @${uid} — our team will review and take action.`);
       } else {
         setFeedbackError(res?.error || 'Could not report.');
       }
@@ -619,15 +660,19 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
             <input
               type="text"
               value={searchId}
+              autoCapitalize="characters"
+              autoCorrect="off"
+              spellCheck={false}
               onChange={(e) => {
-                setSearchId(e.target.value);
+                // Search bar is ALL CAPS as you type (@IDs are caps).
+                setSearchId(e.target.value.toUpperCase());
                 setFeedbackError(null);
                 setFeedbackOk(null);
               }}
               placeholder="Search friends or find @username"
               maxLength={40}
               aria-label="Search friends by name or ID, or find exact username"
-              className="w-full min-w-0 min-h-[42px] vb-bare-input border-0 bg-transparent px-1.5 py-2 text-sm shadow-none ring-0 outline-none font-semibold text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus-visible:outline-none"
+              className="w-full min-w-0 min-h-[42px] uppercase vb-bare-input border-0 bg-transparent px-1.5 py-2 text-sm shadow-none ring-0 outline-none font-semibold text-zinc-950 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-600 focus:outline-none focus-visible:outline-none"
             />
             {(searchId.length > 0 || lookupResult) && (
               <button
@@ -649,6 +694,22 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
             <span>{searching ? 'Finding...' : 'Find'}</span>
           </button>
         </form>
+
+        {newRequestFrom && (
+          <div className="flex items-center justify-between gap-2 text-xs text-orange-900 dark:text-orange-100 bg-orange-100 dark:bg-orange-500/20 border border-orange-400 dark:border-orange-500/50 rounded-xl px-3 py-2.5">
+            <span className="min-w-0 font-semibold">
+              Friend request from @{newRequestFrom} — accept or decline below.
+            </span>
+            <button
+              type="button"
+              onClick={() => setNewRequestFrom(null)}
+              aria-label="Dismiss friend request notice"
+              className="shrink-0 text-orange-700 dark:text-orange-200 hover:opacity-75 cursor-pointer min-h-[32px] min-w-[32px] flex items-center justify-center"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {feedbackError && (
           <div className="flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-500/30 rounded-xl px-3 py-2">
@@ -858,8 +919,8 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                 : panicProgress > 0
                   ? 'Keep holding...'
                   : emergencyContactIds.length > 0
-                    ? `Hold for Emergency — alerts ${emergencyContactIds.length}/5 chosen`
-                    : 'Set up Emergency contacts (max 5)'}
+                    ? 'Hold for Emergency'
+                    : 'Set up Emergency'}
             </span>
           </span>
         </button>
@@ -980,6 +1041,11 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
             )}
           </div>
 
+          {!friendQueryClean && friends.length > 3 && (
+            <p className="px-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+              Top 3 shown — search above for others.
+            </p>
+          )}
           {friends.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 p-4 text-center space-y-1.5">
               <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
@@ -995,7 +1061,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
               No friend matches &ldquo;{searchId.trim()}&rdquo; — press Find to look up an exact @username.
             </p>
           ) : (
-            filteredFriends.map((u) => {
+            visibleFriends.map((u) => {
               const active = targetType === 'direct' && targetUserId === u.userId;
               const isRinging = activeRingUserId === u.userId;
               const isRingBusy = ringBusyId === u.userId;
@@ -1191,7 +1257,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                       <p className="text-xs font-semibold text-zinc-600 dark:text-zinc-300">
                         Report @{u.userId}
                         <span className="block font-normal text-zinc-500 dark:text-zinc-400">
-                          Reporting also blocks them — they cannot voice, ring, or request you again.
+                          Our team will review and take action. Reporting does not block them — use Block below if you want that too.
                         </span>
                       </p>
                       <div className="flex flex-wrap gap-1.5">
@@ -1216,6 +1282,30 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
                           </button>
                         ))}
                       </div>
+                      {reportedPromptId === u.userId && (
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-orange-300 dark:border-orange-500/40 bg-orange-50 dark:bg-orange-950/40 px-2.5 py-2">
+                          <span className="text-[11px] font-medium text-orange-800 dark:text-orange-200 min-w-0">
+                            Reported. Block @{u.userId} too?
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={safetyBusyId === u.userId}
+                              onClick={() => { setReportedPromptId(null); setConfirmBlockId(u.userId); }}
+                              className="min-h-[34px] px-2.5 rounded-lg bg-red-600 text-[11px] font-bold text-white hover:bg-red-500 cursor-pointer disabled:opacity-60"
+                            >
+                              Block them
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { setReportedPromptId(null); setSafetyId(null); }}
+                              className="min-h-[34px] px-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                            >
+                              Not now
+                            </button>
+                          </div>
+                        </div>
+                      )}
                       {confirmBlockId === u.userId ? (
                         <div className="flex items-center justify-between gap-2 rounded-lg border border-red-300 dark:border-red-500/40 bg-red-50 dark:bg-red-950/40 px-2.5 py-2">
                           <span className="text-[11px] font-medium text-red-700 dark:text-red-300 min-w-0">
