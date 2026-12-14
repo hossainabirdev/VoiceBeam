@@ -16,7 +16,7 @@ const HEADER = `/*!
  * No copying, redistribution, modification, rewriting in any language,
  * rebranding, hosting, or commercial use without prior written
  * permission of Md. Abir Hossain. See LICENSE in the repository root.
- * Protected under the Copyright Act, 2000 (Bangladesh), as amended,
+ * Protected under the Copyright Act, 2023 of Bangladesh (Act No. 34 of 2023),
  * and the Berne Convention. Do not remove this notice.
  */
 `;
@@ -43,7 +43,7 @@ This is **not** open source (not MIT, Apache, or GPL).
 - ❌ No hosting or operating it (or a derivative) as a service for others
 - ❌ No removing copyright notices, attribution, or the embedded fingerprint
 
-Protected under the Copyright Act, 2000 (Bangladesh), as amended, and the
+Protected under the Copyright Act, 2023 of Bangladesh (Act No. 34 of 2023), and the
 Berne Convention. Infringing copies may face takedown and legal action.
 Any use beyond the above requires prior written permission from
 Md. Abir Hossain. See the full terms in [LICENSE](LICENSE) and

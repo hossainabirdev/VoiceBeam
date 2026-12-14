@@ -4,7 +4,7 @@
  * No copying, redistribution, modification, rewriting in any language,
  * rebranding, hosting, or commercial use without prior written
  * permission of Md. Abir Hossain. See LICENSE in the repository root.
- * Protected under the Copyright Act, 2000 (Bangladesh), as amended,
+ * Protected under the Copyright Act, 2023 of Bangladesh (Act No. 34 of 2023),
  * and the Berne Convention. Do not remove this notice.
  */
 

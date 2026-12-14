@@ -29,7 +29,8 @@ test('LICENSE is the strong proprietary license', () => {
   assert.match(license, /VoiceBeam Proprietary License/);
   assert.match(license, /Copyright \(c\) 2026 Md. Abir Hossain\. All Rights Reserved\./);
   assert.match(license, /NOT an open-source license/);
-  assert.match(license, /Copyright Act, 2000 \(Bangladesh\)/);
+  assert.match(license, /Copyright Act, 2023 of Bangladesh \(Act No\. 34 of 2023\)/);
+  assert.doesNotMatch(license, /Protected under the Copyright Act, 2000/);
   for (const banned of [/commercial/i, /redistribute/i, /rewrite/i, /rebrand/i, /host/i, /sell/i]) {
     assert.match(license, banned);
   }
