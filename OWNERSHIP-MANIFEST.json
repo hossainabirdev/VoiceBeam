@@ -10,7 +10,7 @@
   "algorithm": "SHA-256",
   "files": {
     ".env.example": "e7ce604980994681d701633c7d99bb52b113004b11678b8409d6489150014f48",
-    ".github/workflows/voicebeam-android-apk.yml": "6bab35f022f3f57975a347858c3ef2906e09fdd776ce8fa15c548c8930c59af4",
+    ".github/workflows/voicebeam-android-apk.yml": "77b506493a309322d90fc365464d779326c1b48895635130f9b938b1fe4d3368",
     ".github/workflows/voicebeam-windows-tray.yml": "09abe1b8821d5978e13e0d5683f209cdfba7239af9ae969a39fe0184a133ad4c",
     ".gitignore": "386e2d1003f664c85cabae8bc115932fe5f7e9beebd6acb623f2ed5409f10ab1",
     "AGENTS.md": "fd467f79657978a9486858e193ccc9002a65bcbf941d813f472fdda9c687e956",
@@ -194,8 +194,8 @@
     "wrangler.jsonc": "d481492c45730dfcb5b3251f2aef780146d36420c96ef97e003879931b3fdc76"
   },
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
-  "signature": "jGCv7l6PYMTNt7gpT7h8+8HtskUQO0sWp/0fRDPeEXqZsbO79u3/42wlT7gMOxl3crTA+o4xOn//cvMcHv2OAw==",
+  "signature": "9070TyR3F/LZyeuyuePww0EM8lVnu2uJIVQ40m3fL5gjUfLqDoab7MJrP8B+0T5aO8LvUdT4hKqkoD34PXjODA==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-15T08:57:46.520Z",
-  "signedAt": "2026-12-15T08:57:57.668Z"
+  "generatedAt": "2026-12-15T09:14:42.653Z",
+  "signedAt": "2026-12-15T09:14:50.866Z"
 }

@@ -120,7 +120,7 @@ jobs:
       # Safety net: make sure the SDK platform + build-tools exist.
       # Never fails the job if they are already installed.
       - name: Ensure Android SDK packages
-        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
+        run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
 
       # Generate native launcher icon + splash from repo assets/ (icon.png,
       # splash.png). Must run AFTER cap sync and BEFORE the Gradle build,
