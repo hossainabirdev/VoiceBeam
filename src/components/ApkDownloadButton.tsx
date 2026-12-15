@@ -31,7 +31,7 @@ export const ApkDownloadButton: React.FC = () => {
   return (
     <a
       href={APK_DOWNLOAD_URL}
-      target="_blank"
+      download
       rel="noreferrer"
       aria-label="Download Android APK"
       title="Download Android APK"

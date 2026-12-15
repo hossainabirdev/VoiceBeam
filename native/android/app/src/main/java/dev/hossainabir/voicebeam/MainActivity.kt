@@ -2,10 +2,45 @@ package dev.hossainabir.voicebeam
 
 import android.content.Intent
 import android.graphics.Color
+import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import com.getcapacitor.BridgeActivity
 
 class MainActivity : BridgeActivity() {
+    private val foregroundHandler = Handler(Looper.getMainLooper())
+    private val foregroundHeartbeat = object : Runnable {
+        override fun run() {
+            writeForegroundFlag(true)
+            foregroundHandler.postDelayed(this, 10_000L)
+        }
+    }
+
+    private fun writeForegroundFlag(foreground: Boolean) {
+        try {
+            getSharedPreferences(VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(VoiceBeamMessagingService.KEY_APP_FOREGROUND, foreground)
+                .putLong(VoiceBeamMessagingService.KEY_FOREGROUND_AT, System.currentTimeMillis())
+                .commit()
+        } catch (_: Throwable) { }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Native push must stay silent while the web layer is visible,
+        // otherwise open-app voice/ring plays twice (double sound).
+        foregroundHandler.removeCallbacks(foregroundHeartbeat)
+        foregroundHandler.post(foregroundHeartbeat)
+    }
+
+    override fun onPause() {
+        foregroundHandler.removeCallbacks(foregroundHeartbeat)
+        writeForegroundFlag(false)
+        super.onPause()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         window.decorView.setBackgroundColor(Color.parseColor("#09090b"))
         registerPlugin(VoiceBeamNativePlugin::class.java)

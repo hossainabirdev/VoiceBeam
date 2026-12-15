@@ -61,5 +61,5 @@ test('v19 Voice Rec button shape stable', () => {
 });
 test('v19 native explicit pref forces pitch', () => {
   const engine = read('native/android/app/src/main/java/dev/hossainabir/voicebeam/VoiceTranslateEngine.kt');
-  assert.match(engine, /pref\.startsWith\("male"\) -> minOf\(tonePitch, 0\.68f\)/);
+  assert.match(engine, /pref\.startsWith\("male"\) -> minOf\(tonePitch, 0\.8f\)/);
 });

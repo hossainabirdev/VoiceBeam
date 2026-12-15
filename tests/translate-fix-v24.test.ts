@@ -48,20 +48,20 @@ test('v24 manual replay honours globe target, emergency never', () => {
   const replay = app.slice(app.indexOf('const handlePlayMessage'));
   assert.match(replay, /replayTarget/);
   assert.match(replay, /webTranslateAndSpeak\(message\.audioUrl, replayTarget\)/);
+  assert.match(replay, /translateWithEnsureRetry/);
 });
 
-test('v24 server: fallback PCM first, VAD retry, script guard, cache v24', () => {
+test('v24/v25 server: fallback PCM first, ensure ladder, cache v25', () => {
   const w = readFileSync('worker/index.ts', 'utf8');
   const ep = w.slice(w.indexOf("pathname === '/api/voice/translate'"));
   assert.match(ep, /\$\{clipId\}__fb/);
-  assert.ok(ep.indexOf('__fb') < ep.indexOf('runWhisper(bytes, vad)'));
-  assert.match(ep, /for \(const vad of \[true, false\]\)/);
-  assert.match(ep, /cacheTarget = `\$\{targetLang\}#v24`/);
-  assert.match(ep, /normalizeWhisperLang/);
-  // Direct-English source-script (sudden Hindi) routed via m2m100.
-  assert.match(ep, /detectScriptLang\(transcript\)/);
-  assert.match(ep, /runM2m\(transcript, script, 'en'\)/);
-  assert.match(ep, /reason: aiThrew \? 'ai-error' : 'no-speech'/);
+  assert.ok(ep.indexOf('__fb') < ep.indexOf('runTranslateLadder'));
+  assert.match(ep, /cacheTarget = `\$\{targetLang\}#v25`/);
+  assert.match(ep, /attempts: ladder\.attempts/);
+  const ladder = readFileSync('worker/translateLadder.ts', 'utf8');
+  assert.match(ladder, /vad: true/);
+  assert.match(ladder, /vad: false/);
+  assert.match(ladder, /detectScriptLang\(transcript\)/);
 });
 
 test('v24 badge names ai-error reason', () => {

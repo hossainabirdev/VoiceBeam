@@ -68,6 +68,8 @@ import {
   loadTranslateVoicePref,
   saveTranslateVoicePref,
   previewTranslateVoice,
+  runTranslateSelfTest,
+  type TranslateSelfTestStep,
   type TranslateVoicePref,
 } from '../lib/voiceTranslate';
 import { syncNativeTranslateVoicePref } from '../lib/nativeBridge';
@@ -302,6 +304,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setVoicePref(pref);
     saveTranslateVoicePref(pref);
     void syncNativeTranslateVoicePref(pref);
+  };
+  // Translate self-test: built-in sample through the live AI path,
+  // step-by-step result so the exact failure point is visible.
+  const [selfTestBusy, setSelfTestBusy] = useState(false);
+  const [selfTestSteps, setSelfTestSteps] = useState<TranslateSelfTestStep[] | null>(null);
+  const runSelfTest = async () => {
+    if (selfTestBusy) return;
+    setSelfTestBusy(true);
+    setSelfTestSteps(null);
+    try {
+      const res = await runTranslateSelfTest('en');
+      setSelfTestSteps(res.steps);
+    } catch {
+      setSelfTestSteps([{ step: 'server', ok: false, detail: 'could not reach server' }]);
+    } finally {
+      setSelfTestBusy(false);
+    }
   };
 
   useEffect(() => {
@@ -946,6 +965,33 @@ Alerts these chosen friends (max 5), even if muted/quiet hours.
                     </div>
                   ))}
                 </div>
+              </div>
+              <div className="pt-1">
+                <p className="text-sm font-semibold">Test translation</p>
+                <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                  Runs a built-in sample through the live translation AI and speaks it — shows exactly which step works or fails.
+                </p>
+                <button
+                  type="button"
+                  disabled={selfTestBusy}
+                  onClick={() => void runSelfTest()}
+                  className="mt-2 min-h-[44px] w-full rounded-xl border border-orange-500 bg-orange-500/10 px-3 py-2 text-sm font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {selfTestBusy ? 'Testing…' : 'Test translation'}
+                </button>
+                {selfTestSteps && (
+                  <ul className="mt-2 space-y-1" aria-label="Translation test result">
+                    {selfTestSteps.map((st) => (
+                      <li key={st.step} className="flex items-start gap-2 text-[13px]">
+                        <span aria-hidden>{st.ok ? '✅' : '❌'}</span>
+                        <span>
+                          <span className="font-semibold">{st.step}</span>
+                          {st.detail ? <span className="text-zinc-500 dark:text-zinc-400"> — {st.detail}</span> : null}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             </div>
           </section>

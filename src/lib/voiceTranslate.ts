@@ -97,8 +97,11 @@ export function voiceGenderScore(name: string, wantFemale: boolean): number {
   let female = 0, male = 0;
   if (n.includes('female')) female += 5;
   else if (n.includes('male')) male += 5;
-  for (const w of FEMALE_VOICE_NAMES) if (n.includes(w)) female += 4;
-  for (const w of MALE_VOICE_NAMES) if (n.includes(w)) male += 4;
+  // Word-boundary match: substring hits like "ana" in "Canada" or
+  // "dev" inside another word must not flip the gender.
+  const has = (w: string) => new RegExp(`(^|[^a-z])${w}([^a-z]|$)`).test(n);
+  for (const w of FEMALE_VOICE_NAMES) if (has(w)) female += 4;
+  for (const w of MALE_VOICE_NAMES) if (has(w)) male += 4;
   return wantFemale ? female - male : male - female;
 }
 export interface VoiceLike { name: string; lang: string }
@@ -111,7 +114,9 @@ export function pickTranslateVoice<T extends VoiceLike>(
     let sc = 0;
     if (v.lang?.toLowerCase() === locale.toLowerCase()) sc += 3;
     if (wantFemale !== null) sc += voiceGenderScore(v.name, wantFemale) * 2;
-    if (/google|microsoft|natural|neural/i.test(v.name)) sc += 1;
+    if (/google|microsoft|natural|neural/i.test(v.name)) sc += 3;
+    if (/espeak|compact|eloquence/i.test(v.name)) sc -= 4;
+    if ((v as { localService?: boolean }).localService) sc += 1;
     return sc;
   };
   return [...same].sort((a, b) => score(b) - score(a))[0];
@@ -221,26 +226,47 @@ export async function webTranslateAndSpeak(
   }
   return new Promise((resolve) => {
     try {
-      const utter = new SpeechSynthesisUtterance(data.translatedText!.trim());
+      const fullText = data.translatedText!.trim();
+      const chunks = fullText.length > 180
+        ? (fullText.match(/[^.!?।]+[.!?।]?\s*/g) || [fullText]).map((c) => c.trim()).filter(Boolean)
+        : [fullText];
+      const utter = new SpeechSynthesisUtterance(chunks[0]);
       utter.lang = voice?.lang || locale;
       if (voice) utter.voice = voice;
       utter.rate = 1;
       utter.pitch = genderPitch(wantFemale, voice?.name);
-      utter.volume = 1;
+      try {
+        const vol = Number(localStorage.getItem('voicebeam_received_volume'));
+        utter.volume = Number.isFinite(vol) && vol > 0 ? Math.min(1, vol / 100) : 1;
+      } catch { utter.volume = 1; }
       let settled = false;
       const done = (spoken: boolean, reason?: string) => {
         if (settled) return;
         settled = true;
         resolve({ spoken, sourceLang: data.sourceLang, reason });
       };
-      utter.onend = () => done(true);
-      utter.onerror = () => done(false, 'tts-failed');
+      let started = false;
+      utter.onstart = () => { started = true; };
+      utter.onend = () => { if (chunks.length <= 1) done(true); };
+      // If speech already started, never fall back to original on top
+      // of it (double sound) — count it as spoken.
+      utter.onerror = () => done(started, started ? undefined : 'tts-failed');
       // Chrome drops utterances queued in the same tick as cancel();
       // cancel, resume, then speak on the next tick.
       window.speechSynthesis.cancel();
       window.speechSynthesis.resume();
       window.setTimeout(() => {
-        try { window.speechSynthesis.speak(utter); window.speechSynthesis.resume(); }
+        try {
+          window.speechSynthesis.speak(utter);
+          for (const extra of chunks.slice(1)) {
+            const u2 = new SpeechSynthesisUtterance(extra);
+            u2.lang = utter.lang; if (voice) u2.voice = voice;
+            u2.rate = utter.rate; u2.pitch = utter.pitch; u2.volume = utter.volume;
+            u2.onend = () => done(true);
+            window.speechSynthesis.speak(u2);
+          }
+          window.speechSynthesis.resume();
+        }
         catch { done(false, 'tts-failed'); }
       }, 60);
       window.setTimeout(() => { if (!settled && !window.speechSynthesis.speaking) done(false, 'tts-failed'); }, 4000);
@@ -457,6 +483,7 @@ export function translateFailureMessage(
 
 /** Short badge for the voice row: translated / same-language / reason. */
 export function translateOutcomeBadge(outcome: TranslateOutcome): string {
+  if (outcome.reason === 'translating-retry') return 'Translating… retrying';
   if (outcome.spoken) {
     const from = outcome.sourceLang ? `${outcome.sourceLang} → ` : '';
     return `Translated ${from}${outcome.targetLang}`;
@@ -478,6 +505,117 @@ export function translateOutcomeBadge(outcome: TranslateOutcome): string {
     'clip-not-found': 'clip gone',
   };
   return `Original · ${(outcome.reason && short[outcome.reason]) || 'not translated'}`;
+}
+
+/* ── Ensure retry (v25) ────────────────────────────────────────────
+   A retryable failure is retried with backoff before the original
+   voice ever plays; the badge shows "Translating… retrying" so the
+   wait is visible, never a silent original. Non-retryable reasons
+   (same-language, unauthorized, missing TTS voice) stop at once. */
+export const TRANSLATE_TOTAL_TIMEOUT_MS = 75000;
+export const RETRYABLE_TRANSLATE_REASONS: ReadonlySet<string> = new Set([
+  'ai-error', 'server-unavailable', 'empty-translation', 'timeout',
+  'translate-failed', 'no-speech', 'language-uncertain', 'plugin-error',
+]);
+export function isRetryableTranslateReason(reason?: string | null): boolean {
+  return Boolean(reason && RETRYABLE_TRANSLATE_REASONS.has(reason));
+}
+export interface TranslateAttemptResult {
+  spoken: boolean;
+  sourceLang?: string;
+  reason?: string;
+}
+export async function translateWithEnsureRetry(
+  attempt: () => Promise<TranslateAttemptResult>,
+  opts: {
+    maxAttempts?: number;
+    backoffMs?: number[];
+    sleep?: (ms: number) => Promise<void>;
+    onRetry?: (nextAttempt: number, reason?: string) => void;
+  } = {}
+): Promise<TranslateAttemptResult> {
+  const maxAttempts = opts.maxAttempts ?? 3;
+  const backoff = opts.backoffMs ?? [800, 2000];
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  let last: TranslateAttemptResult = { spoken: false, reason: 'translate-failed' };
+  for (let i = 1; i <= maxAttempts; i++) {
+    try {
+      last = await attempt();
+    } catch {
+      last = { spoken: false, reason: 'plugin-error' };
+    }
+    if (last.spoken || !isRetryableTranslateReason(last.reason) || i === maxAttempts) {
+      return last;
+    }
+    opts.onRetry?.(i + 1, last.reason);
+    await sleep(backoff[Math.min(i - 1, backoff.length - 1)] ?? 2000);
+  }
+  return last;
+}
+
+/* ── Settings self-test (v25) ──────────────────────────────────────
+   Built-in sample through the live endpoint; step-by-step result so
+   the exact failure point is visible. No user voice/text involved.
+   Final step speaks the sample translation to prove TTS voice. */
+export interface TranslateSelfTestStep { step: string; ok: boolean; detail?: string }
+export async function runTranslateSelfTest(
+  targetLang = 'en'
+): Promise<{ ok: boolean; steps: TranslateSelfTestStep[]; reason?: string }> {
+  const steps: TranslateSelfTestStep[] = [];
+  let data: {
+    ok?: boolean; translatedText?: string; sourceLang?: string;
+    reason?: string; steps?: TranslateSelfTestStep[];
+  };
+  try {
+    const res = await fetch('/api/voice/translate/selftest', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'VoiceBeam' },
+      body: JSON.stringify({ targetLang }),
+    });
+    data = (await res.json().catch(() => ({}))) as typeof data;
+  } catch {
+    return { ok: false, reason: 'server-unavailable',
+      steps: [{ step: 'server', ok: false, detail: 'could not reach server' }] };
+  }
+  if (Array.isArray(data.steps)) steps.push(...data.steps);
+  if (!data.ok || !data.translatedText?.trim()) {
+    return { ok: false, steps, reason: data.reason || 'selftest-failed' };
+  }
+  // TTS voice proof on this device/browser.
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    steps.push({ step: 'tts-voice', ok: false, detail: 'no speech voice on this device' });
+    return { ok: false, steps, reason: 'tts-voice-missing' };
+  }
+  const locale = translateLocaleFor(targetLang);
+  const voices = await voicesReady();
+  const voice = pickTranslateVoice(voices, locale, targetLang, null);
+  if (!voice && targetLang !== 'en') {
+    steps.push({ step: 'tts-voice', ok: false, detail: `no ${targetLang} voice on this device` });
+    return { ok: false, steps, reason: 'tts-voice-missing' };
+  }
+  const spoken = await new Promise<boolean>((resolve) => {
+    try {
+      const utter = new SpeechSynthesisUtterance(data.translatedText!.trim());
+      utter.lang = voice?.lang || locale;
+      if (voice) utter.voice = voice;
+      utter.rate = 1;
+      let settled = false;
+      const done = (v: boolean) => { if (!settled) { settled = true; resolve(v); } };
+      utter.onend = () => done(true);
+      utter.onerror = () => done(false);
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.resume();
+      window.setTimeout(() => {
+        try { window.speechSynthesis.speak(utter); window.speechSynthesis.resume(); }
+        catch { done(false); }
+      }, 60);
+      window.setTimeout(() => { if (!settled && !window.speechSynthesis.speaking) done(false); }, 4000);
+    } catch { resolve(false); }
+  });
+  steps.push({ step: 'tts-voice', ok: spoken,
+    detail: spoken ? (voice ? voice.name : locale) : 'voice did not play' });
+  return { ok: spoken, steps, reason: spoken ? undefined : 'tts-failed' };
 }
 
 /* ── Session-only active state (memory; dies with the app) ────────── */

@@ -4,7 +4,7 @@ name: Windows App
 # VoiceBeam Windows tray app (Tauri + WebView2): runs on push when the
 # windows/ folder changes, or manually from the Actions tab. Builds
 # VoiceBeam-Windows.exe and publishes it under its OWN release tag
-# (windows-v0.1.16) with --latest=false, so the Android APK "latest"
+# (windows-v0.1.17) with --latest=false, so the Android APK "latest"
 # release and releases/latest/download/VoiceBeam.apk are never disturbed.
 # This workflow never triggers the APK build.
 #
@@ -86,7 +86,7 @@ jobs:
           # gh release view exits non-zero when the tag does not exist yet;
           # that is expected on the first publish, not a step failure.
           $PSNativeCommandUseErrorActionPreference = $false
-          $tag = 'windows-v0.1.16'
+          $tag = 'windows-v0.1.17'
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --title 'VoiceBeam Windows' --latest=false --notes 'VoiceBeam Windows tray app: run once, it stays in the system tray (clock er pashe). Window X = hide to tray, voice/ring keep playing loudly until PC shutdown or tray Quit. Starts with Windows (toggle in tray menu). Unsigned exe: SmartScreen -> More info -> Run anyway.'

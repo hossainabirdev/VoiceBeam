@@ -59,6 +59,7 @@ interface SWNotificationOptions {
   badge?: string;
   tag?: string;
   renotify?: boolean;
+  silent?: boolean;
   requireInteraction?: boolean;
   vibrate?: number[];
   data?: Record<string, unknown>;
@@ -126,7 +127,7 @@ declare global {
 }
 
 const sw = self as unknown as SWScope;
-const CACHE_NAME = 'voxbeam-shell-v2';
+const CACHE_NAME = 'voxbeam-shell-v3';
 const AUDIO_CACHE = 'voxbeam-audio-v2';
 
 const manifestEntries = self.__WB_MANIFEST || [];
@@ -193,8 +194,7 @@ sw.addEventListener('fetch', (event: SWFetchEvent) => {
       (async () => {
         try {
           const network = await fetch(req);
-          const cache = await caches.open(CACHE_NAME);
-          cache.put(req, network.clone());
+          if (network.ok) { const cache = await caches.open(CACHE_NAME); cache.put(req, network.clone()); }
           return network;
         } catch {
           const cache = await caches.open(CACHE_NAME);
@@ -213,7 +213,8 @@ sw.addEventListener('fetch', (event: SWFetchEvent) => {
       if (cached) return cached;
       try {
         const fresh = await fetch(req);
-        if (fresh.ok && fresh.status === 200) {
+        const ct = fresh.headers.get('content-type') || '';
+        if (fresh.ok && fresh.status === 200 && !ct.includes('text/html')) {
           cache.put(req, fresh.clone());
         }
         return fresh;
@@ -299,6 +300,8 @@ sw.addEventListener('push', (event: SWPushEvent) => {
               badge: '/pwa-192x192.png',
               tag: isReport ? `voicebeam-report-${data.msgId || ''}` : `voicebeam-friendreq-${data.senderId || ''}`,
               renotify: true,
+          // The clip/ring itself is the sound — no OS ding on top (double sound).
+          silent: true,
               requireInteraction: true,
               vibrate: [220, 80, 220, 80, 320],
               data: { isFriendRequest: !isReport, isReport, senderId: data.senderId || '', msgId: data.msgId || '' },

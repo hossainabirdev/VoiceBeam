@@ -120,7 +120,7 @@ jobs:
       # Safety net: make sure the SDK platform + build-tools exist.
       # Never fails the job if they are already installed.
       - name: Ensure Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" || true
+        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
 
       # Generate native launcher icon + splash from repo assets/ (icon.png,
       # splash.png). Must run AFTER cap sync and BEFORE the Gradle build,
@@ -184,6 +184,12 @@ jobs:
             echo "::error::APK too large: $size bytes (>10 MB). Check native deps/ABI filters in scripts/apply-native.mjs."
             exit 1
           fi
+
+      - name: Verify APK badging
+        run: |
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          "$AAPT" dump badging android/app/build/outputs/apk/release/VoiceBeam.apk | grep -E "package:|sdkVersion|targetSdkVersion|native-code" || true
+          "$AAPT" dump badging android/app/build/outputs/apk/release/VoiceBeam.apk | grep -q "versionName='0.1.17'" || { echo "::error::APK versionName is not 0.1.17"; exit 1; }
 
       - name: Upload APK
         uses: actions/upload-artifact@v6

@@ -2,7 +2,7 @@
 # Fingerprint: VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e
 [package]
 name = "voicebeam-windows"
-version = "0.1.16"
+version = "0.1.17"
 description = "VoiceBeam Windows tray app — voice straight out of the PC speaker, even with the window closed to tray"
 authors = ["Md. Abir Hossain"]
 edition = "2021"

@@ -174,10 +174,13 @@ class VoiceBeamNativePlugin : Plugin() {
                 } else {
                     NotificationManagerCompat.from(context).areNotificationsEnabled()
                 }
-                if (granted || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                    getPermissionState("notifications") == PermissionState.GRANTED
-                ) {
+                if (granted || getPermissionState("notifications") == PermissionState.GRANTED) {
                     call.resolve(JSObject().put("state", "granted"))
+                } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                    // Pre-13 has no runtime prompt: notifications off in
+                    // settings must not report granted — open settings.
+                    val opened = openExactSettingsScreen("notifications")
+                    call.resolve(JSObject().put("state", "prompt").put("opened", opened))
                 } else {
                     prefs.edit().putBoolean("notif_asked_once", true).apply()
                     requestPermissionForAlias("notifications", call, "notifPermissionCallback")

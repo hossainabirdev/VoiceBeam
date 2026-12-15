@@ -43,12 +43,14 @@ export function usePWAInstall() {
   useEffect(() => {
     const checkStandalone = () =>
       window.matchMedia('(display-mode: standalone)').matches ||
+      window.matchMedia('(display-mode: minimal-ui)').matches ||
+      window.matchMedia('(display-mode: fullscreen)').matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
 
     setIsInstalled(checkStandalone());
 
     const userAgent = window.navigator.userAgent.toLowerCase();
-    const isIOSDevice = /iphone|ipad|ipod/.test(userAgent);
+    const isIOSDevice = /iphone|ipad|ipod/.test(userAgent) || (/macintosh/.test(userAgent) && navigator.maxTouchPoints > 1);
     setIsIOS(isIOSDevice);
 
     if (capturedDeferredPrompt) {
@@ -86,15 +88,23 @@ export function usePWAInstall() {
   const install = async () => {
     const promptObj = deferredPrompt || capturedDeferredPrompt;
     if (!promptObj) return false;
-    await promptObj.prompt();
-    const { outcome } = await promptObj.userChoice;
-    if (outcome === 'accepted') {
+    try {
+      await promptObj.prompt();
+      const { outcome } = await promptObj.userChoice;
+      // A BeforeInstallPromptEvent is single-use: clear it whatever the
+      // outcome, or the next tap throws and the button looks dead.
       capturedDeferredPrompt = null;
-      setIsInstalled(true);
       setDeferredPrompt(null);
-      return true;
+      if (outcome === 'accepted') {
+        setIsInstalled(true);
+        return true;
+      }
+      return false;
+    } catch {
+      capturedDeferredPrompt = null;
+      setDeferredPrompt(null);
+      return false;
     }
-    return false;
   };
 
   return {

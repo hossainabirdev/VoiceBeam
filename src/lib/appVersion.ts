@@ -29,13 +29,11 @@ import { VoiceBeamNative, isNativeCapacitor } from './nativeBridge';
 // when the latest release is newer than that baseline (never nag a user
 // who may already be on the baseline build).
 
-export const APK_DOWNLOAD_URL =
-  'https://github.com/hossainabirdev/VoiceBeam/releases/latest/download/VoiceBeam.apk';
+export const APK_DOWNLOAD_URL = 'https://voicebeam.hossainabirdev.workers.dev/download/VoiceBeam.apk';
 
 /** Windows tray app exe, published under its own release tag so the APK
  *  "latest" release/download links above are never disturbed. */
-export const WINDOWS_DOWNLOAD_URL =
-  'https://github.com/hossainabirdev/VoiceBeam/releases/download/windows-v0.1.16/VoiceBeam-Windows.exe';
+export const WINDOWS_DOWNLOAD_URL = 'https://voicebeam.hossainabirdev.workers.dev/download/VoiceBeam-Windows.exe';
 
 /** Last APK version without native getAppVersion (v0.1.8). */
 export const BASELINE_UNKNOWN_VERSION = '0.1.8';

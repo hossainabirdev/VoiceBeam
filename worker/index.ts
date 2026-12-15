@@ -43,6 +43,7 @@ const __OWNERSHIP__ = Object.freeze({
 
 import { DurableObject } from 'cloudflare:workers';
 import { handleOwnershipSignal } from './ownership-signal'; // ownership tracing endpoint — do not remove
+import { runTranslateLadder, WHISPER_MODEL, TRANSLATE_MODEL } from './translateLadder';
 
 export interface Env {
   ASSETS: Fetcher;
@@ -190,7 +191,7 @@ interface VapidKeyPair {
 // Latest published APK fallback version. If GitHub API is unreachable,
 // this fallback constant is used. Otherwise worker automatically reads
 // the latest GitHub release tag (cached for 30 minutes).
-const LATEST_APK_VERSION = '0.1.16';
+const LATEST_APK_VERSION = '0.1.17';
 
 const SESSION_COOKIE_NAME = 'voxbeam_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30;
@@ -288,8 +289,6 @@ function sniffClipMime(b: Uint8Array): { mime: string; ext: string } {
 // is 10,000 neurons/day; exhaustion surfaces as reason
 // 'server-unavailable' and the original voice plays (never silent).
 const TRANSLATE_LANGS = ['en','bn','es','hi','ur','ar','fr','de','pt','ru','zh','ja'];
-const WHISPER_MODEL = '@cf/openai/whisper-large-v3-turbo';
-const TRANSLATE_MODEL = '@cf/meta/m2m100-1.2b';
 /** Language catch fallback: script of transcript identifies bn/hi/ur/ar/ru/zh/ja
  *  even when Whisper omits its detected language. Latin scripts stay unknown. */
 /** Code-switching (e.g. Bangla+English mix): dominant script + Latin words
@@ -1387,7 +1386,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
         : payloadType === 'panic'
           ? 600
         : payloadType === 'voice' || payloadType === 'voice:push'
-          ? 300
+          ? 3600
           : payloadType === 'cancel'
             ? 30
             : 60;
@@ -1405,7 +1404,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           : payloadType === 'report'
             ? `report:${dataPayload.reportedId || ''}`
             : payloadType === 'voice' || payloadType === 'voice:push'
-              ? `voice:${dataPayload.senderId || ''}${collapseScope}`
+              ? `voice:${dataPayload.msgId || dataPayload.senderId || ''}`
               : `ring:${dataPayload.senderId || ''}${collapseScope}`;
 
     // Token hygiene: rows not verified in 30+ days are stale devices —
@@ -2730,12 +2729,38 @@ export class VoiceRelayDO extends DurableObject<Env> {
       });
     }
 
+    if ((pathname === '/download/VoiceBeam.apk' || pathname === '/download/VoiceBeam-Windows.exe') && request.method === 'GET') {
+      // Same-origin download: verify the upstream asset is a real binary
+      // and serve it with the right type/name, so no phone ever saves a
+      // webpage instead of the app (Tecno 132kB saved-page case).
+      const isApk = pathname.endsWith('.apk');
+      const upstream = isApk
+        ? 'https://github.com/hossainabirdev/VoiceBeam/releases/latest/download/VoiceBeam.apk'
+        : `https://github.com/hossainabirdev/VoiceBeam/releases/download/windows-v${LATEST_APK_VERSION}/VoiceBeam-Windows.exe`;
+      try {
+        const res = await fetch(upstream, { headers: { 'User-Agent': 'VoiceBeam-Worker' } });
+        const ct = res.headers.get('content-type') || '';
+        if (!res.ok || ct.includes('text/html') || !res.body) {
+          return new Response('Download is being prepared. Please try again in a few minutes.', { status: 502, headers: { 'Cache-Control': 'no-store' } });
+        }
+        return new Response(res.body, {
+          headers: {
+            'Content-Type': isApk ? 'application/vnd.android.package-archive' : 'application/vnd.microsoft.portable-executable',
+            'Content-Disposition': `attachment; filename="${isApk ? 'VoiceBeam.apk' : 'VoiceBeam-Windows.exe'}"`,
+            'Cache-Control': 'no-store',
+            ...(res.headers.get('content-length') ? { 'Content-Length': res.headers.get('content-length') as string } : {}),
+          },
+        });
+      } catch {
+        return new Response('Download is being prepared. Please try again in a few minutes.', { status: 502, headers: { 'Cache-Control': 'no-store' } });
+      }
+    }
+
     if (pathname === '/api/version' && request.method === 'GET') {
       const latestVersion = await this.getLatestApkVersion();
       return Response.json({
         latestVersion,
-        downloadUrl:
-          'https://github.com/hossainabirdev/VoiceBeam/releases/latest/download/VoiceBeam.apk',
+        downloadUrl: '/download/VoiceBeam.apk',
       });
     }
 
@@ -3003,6 +3028,73 @@ export class VoiceRelayDO extends DurableObject<Env> {
     }
 
 
+    // Translate self-test (v25): built-in sample through the live
+    // AI path so Settings can show exactly which step fails —
+    // server, AI binding, m2m100, Whisper reachability — without
+    // sending a real voice. Sample text is built in, never user data.
+    if (pathname === '/api/voice/translate/selftest' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as { targetLang?: string };
+      const targetLang = String(body.targetLang || 'en').toLowerCase();
+      if (!TRANSLATE_LANGS.includes(targetLang)) {
+        return Response.json({ ok: false, reason: 'bad-target', steps: [] }, { status: 400 });
+      }
+      const steps: Array<{ step: string; ok: boolean; detail?: string }> = [];
+      const authAcc = await this.getAuthAccount(request);
+      steps.push({ step: 'server', ok: Boolean(authAcc), detail: authAcc ? 'signed in' : 'not signed in' });
+      if (!authAcc) return Response.json({ ok: false, reason: 'unauthorized', steps }, { status: 401 });
+      if (this.isSuspended(authAcc.user_id)) {
+        return Response.json({ ok: false, reason: 'unauthorized', steps }, { status: 403 });
+      }
+      if (!this.checkRateLimit(`translate-selftest:${authAcc.user_id}`, 30, 60 * 60 * 1000)) {
+        steps.push({ step: 'limit', ok: false, detail: 'self-test limit reached, try later' });
+        return Response.json({ ok: false, reason: 'rate-limited', steps }, { status: 429 });
+      }
+      const ai = this.env.AI;
+      steps.push({ step: 'ai-binding', ok: Boolean(ai), detail: ai ? 'Workers AI connected' : 'AI binding missing' });
+      if (!ai) return Response.json({ ok: false, reason: 'server-unavailable', steps }, { status: 503 });
+      const sample = targetLang === 'bn'
+        ? { text: 'Hello, this is a VoiceBeam translation test.', source: 'en' }
+        : { text: 'আসসালামু আলাইকুম, এটা VoiceBeam অনুবাদ পরীক্ষা।', source: 'bn' };
+      let translatedText = '';
+      try {
+        const tr = (await ai.run(TRANSLATE_MODEL as never, {
+          text: sample.text, source_lang: sample.source, target_lang: targetLang,
+        } as never)) as { translated_text?: string };
+        translatedText = String(tr?.translated_text || '').trim();
+        steps.push({ step: 'ai-translate', ok: Boolean(translatedText), detail: translatedText ? `${sample.source} → ${targetLang}` : 'empty result' });
+      } catch (err) {
+        console.error('translate selftest m2m failed', err);
+        steps.push({ step: 'ai-translate', ok: false, detail: 'AI error — free daily limit may be reached' });
+      }
+      // Whisper reachability: 0.25s of silence as PCM WAV. Empty
+      // text is EXPECTED here; only an error means unreachable.
+      try {
+        const sr = 16000, n = sr / 4;
+        const wav = new Uint8Array(44 + n * 2);
+        const dv = new DataView(wav.buffer);
+        wav.set([0x52,0x49,0x46,0x46], 0); dv.setUint32(4, 36 + n * 2, true);
+        wav.set([0x57,0x41,0x56,0x45,0x66,0x6d,0x74,0x20], 8);
+        dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+        dv.setUint32(24, sr, true); dv.setUint32(28, sr * 2, true);
+        dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+        wav.set([0x64,0x61,0x74,0x61], 36); dv.setUint32(40, n * 2, true);
+        await ai.run(WHISPER_MODEL as never, {
+          audio: bytesToBase64(wav), task: 'transcribe', vad_filter: false,
+          condition_on_previous_text: false,
+        } as never);
+        steps.push({ step: 'ai-listen', ok: true, detail: 'speech AI reachable' });
+      } catch (err) {
+        console.error('translate selftest whisper failed', err);
+        steps.push({ step: 'ai-listen', ok: false, detail: 'speech AI error — free daily limit may be reached' });
+      }
+      const ok = steps.every((x) => x.ok) && Boolean(translatedText);
+      return Response.json({
+        ok, targetLang, sourceLang: sample.source,
+        translatedText: translatedText || undefined, steps,
+        reason: ok ? undefined : 'selftest-failed',
+      }, { status: ok ? 200 : 503 });
+    }
+
     if (pathname === '/api/voice/translate' && request.method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as {
         audioUrl?: string; clipId?: string; targetLang?: string;
@@ -3069,9 +3161,10 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (!this.env.AI) {
         return Response.json({ ok: false, reason: 'server-unavailable' }, { status: 503 });
       }
-      // Cache per clip+target; v24 key suffix invalidates any older
-      // poisoned entry (e.g. Hindi text cached under English).
-      const cacheTarget = `${targetLang}#v24`;
+      // Cache per clip+target, successes ONLY; v25 key suffix
+      // invalidates every older poisoned entry (e.g. Hindi text
+      // cached under English, failures cached as results).
+      const cacheTarget = `${targetLang}#v25`;
       try {
         this.sql.exec(`CREATE TABLE IF NOT EXISTS translate_cache (
           clip_id TEXT NOT NULL, target_lang TEXT NOT NULL,
@@ -3087,102 +3180,33 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (!this.checkRateLimit(rateKey, 240, 60 * 60 * 1000)) {
         return Response.json({ ok: false, reason: 'rate-limited' }, { status: 429 });
       }
-      const directEnglish = targetLang === 'en';
+      // ENSURE ladder (v25): fallback WAV -> primary, VAD on/off,
+      // task=translate -> transcribe+m2m100, m2m100 explicit/auto/
+      // script source — until one rung yields translated text.
+      // Diagnostics name each rung; no transcript text leaves here.
       const ai = this.env.AI;
-      const runWhisper = async (bytes: Uint8Array, vad: boolean) =>
-        (await ai.run(WHISPER_MODEL as never, {
-          audio: bytesToBase64(bytes),
-          task: directEnglish ? 'translate' : 'transcribe',
-          vad_filter: vad,
-          condition_on_previous_text: false,
-        } as never)) as { text?: string; transcription_info?: { language?: string; language_probability?: number }; language?: string };
-      const runM2m = async (text: string, source: string, target: string) => {
-        const tr = (await ai.run(TRANSLATE_MODEL as never, {
-          text: text.slice(0, 2000),
-          ...(source ? { source_lang: source.split('+')[0] } : {}),
-          target_lang: target,
-        } as never)) as { translated_text?: string };
-        return String(tr?.translated_text || '').trim();
-      };
-      try {
-        // Try each candidate; VAD can strip short/quiet speech, so an
-        // empty result retries once with VAD off before giving up.
-        let stt: Awaited<ReturnType<typeof runWhisper>> | null = null;
-        let rawTranscript = '';
-        let aiThrew = false;
-        outer: for (const bytes of usable) {
-          for (const vad of [true, false]) {
-            try {
-              const attempt = await runWhisper(bytes, vad);
-              const text = String(attempt?.text || '').trim();
-              if (text) { stt = attempt; rawTranscript = text; break outer; }
-              stt = attempt;
-            } catch (err) {
-              aiThrew = true;
-              console.error('voice translate whisper attempt failed', err);
-            }
-          }
-        }
-        if (!rawTranscript) {
-          return Response.json({ ok: false, reason: aiThrew ? 'ai-error' : 'no-speech' }, { status: aiThrew ? 503 : 200 });
-        }
-        const cleaned = cleanRepeatedText(rawTranscript);
-        if (!cleaned.text) {
-          return Response.json({ ok: false, reason: 'low-confidence' });
-        }
-        const transcript = cleaned.text;
-        let sourceLang = normalizeWhisperLang(
-          String(stt?.transcription_info?.language || stt?.language || '')
-        );
-        if (!sourceLang) sourceLang = detectScriptLang(transcript);
-        const mixedLang = directEnglish ? '' : detectMixedLang(transcript);
-        if (mixedLang) sourceLang = mixedLang;
-        const langProb = stt?.transcription_info?.language_probability;
-        const scriptAgrees = !!sourceLang && detectScriptLang(transcript) === sourceLang.split('+')[0];
-        if (!directEnglish && (!sourceLang || (typeof langProb === 'number' && langProb < 0.35 && !scriptAgrees))) {
-          return Response.json({ ok: false, reason: 'language-uncertain', sourceLang: sourceLang || undefined });
-        }
-        if (sourceLang && sourceLang === targetLang && !directEnglish) {
-          return Response.json({ ok: false, reason: 'same-language', sourceLang });
-        }
-        let translatedText = '';
-        if (directEnglish) {
-          // Whisper task=translate sometimes returns the SOURCE script
-          // (e.g. Hindi text) instead of English — speaking that with
-          // an English voice is the sudden-Hindi bug. Route it through
-          // m2m100 to real English.
-          const script = detectScriptLang(transcript);
-          if (script && script !== 'en') {
-            sourceLang = script;
-            translatedText = await runM2m(transcript, script, 'en');
-          } else if (sourceLang === 'en') {
-            return Response.json({ ok: false, reason: 'same-language', sourceLang });
-          } else {
-            translatedText = transcript;
-          }
-        } else {
-          translatedText = await runM2m(transcript, sourceLang, targetLang);
-          // Script guard: Hindi/Bangla/etc target must come back in
-          // that script; a Latin echo gets one explicit retry.
-          const wantScript = ['bn','hi','ur','ar','ru','zh','ja'].includes(targetLang);
-          if (wantScript && translatedText && detectScriptLang(translatedText) !== targetLang) {
-            const retry = await runM2m(transcript, sourceLang, targetLang);
-            if (retry && detectScriptLang(retry) === targetLang) translatedText = retry;
-          }
-        }
-        translatedText = cleanRepeatedText(translatedText).text;
-        if (!translatedText) return Response.json({ ok: false, reason: 'empty-translation', sourceLang });
-        try {
-          this.sql.exec(
-            'INSERT OR REPLACE INTO translate_cache (clip_id, target_lang, translated_text, source_lang, created_at) VALUES (?, ?, ?, ?, ?)',
-            clipId, cacheTarget, translatedText, sourceLang || null, Date.now());
-          this.sql.exec('DELETE FROM translate_cache WHERE created_at < ?', Date.now() - 24 * 60 * 60 * 1000);
-        } catch { /* best-effort */ }
-        return Response.json({ ok: true, translatedText, sourceLang: sourceLang || undefined, targetLang });
-      } catch (err) {
-        console.error('voice translate AI failed', err);
-        return Response.json({ ok: false, reason: 'ai-error' }, { status: 503 });
+      const ladder = await runTranslateLadder({
+        candidates: usable,
+        candidateNames: usable.map((_, i) => (fb?.data && i === 0 ? 'fallback' : 'primary')),
+        targetLang,
+        aiRun: (model, input) => ai.run(model as never, input as never) as Promise<unknown>,
+      });
+      if (!ladder.ok || !ladder.translatedText) {
+        const status = ladder.reason === 'ai-error' || ladder.reason === 'timeout' ? 503 : 200;
+        return Response.json(
+          { ok: false, reason: ladder.reason || 'translate-failed', sourceLang: ladder.sourceLang, attempts: ladder.attempts },
+          { status });
       }
+      try {
+        this.sql.exec(
+          'INSERT OR REPLACE INTO translate_cache (clip_id, target_lang, translated_text, source_lang, created_at) VALUES (?, ?, ?, ?, ?)',
+          clipId, cacheTarget, ladder.translatedText, ladder.sourceLang || null, Date.now());
+        this.sql.exec('DELETE FROM translate_cache WHERE created_at < ?', Date.now() - 24 * 60 * 60 * 1000);
+      } catch { /* best-effort */ }
+      return Response.json({
+        ok: true, translatedText: ladder.translatedText,
+        sourceLang: ladder.sourceLang, targetLang, attempts: ladder.attempts,
+      });
     }
 
 

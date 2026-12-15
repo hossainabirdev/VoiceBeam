@@ -661,6 +661,7 @@ class VoicePlaybackForegroundService : Service() {
                     )
                 )
                 .addAction(0, "Stop", stopPi)
+                .setSilent(true)
                 .setOngoing(true)
                 .build()
             val nm = getSystemService(

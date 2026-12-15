@@ -35,7 +35,7 @@ export const WindowsDownloadButton: React.FC = () => {
   return (
     <a
       href={WINDOWS_DOWNLOAD_URL}
-      target="_blank"
+      download
       rel="noreferrer"
       aria-label="Download Windows App"
       title="Download Windows App — stays in the tray, voice plays even with the window closed"

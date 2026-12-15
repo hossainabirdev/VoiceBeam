@@ -18,7 +18,7 @@ const read = (p: string) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 const KT = 'native/android/app/src/main/java/dev/hossainabir/voicebeam';
 
 test('fix1 server STT: Whisper detects source language (Bangla included)', () => {
-  const worker = read('worker/index.ts');
+  const worker = read('worker/index.ts') + read('worker/translateLadder.ts');
   assert.match(worker, /WHISPER_MODEL = '@cf\/openai\/whisper-large-v3-turbo'/);
   assert.match(worker, /TRANSLATE_MODEL = '@cf\/meta\/m2m100-1\.2b'/);
   assert.match(worker, /transcription_info/);

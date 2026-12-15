@@ -17,9 +17,9 @@ test('no duplicate Kotlin imports in any native file (run #32 root cause)', () =
   }
 });
 
-test('version surfaces stay 0.1.16 and size gate present', () => {
-  assert.match(readFileSync(join(root, 'worker/index.ts'), 'utf8'), /LATEST_APK_VERSION = '0\.1\.16'/);
-  assert.match(readFileSync(join(root, 'server.ts'), 'utf8'), /latestVersion: '0\.1\.16'/);
+test('version surfaces stay 0.1.17 and size gate present', () => {
+  assert.match(readFileSync(join(root, 'worker/index.ts'), 'utf8'), /LATEST_APK_VERSION = '0\.1\.17'/);
+  assert.match(readFileSync(join(root, 'server.ts'), 'utf8'), /latestVersion: '0\.1\.17'/);
   assert.match(
     readFileSync(join(root, '.github/workflows/voicebeam-android-apk.yml'), 'utf8'),
     /10485760/

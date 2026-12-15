@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const read=(p:string)=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
-const worker=read('worker/index.ts');
+const worker=read('worker/index.ts')+read('worker/translateLadder.ts');
 const engine=read('native/android/app/src/main/java/dev/hossainabir/voicebeam/VoiceTranslateEngine.kt');
 const plugin=read('native/android/app/src/main/java/dev/hossainabir/voicebeam/VoiceBeamNativePlugin.kt');
 const inbox=read('src/components/ContactInboxPanel.tsx');
@@ -27,8 +27,8 @@ test('v18 closed-app stays, open turns off',()=>{
   assert.match(inbox,/resetSessionTranslatePrefs\(\)/);
   assert.match(engine,/persistedPrefs/);
 });
-test('v18 version 0.1.16',()=>{
-  assert.match(worker,/LATEST_APK_VERSION = '0\.1\.16'/);
+test('v18 version 0.1.17',()=>{
+  assert.match(worker,/LATEST_APK_VERSION = '0\.1\.17'/);
 });
 test('v18 settings globe toggle default off',()=>{
   const vt=read('src/lib/voiceTranslate.ts');
@@ -96,7 +96,7 @@ test('v18 sequential voice queue one by one in order', async () => {
 });
 test('v18 language catch detect badge same uncertain',()=>{
   assert.match(worker,/detectScriptLang/);
-  assert.match(worker,/language-uncertain/);
+  assert.doesNotMatch(worker,/reason: 'language-uncertain'/); // v25 ensure ladder
   assert.match(worker,/language_probability/);
   assert.match(worker,/reason: 'same-language', sourceLang/);
   const vt=read('src/lib/voiceTranslate.ts');

@@ -137,7 +137,8 @@ test('web coordinator + bridge: translate race, original fallback, manual untouc
   const app = read('src/App.tsx');
   assert.match(app, /translateTargetFor\(\s*getSessionTranslatePrefs\(\)/);
   assert.match(app, /nativeTranslateAndSpeak\(msg\.audioUrl, translateTarget\)/);
-  assert.match(app, /TRANSLATE_TIMEOUT_MS/);
+  assert.match(app, /TRANSLATE_TOTAL_TIMEOUT_MS/);
+  assert.match(app, /translateWithEnsureRetry/);
   assert.match(app, /if \(res\.spoken\) finishHeard\(\);\s*else playOriginal\(\);/);
   const bridge = read('src/lib/nativeBridge.ts');
   assert.match(bridge, /setTranslatePrefs\(options: \{ prefs: TranslatePrefs \}\)/);
@@ -158,8 +159,9 @@ test('native engine: server translate, native mirror, hard cap, fallbacks', () =
   assert.match(engine, /server-unavailable/);
   assert.doesNotMatch(engine, /com\.google\.mlkit|SpeechRecognizer|createOnDeviceSpeechRecognizer/);
   const worker = read('worker/index.ts');
-  assert.match(worker, /whisper-large-v3-turbo/);
-  assert.match(worker, /m2m100-1\.2b/);
+  const ladder = read('worker/translateLadder.ts');
+  assert.match(ladder, /whisper-large-v3-turbo/);
+  assert.match(ladder, /m2m100-1\.2b/);
   assert.match(worker, /canUserAccessMessage/);
   assert.match(worker, /verifyClipToken/);
 });
@@ -183,12 +185,12 @@ test('plugin + FGS wiring: clear on load, prefs+preload, spoken/fallback paths',
   assert.match(fgs, /playbackGen\.get\(\) != myGen/); // generation guard
 });
 
-test('apply-native: ML Kit removed (server translate) + version 0.1.16 + README row', () => {
+test('apply-native: ML Kit removed (server translate) + version 0.1.17 + README row', () => {
   const apply = read('scripts/apply-native.mjs');
   assert.doesNotMatch(apply, /implementation 'com\.google\.mlkit:translate:/);
   assert.match(apply, /ML Kit deps removed/);
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.16'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.16'/);
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.17'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.17'/);
   const readme = read('README.md');
   assert.match(readme, /AI voice translate/);
   assert.match(readme, /12 top languages/);

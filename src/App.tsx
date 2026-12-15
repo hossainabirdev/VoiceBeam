@@ -75,7 +75,8 @@ import {
   unregisterNativePushToken,
 } from './lib/nativeBridge';
 import {
-  TRANSLATE_TIMEOUT_MS,
+  TRANSLATE_TOTAL_TIMEOUT_MS,
+  translateWithEnsureRetry,
   getSessionTranslatePrefs,
   translateFailureMessage,
   translateOutcomeBadge,
@@ -85,6 +86,7 @@ import {
 } from './lib/voiceTranslate';
 import {
   checkAllPermissions,
+  hasCompletedInitialPermissions,
   openSystemSettingsForPermission,
   requestPermissionStep,
   type PermissionState,
@@ -256,7 +258,14 @@ export default function App() {
       return false;
     }
   });
-  const [dismissedPushBanner, setDismissedPushBanner] = useState(false);
+  const [dismissedPushBanner, setDismissedPushBanner] = useState(() => {
+    try { return Number(localStorage.getItem('voicebeam_push_banner_dismissed_at') || 0) > Date.now() - 7*24*60*60*1000; } catch { return false; }
+  });
+  const dismissPushBanner = useCallback((action: React.SetStateAction<boolean>) => {
+    const v = typeof action === 'function' ? (action as (p: boolean) => boolean)(true) : action;
+    setDismissedPushBanner(v);
+    if (v) { try { localStorage.setItem('voicebeam_push_banner_dismissed_at', String(Date.now())); } catch {} }
+  }, []);
   // Received Voice Volume 0-100% (default 85). One setting governs every
   // playback path: open app, closed app (synced to native storage), PWA.
   const [receivedVolume, setReceivedVolume] = useState<number>(() => {
@@ -307,6 +316,17 @@ export default function App() {
     return () => window.removeEventListener('voicebeam:update-available', onUpdate);
   }, []);
   const [forceWizardOpen, setForceWizardOpen] = useState(false);
+  const wizardAutoShownForRef = useRef('');
+  useEffect(() => {
+    // First login/install: bring every permission upfront ONCE (skippable),
+    // so users are not hassled later mid-voice. Completed/skipped persists.
+    const uid = authUser?.userId || '';
+    if (!uid || wizardAutoShownForRef.current === uid) return;
+    if (!hasCompletedInitialPermissions(uid)) {
+      wizardAutoShownForRef.current = uid;
+      setForceWizardOpen(true);
+    }
+  }, [authUser?.userId]);
   const [nativeNotifState, setNativeNotifState] = useState<PermissionState>('prompt');
   const [micPermState, setMicPermState] = useState<PermissionState>('prompt');
   const [micPromptKind, setMicPromptKind] = useState<'explain' | 'denied' | null>(null);
@@ -841,10 +861,20 @@ export default function App() {
             settled = true;
             showOutcome({ spoken: false, targetLang: translateTarget, reason: 'timeout' });
             playOriginal();
-          }, TRANSLATE_TIMEOUT_MS);
-          void (isNativeCapacitor()
-            ? nativeTranslateAndSpeak(msg.audioUrl, translateTarget)
-            : webTranslateAndSpeak(msg.audioUrl, translateTarget))
+          }, TRANSLATE_TOTAL_TIMEOUT_MS);
+          // Ensure retry: retryable failures retry with backoff and a
+          // visible "Translating… retrying" badge before original.
+          void translateWithEnsureRetry(
+            () => isNativeCapacitor()
+              ? nativeTranslateAndSpeak(msg.audioUrl, translateTarget)
+              : webTranslateAndSpeak(msg.audioUrl, translateTarget),
+            { onRetry: () => {
+                if (settled) return;
+                setTranslateOutcomes((cur) => ({ ...cur, [msg.id]: {
+                  spoken: false, targetLang: translateTarget, reason: 'translating-retry' } }));
+                setTranslateNotice(`Translating… retrying — @${msg.senderId}`);
+              } }
+          )
             .then((res) => {
               if (settled) return;
               settled = true;
@@ -1075,13 +1105,20 @@ export default function App() {
       );
       if (replayTarget) {
         const outcome = await Promise.race([
-          isNativeCapacitor()
-            ? nativeTranslateAndSpeak(message.audioUrl, replayTarget)
-            : webTranslateAndSpeak(message.audioUrl, replayTarget),
+          translateWithEnsureRetry(
+            () => isNativeCapacitor()
+              ? nativeTranslateAndSpeak(message.audioUrl, replayTarget)
+              : webTranslateAndSpeak(message.audioUrl, replayTarget),
+            { onRetry: () => {
+                setTranslateOutcomes((cur) => ({ ...cur, [message.id]: {
+                  spoken: false, targetLang: replayTarget, reason: 'translating-retry' } }));
+                setTranslateNotice(`Translating… retrying — @${message.senderId}`);
+              } }
+          ),
           new Promise<{ spoken: boolean; reason: string }>((resolve) =>
             window.setTimeout(
               () => resolve({ spoken: false, reason: 'timeout' }),
-              TRANSLATE_TIMEOUT_MS
+              TRANSLATE_TOTAL_TIMEOUT_MS
             )
           ),
         ]).catch(() => ({ spoken: false, reason: 'plugin-error' as string }));
@@ -3923,7 +3960,7 @@ export default function App() {
             pushLoading={pushLoading}
             subscribePush={subscribePush}
             dismissedPushBanner={dismissedPushBanner}
-            setDismissedPushBanner={setDismissedPushBanner}
+            setDismissedPushBanner={dismissPushBanner}
             updateAvailable={updateAvailable}
             setUpdateAvailable={setUpdateAvailable}
             busyReply={busyReply}

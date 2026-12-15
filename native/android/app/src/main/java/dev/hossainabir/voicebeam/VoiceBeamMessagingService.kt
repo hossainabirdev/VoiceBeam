@@ -225,6 +225,7 @@ class VoiceBeamMessagingService : FirebaseMessagingService() {
                 .setOngoing(true)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
+                .setSilent(true)
                 .setContentIntent(pending)
                 .build()
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

@@ -52,7 +52,7 @@ if (fs.existsSync(androidTarget)) {
         fs.writeFileSync(appBuildGradle, lines.join('\n'));
         console.log('Added firebase-messaging 25.0.1 to app/build.gradle.');
       } else {
-        console.log('WARNING: could not find capacitor-android dependency line in app/build.gradle; firebase-messaging NOT added.');
+        throw new Error('firebase-messaging dependency line not found in app/build.gradle');
       }
     } else {
       console.log('firebase-messaging already present in app/build.gradle.');
@@ -84,7 +84,7 @@ if (fs.existsSync(androidTarget)) {
         .replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
       console.log(`Stamped APK version ${versionName} (${versionCode}) from worker LATEST_APK_VERSION.`);
     } else {
-      console.log('WARNING: LATEST_APK_VERSION not found in worker/index.ts; APK version NOT stamped.');
+      throw new Error('LATEST_APK_VERSION not found in worker/index.ts');
     }
     if (!gradle.includes('abiFilters')) {
       gradle = gradle.replace(
@@ -105,6 +105,20 @@ if (fs.existsSync(androidTarget)) {
       );
     }
     fs.writeFileSync(appBuildGradle, gradle);
+  }
+
+  // Pin SDK levels so a Capacitor template update cannot silently
+  // change which phones can install (min 26 = Android 8.0+).
+  const variablesGradle = path.join(androidTarget, 'variables.gradle');
+  if (fs.existsSync(variablesGradle)) {
+    let vars = fs.readFileSync(variablesGradle, 'utf8');
+    vars = vars
+      .replace(/minSdkVersion\s*=\s*\d+/, 'minSdkVersion = 26')
+      .replace(/compileSdkVersion\s*=\s*\d+/, 'compileSdkVersion = 37')
+      .replace(/targetSdkVersion\s*=\s*\d+/, 'targetSdkVersion = 37');
+    fs.writeFileSync(variablesGradle, vars);
+    if (!/minSdkVersion\s*=\s*26/.test(vars)) throw new Error('minSdk pin failed');
+    console.log('Pinned SDK levels: min 26, compile/target 37.');
   }
 
   // Release build: signing from environment (CI secrets) + R8 minify.
@@ -150,7 +164,7 @@ if (fs.existsSync(androidTarget)) {
         fs.writeFileSync(appBuildGradle, gradle);
         console.log('Injected release signing + R8 config into app/build.gradle.');
       } else {
-        console.log('WARNING: dependencies block not found; release signing NOT injected.');
+        throw new Error('dependencies block not found; release signing NOT injected');
       }
     }
   }

@@ -9,7 +9,7 @@ const read = (p: string) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 const KT = 'native/android/app/src/main/java/dev/hossainabir/voicebeam';
 
 test('v16 server translate endpoint: auth, access, rate limit, AI models', () => {
-  const worker = read('worker/index.ts');
+  const worker = read('worker/index.ts') + read('worker/translateLadder.ts');
   assert.match(worker, /pathname === '\/api\/voice\/translate'/);
   assert.match(worker, /@cf\/openai\/whisper-large-v3-turbo/);
   assert.match(worker, /@cf\/meta\/m2m100-1\.2b/);
@@ -42,7 +42,7 @@ test('v16 failure reasons are user-visible, original plays', () => {
   assert.match(translateFailureMessage('same-language', 'bn', 'bn'), /already in বাংলা/);
 });
 
-test('v16 version 0.1.16 surfaces', () => {
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.16'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.16'/);
+test('v16 version 0.1.17 surfaces', () => {
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.17'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.17'/);
 });
