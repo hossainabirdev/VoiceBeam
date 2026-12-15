@@ -418,6 +418,7 @@ const FAILURE_MESSAGES: Record<string, string> = {
   'same-language': 'already in your language',
   'language-uncertain': 'spoken language could not be caught surely',
   'server-unavailable': 'translation server unavailable (free daily limit may be reached)',
+  'ai-error': 'translation AI could not process this voice, try again',
   'rate-limited': 'translation limit reached for now',
   unauthorized: 'translation not authorized for this clip',
   'clip-not-found': 'voice clip no longer available',
@@ -469,6 +470,7 @@ export function translateOutcomeBadge(outcome: TranslateOutcome): string {
     'no-speech': 'speech not clear',
     'low-confidence': 'speech not clear',
     'server-unavailable': 'server busy',
+    'ai-error': 'AI busy, try again',
     timeout: 'took too long',
     'tts-failed': 'could not speak it',
     'tts-voice-missing': 'no voice for this language',
@@ -480,6 +482,16 @@ export function translateOutcomeBadge(outcome: TranslateOutcome): string {
 
 /* ── Session-only active state (memory; dies with the app) ────────── */
 let sessionPrefs: TranslatePrefs = {};
+let sessionResetClaimed = false;
+/** True only on the FIRST inbox mount of this app load. Auto-off on
+ *  app open stays, but a panel remount (pane switch / wizard) inside
+ *  the same session must NOT wipe a language the user just picked —
+ *  that made translate silently never happen (14 Dec v24). */
+export function claimTranslateSessionReset(): boolean {
+  if (sessionResetClaimed) return false;
+  sessionResetClaimed = true;
+  return true;
+}
 
 export function getSessionTranslatePrefs(): TranslatePrefs {
   return sessionPrefs;

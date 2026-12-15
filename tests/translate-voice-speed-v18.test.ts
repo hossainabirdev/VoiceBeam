@@ -106,5 +106,5 @@ test('v18 language catch detect badge same uncertain',()=>{
 test('v18 code-switching mixed language',()=>{
   assert.match(worker,/detectMixedLang/);
   assert.match(worker,/\+en`/);
-  assert.match(worker,/source_lang: sourceLang\.split\('\+'\)\[0\]/);
+  assert.match(worker,/source_lang: source\.split\('\+'\)\[0\]/);
 });

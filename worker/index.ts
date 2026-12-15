@@ -309,6 +309,16 @@ function detectScriptLang(text: string): string {
   for (const [re, lang] of ranges) if (re.test(text)) return lang;
   return '';
 }
+const WHISPER_LANG_NAMES: Record<string, string> = {
+  english: 'en', bengali: 'bn', bangla: 'bn', spanish: 'es', hindi: 'hi',
+  urdu: 'ur', arabic: 'ar', french: 'fr', german: 'de', portuguese: 'pt',
+  russian: 'ru', chinese: 'zh', japanese: 'ja',
+};
+function normalizeWhisperLang(raw: string): string {
+  const v = raw.trim().toLowerCase().split('-')[0];
+  if (TRANSLATE_LANGS.includes(v)) return v;
+  return WHISPER_LANG_NAMES[v] || '';
+}
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   const CHUNK = 0x8000;
@@ -3039,18 +3049,29 @@ export class VoiceRelayDO extends DurableObject<Env> {
         .exec<{ data: ArrayBuffer }>('SELECT data FROM audio_clips WHERE id = ?', clipId)
         .toArray()[0];
       if (!clip?.data) return Response.json({ ok: false, reason: 'clip-not-found' }, { status: 404 });
-      let clipBytes: Uint8Array = new Uint8Array(clip.data);
-      if (clipBytes.length > 10 * 1024 * 1024) {
+      // AI input candidates (v24 root fix): the loudness-normalized
+      // fallback copy transcoded to PCM WAV FIRST — Whisper decodes
+      // PCM WAV reliably, while the primary WebM/Opus or M4A clip
+      // often came back empty/error, so original played every time.
+      // Primary stays as second candidate; both are the same voice.
+      const toPcm = (raw: Uint8Array): Uint8Array =>
+        isAdpcmWavBytes(raw) ? transcodeAdpcmToPcmWav(raw) || raw : raw;
+      const candidates: Uint8Array[] = [];
+      const fb = this.sql
+        .exec<{ data: ArrayBuffer }>('SELECT data FROM audio_clips WHERE id = ?', `${clipId}__fb`)
+        .toArray()[0];
+      if (fb?.data) candidates.push(toPcm(new Uint8Array(fb.data)));
+      candidates.push(toPcm(new Uint8Array(clip.data)));
+      const usable = candidates.filter((b) => b.length >= 44 && b.length <= 10 * 1024 * 1024);
+      if (!usable.length) {
         return Response.json({ ok: false, reason: 'too-long' }, { status: 413 });
-      }
-      if (isAdpcmWavBytes(clipBytes)) {
-        const pcm = transcodeAdpcmToPcmWav(clipBytes);
-        if (pcm) clipBytes = pcm;
       }
       if (!this.env.AI) {
         return Response.json({ ok: false, reason: 'server-unavailable' }, { status: 503 });
       }
-      // Cache: replaying the same clip+target is instant and free.
+      // Cache per clip+target; v24 key suffix invalidates any older
+      // poisoned entry (e.g. Hindi text cached under English).
+      const cacheTarget = `${targetLang}#v24`;
       try {
         this.sql.exec(`CREATE TABLE IF NOT EXISTS translate_cache (
           clip_id TEXT NOT NULL, target_lang TEXT NOT NULL,
@@ -3058,7 +3079,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           created_at INTEGER NOT NULL, PRIMARY KEY (clip_id, target_lang))`);
         const hit = this.sql.exec<{ translated_text: string; source_lang: string | null }>(
           'SELECT translated_text, source_lang FROM translate_cache WHERE clip_id = ? AND target_lang = ?',
-          clipId, targetLang).toArray()[0];
+          clipId, cacheTarget).toArray()[0];
         if (hit?.translated_text) {
           return Response.json({ ok: true, translatedText: hit.translated_text, sourceLang: hit.source_lang || undefined, targetLang, cached: true });
         }
@@ -3066,63 +3087,104 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (!this.checkRateLimit(rateKey, 240, 60 * 60 * 1000)) {
         return Response.json({ ok: false, reason: 'rate-limited' }, { status: 429 });
       }
-      try {
-        // English target: Whisper task=translate gives English directly
-        // in ONE model pass — faster and more accurate than STT+m2m100.
-        const directEnglish = targetLang === 'en';
-        const stt = (await this.env.AI.run(WHISPER_MODEL as never, {
-          audio: bytesToBase64(clipBytes),
+      const directEnglish = targetLang === 'en';
+      const ai = this.env.AI;
+      const runWhisper = async (bytes: Uint8Array, vad: boolean) =>
+        (await ai.run(WHISPER_MODEL as never, {
+          audio: bytesToBase64(bytes),
           task: directEnglish ? 'translate' : 'transcribe',
-          vad_filter: true,
+          vad_filter: vad,
           condition_on_previous_text: false,
         } as never)) as { text?: string; transcription_info?: { language?: string; language_probability?: number }; language?: string };
-        const rawTranscript = String(stt?.text || '').trim();
-        if (!rawTranscript) return Response.json({ ok: false, reason: 'no-speech' });
+      const runM2m = async (text: string, source: string, target: string) => {
+        const tr = (await ai.run(TRANSLATE_MODEL as never, {
+          text: text.slice(0, 2000),
+          ...(source ? { source_lang: source.split('+')[0] } : {}),
+          target_lang: target,
+        } as never)) as { translated_text?: string };
+        return String(tr?.translated_text || '').trim();
+      };
+      try {
+        // Try each candidate; VAD can strip short/quiet speech, so an
+        // empty result retries once with VAD off before giving up.
+        let stt: Awaited<ReturnType<typeof runWhisper>> | null = null;
+        let rawTranscript = '';
+        let aiThrew = false;
+        outer: for (const bytes of usable) {
+          for (const vad of [true, false]) {
+            try {
+              const attempt = await runWhisper(bytes, vad);
+              const text = String(attempt?.text || '').trim();
+              if (text) { stt = attempt; rawTranscript = text; break outer; }
+              stt = attempt;
+            } catch (err) {
+              aiThrew = true;
+              console.error('voice translate whisper attempt failed', err);
+            }
+          }
+        }
+        if (!rawTranscript) {
+          return Response.json({ ok: false, reason: aiThrew ? 'ai-error' : 'no-speech' }, { status: aiThrew ? 503 : 200 });
+        }
         const cleaned = cleanRepeatedText(rawTranscript);
         if (!cleaned.text) {
           return Response.json({ ok: false, reason: 'low-confidence' });
         }
         const transcript = cleaned.text;
-        let sourceLang = String(stt?.transcription_info?.language || stt?.language || '')
-          .toLowerCase().split('-')[0];
-        if (!TRANSLATE_LANGS.includes(sourceLang)) sourceLang = '';
-        if (!sourceLang && !directEnglish) sourceLang = detectScriptLang(transcript);
+        let sourceLang = normalizeWhisperLang(
+          String(stt?.transcription_info?.language || stt?.language || '')
+        );
+        if (!sourceLang) sourceLang = detectScriptLang(transcript);
         const mixedLang = directEnglish ? '' : detectMixedLang(transcript);
         if (mixedLang) sourceLang = mixedLang;
         const langProb = stt?.transcription_info?.language_probability;
         const scriptAgrees = !!sourceLang && detectScriptLang(transcript) === sourceLang.split('+')[0];
         if (!directEnglish && (!sourceLang || (typeof langProb === 'number' && langProb < 0.35 && !scriptAgrees))) {
-          // Language catch uncertain: original voice + visible reason.
           return Response.json({ ok: false, reason: 'language-uncertain', sourceLang: sourceLang || undefined });
         }
-        if (sourceLang && sourceLang === targetLang) {
+        if (sourceLang && sourceLang === targetLang && !directEnglish) {
           return Response.json({ ok: false, reason: 'same-language', sourceLang });
         }
         let translatedText = '';
         if (directEnglish) {
-          translatedText = transcript;
+          // Whisper task=translate sometimes returns the SOURCE script
+          // (e.g. Hindi text) instead of English — speaking that with
+          // an English voice is the sudden-Hindi bug. Route it through
+          // m2m100 to real English.
+          const script = detectScriptLang(transcript);
+          if (script && script !== 'en') {
+            sourceLang = script;
+            translatedText = await runM2m(transcript, script, 'en');
+          } else if (sourceLang === 'en') {
+            return Response.json({ ok: false, reason: 'same-language', sourceLang });
+          } else {
+            translatedText = transcript;
+          }
         } else {
-          const tr = (await this.env.AI.run(TRANSLATE_MODEL as never, {
-            text: transcript.slice(0, 2000),
-            ...(sourceLang ? { source_lang: sourceLang.split('+')[0] } : {}),
-            target_lang: targetLang,
-          } as never)) as { translated_text?: string };
-          translatedText = String(tr?.translated_text || '').trim();
+          translatedText = await runM2m(transcript, sourceLang, targetLang);
+          // Script guard: Hindi/Bangla/etc target must come back in
+          // that script; a Latin echo gets one explicit retry.
+          const wantScript = ['bn','hi','ur','ar','ru','zh','ja'].includes(targetLang);
+          if (wantScript && translatedText && detectScriptLang(translatedText) !== targetLang) {
+            const retry = await runM2m(transcript, sourceLang, targetLang);
+            if (retry && detectScriptLang(retry) === targetLang) translatedText = retry;
+          }
         }
         translatedText = cleanRepeatedText(translatedText).text;
         if (!translatedText) return Response.json({ ok: false, reason: 'empty-translation', sourceLang });
         try {
           this.sql.exec(
             'INSERT OR REPLACE INTO translate_cache (clip_id, target_lang, translated_text, source_lang, created_at) VALUES (?, ?, ?, ?, ?)',
-            clipId, targetLang, translatedText, sourceLang || null, Date.now());
+            clipId, cacheTarget, translatedText, sourceLang || null, Date.now());
           this.sql.exec('DELETE FROM translate_cache WHERE created_at < ?', Date.now() - 24 * 60 * 60 * 1000);
         } catch { /* best-effort */ }
         return Response.json({ ok: true, translatedText, sourceLang: sourceLang || undefined, targetLang });
       } catch (err) {
         console.error('voice translate AI failed', err);
-        return Response.json({ ok: false, reason: 'server-unavailable' }, { status: 503 });
+        return Response.json({ ok: false, reason: 'ai-error' }, { status: 503 });
       }
     }
+
 
     // Authenticated routes below
     const account = await this.getAuthAccount(request);

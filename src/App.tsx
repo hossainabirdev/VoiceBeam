@@ -1064,6 +1064,61 @@ export default function App() {
       setPlayingId(message.id);
       setPlayProgress(0);
       await voiceEngine.unlockContext();
+      // Manual replay honours the globe choice too (v24): tapping a
+      // clip with translate ON speaks the translation; failure shows
+      // the reason and plays the original. Heard/delete semantics
+      // below are identical either way.
+      const replayTarget = translateTargetFor(
+        getSessionTranslatePrefs(),
+        message,
+        authUserRef.current?.userId
+      );
+      if (replayTarget) {
+        const outcome = await Promise.race([
+          isNativeCapacitor()
+            ? nativeTranslateAndSpeak(message.audioUrl, replayTarget)
+            : webTranslateAndSpeak(message.audioUrl, replayTarget),
+          new Promise<{ spoken: boolean; reason: string }>((resolve) =>
+            window.setTimeout(
+              () => resolve({ spoken: false, reason: 'timeout' }),
+              TRANSLATE_TIMEOUT_MS
+            )
+          ),
+        ]).catch(() => ({ spoken: false, reason: 'plugin-error' as string }));
+        const fullOutcome: TranslateOutcome = {
+          spoken: outcome.spoken,
+          sourceLang: 'sourceLang' in outcome ? outcome.sourceLang : undefined,
+          targetLang: replayTarget,
+          reason: outcome.spoken ? undefined : outcome.reason,
+        };
+        setTranslateOutcomes((cur) => ({ ...cur, [message.id]: fullOutcome }));
+        setTranslateNotice(
+          fullOutcome.spoken
+            ? `${translateOutcomeBadge(fullOutcome)} — @${message.senderId}`
+            : translateFailureMessage(
+                fullOutcome.reason,
+                fullOutcome.sourceLang,
+                fullOutcome.targetLang
+              )
+        );
+        window.setTimeout(() => setTranslateNotice(null), 9000);
+        if (outcome.spoken) {
+          setPlayingId((curr) => (curr === message.id ? null : curr));
+          setPlayProgress(0);
+          markPlayedId(message.id);
+          if (message.heardAt) finalizeHeardDirectClip(message);
+          else deleteHeardDirectClip(message);
+          if (
+            clearAfter &&
+            autoClearRef.current &&
+            canAutoClearAfterPlay(authUserRef.current?.userId, message)
+          ) {
+            markClipCleared(message.id);
+          }
+          trafficRef.current?.completeClip(message.id);
+          return;
+        }
+      }
       await voiceEngine.playAudioUrl(
         message.audioUrl,
         (prog) => setPlayProgress((prev) => { const q = Math.round(prog * 28) / 28; return q === prev ? prev : q; }),
