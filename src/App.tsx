@@ -2756,13 +2756,16 @@ export default function App() {
       let usingMediaRecorder = false;
       if ((currentMode === 'note' || currentMode === 'ptt') && voiceMime && typeof MediaRecorder !== 'undefined') {
         try {
-          // Hold Speak loudness fix: this path used to record the RAW
-          // mic stream with browser AGC off and no sentGain/normalize,
-          // so quiet clips shipped quiet. Route Hold Speak through a
-          // fixed makeup gain + limiter into the recorder (Opus
-          // quality preserved, peaks limited — no clipping crackle).
+          // Hold Speak + Voice Rec loudness: this path used to record
+          // the RAW mic stream with browser AGC off and no
+          // sentGain/normalize, so quiet clips shipped quiet. Hold
+          // Speak got makeup gain first; Voice Rec ('note') was left
+          // raw at 1x and sounded low next to Hold Speak (15 Dec
+          // 2026). BOTH clip modes now route through the same fixed
+          // makeup gain (2.2x, +6.8 dB) + limiter into the recorder
+          // (Opus quality preserved, peaks limited — no clipping).
           let recorderStream = stream;
-          if (currentMode === 'ptt') {
+          {
             try {
               const makeup = ctx.createGain();
               makeup.gain.value = HOLD_SPEAK_CAPTURE_GAIN;

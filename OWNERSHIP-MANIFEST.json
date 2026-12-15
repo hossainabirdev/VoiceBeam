@@ -10,7 +10,7 @@
   "algorithm": "SHA-256",
   "files": {
     ".env.example": "e7ce604980994681d701633c7d99bb52b113004b11678b8409d6489150014f48",
-    ".github/workflows/voicebeam-android-apk.yml": "77b506493a309322d90fc365464d779326c1b48895635130f9b938b1fe4d3368",
+    ".github/workflows/voicebeam-android-apk.yml": "0a33d29cf6551ab4fe2ad2f719992d89cafca565f8eed4c2695d6ade915acce8",
     ".github/workflows/voicebeam-windows-tray.yml": "09abe1b8821d5978e13e0d5683f209cdfba7239af9ae969a39fe0184a133ad4c",
     ".gitignore": "386e2d1003f664c85cabae8bc115932fe5f7e9beebd6acb623f2ed5409f10ab1",
     "AGENTS.md": "fd467f79657978a9486858e193ccc9002a65bcbf941d813f472fdda9c687e956",
@@ -79,7 +79,7 @@
     "scripts/apply-native.mjs": "4d7fb6089ca53b47333cf49b9b896a9d402f9379cab559e45827fc7448ea0e8a",
     "scripts/apply-watermark.mjs": "6b131c9b6cc8f17210b50455ad6592a2c64150d8b8f5e6fb51e1555e761635f1",
     "server.ts": "2e77b2f7450197c994ab984b4457d0fd48149a3ed2823fd92c747b4c7269a54f",
-    "src/App.tsx": "df1afe23d3a9253f45b79ef95dae825ee99fcb5f1c6f732d5b88fbb28aa67df2",
+    "src/App.tsx": "9b902b37e2aff292c11873f5590f8df9c30d3f952f862723be44c094fe9c3592",
     "src/components/AcousticVisuals.tsx": "0e1fcc8afadd26de5ac290199e31e3617d05f0eb0b6d55ad162cc2c5f56e1f83",
     "src/components/ApkDownloadButton.tsx": "a3ea257d0cffbffb0059d5156f1a1b98e26b8c85d079b5b0559b9cfb89fbc82a",
     "src/components/AppHeader.tsx": "7cca45dc995af73d603a44de862660a113f7bd1e929969c3e8f01930813e6caf",
@@ -169,6 +169,7 @@
     "tests/two-stage-heard.test.ts": "66644dc0fd9b1ec10520c5abb29a6403bfdae7c9edee3be9e87ca1c58ac7f02d",
     "tests/version.test.ts": "e8ea3ac5b550d61c91628c279070e95ac4c1b7c774a553b7c291eaa47ef7bad7",
     "tests/voice-core.test.ts": "b6d1d5ae84502d9a3d1abcce1bd5c091ef29343828aba9eaf706db9492bb786c",
+    "tests/voice-rec-volume-v28.test.ts": "1d60fd15c608cbd30bc18bd7ba7830236a45da1093520eee7c73e4296d20d75d",
     "tests/voice-translate-v11.test.ts": "eab5ac4ffa11f18db62a9b04719ebc9cde635bd9227c1b737aa0d912f1dc6707",
     "tests/voice-translate-v12.test.ts": "e533494b665e811feec182532868f8bcc1c468b4777dfda20ec79fabbc42a34d",
     "tests/voicebeam-upgrade.test.ts": "53eedf6e25311ad01399033aa89a3b7512206bf0ec9fa73c2158b9fff9451b26",
@@ -194,8 +195,8 @@
     "wrangler.jsonc": "d481492c45730dfcb5b3251f2aef780146d36420c96ef97e003879931b3fdc76"
   },
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
-  "signature": "9070TyR3F/LZyeuyuePww0EM8lVnu2uJIVQ40m3fL5gjUfLqDoab7MJrP8B+0T5aO8LvUdT4hKqkoD34PXjODA==",
+  "signature": "b4sHef1ZslYF1fOAFfbHlcf4pvqegE3uONtY86ZJmKTAMSHTm9qXHOEUDQMTMBmwWHZHraI0TkXbNE/XT2JsAw==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-15T09:14:42.653Z",
-  "signedAt": "2026-12-15T09:14:50.866Z"
+  "generatedAt": "2026-12-15T12:39:26.311Z",
+  "signedAt": "2026-12-15T12:39:33.322Z"
 }
