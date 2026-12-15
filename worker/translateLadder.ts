@@ -24,8 +24,11 @@
  * back wrong-meaning or original, while English source worked).
  * Fast path = one Whisper transcribe (language hint on retry) +
  * one Gemma 4 text translation; m2m100 is fallback only, with an
- * English pivot for weak non-English pairs. Hard ~8s deadline:
- * the client plays the original once instead of waiting 10-25s.
+ * English pivot for weak non-English pairs. v31: Gemma and
+ * m2m100 RACE in parallel (first good result wins) under a
+ * generous deadline scaled by clip length — no hard barrier:
+ * late delivery beats never, and the proven English-source
+ * m2m100 path never waits behind slow Gemma again.
  * Diagnostics carry step names + ok/reason only — never transcript
  * text — so the client badge can name the failure safely.
  */
@@ -34,7 +37,14 @@ export const WHISPER_MODEL = '@cf/openai/whisper-large-v3-turbo';
 export const TRANSLATE_MODEL = '@cf/meta/m2m100-1.2b';
 /** Verified in Cloudflare Workers AI docs 15 Dec 2026. */
 export const GEMMA_MODEL = '@cf/google/gemma-4-26b-a4b-it';
-export const TRANSLATE_DEADLINE_MS = 8000;
+export const TRANSLATE_DEADLINE_MS = 20000;
+/** Deadline scaled by clip length: short clip 20s, 30s clip 35s,
+ *  cap 45s. A clip that would succeed at 10-20s is never failed
+ *  by the clock (v30's 8s barrier caused 'took too long'). */
+export function translateDeadlineMs(clipSeconds = 0): number {
+  const sec = Number.isFinite(clipSeconds) ? Math.max(0, clipSeconds) : 0;
+  return Math.min(45000, Math.max(TRANSLATE_DEADLINE_MS, 14000 + sec * 700));
+}
 
 export interface TranslateAttemptDiag {
   step: string;
@@ -177,6 +187,7 @@ export async function gemmaTranslate(
           'You are a speech translator. Translate the user text faithfully. ' +
           'Preserve names, numbers, dates, negation and intent exactly. ' +
           'Casual, regional or mixed-language speech must keep its real meaning. ' +
+          'Preserve emotion punctuation exactly: exclamation, question marks and ellipsis stay where the speaker put them. ' +
           'Reply with ONLY the translation, no quotes, no explanation.',
       },
       {
@@ -204,6 +215,7 @@ export async function runTranslateLadder(opts: {
   targetLang: string;
   aiRun: AiRun;
   deadlineMs?: number;
+  clipSeconds?: number;
   perCallMs?: number;
   now?: () => number;
 }): Promise<LadderResult> {
@@ -211,7 +223,7 @@ export async function runTranslateLadder(opts: {
   const names = opts.candidateNames || candidates.map((_, i) => (i === 0 ? 'fallback' : 'primary'));
   const now = opts.now || (() => Date.now());
   const started = now();
-  const deadlineMs = opts.deadlineMs ?? TRANSLATE_DEADLINE_MS;
+  const deadlineMs = opts.deadlineMs ?? translateDeadlineMs(opts.clipSeconds);
   const attempts: TranslateAttemptDiag[] = [];
   let aiThrew = false;
   let lastReason = 'no-speech';
@@ -250,7 +262,7 @@ export async function runTranslateLadder(opts: {
 
   const runM2m = async (text: string, source: string, target: string): Promise<string> => {
     const step = `m2m100:${source || 'auto'}->${target}`;
-    const tr = await timed(step, 2500, async () =>
+    const tr = await timed(step, 8000, async () =>
       (await aiRun(TRANSLATE_MODEL, {
         text: text.slice(0, 2000),
         ...(source ? { source_lang: source.split('+')[0] } : {}),
@@ -262,28 +274,71 @@ export async function runTranslateLadder(opts: {
     return out;
   };
 
-  /** Gemma primary -> m2m100 direct -> English pivot (weak pairs). */
+  /** v31 parallel race: Gemma vs m2m100 direct vs English pivot.
+   *  First VALID result wins; English-source m2m100 (the proven
+   *  fast path) never waits behind Gemma. Losers are abandoned,
+   *  never played. All fail -> empty, caller names the reason. */
   const translateText = async (transcript: string, sourceLang: string): Promise<string> => {
-    const step = `gemma:${sourceLang || 'auto'}->${targetLang}`;
-    const gemma = await timed(step, 3500, () =>
-      gemmaTranslate(aiRun, transcript, sourceLang, targetLang));
-    if (gemma && validOutput(gemma, transcript)) {
-      attempts.push({ step, ok: true });
-      return gemma;
-    }
-    if (gemma !== null) attempts.push({ step, ok: false, reason: gemma ? 'wrong-script' : 'empty' });
-    const direct = await runM2m(transcript, sourceLang, targetLang);
-    if (validOutput(direct, transcript)) return direct;
-    // Weak pair (neither side English): pivot through English,
-    // both legs are m2m100's strongest directions.
-    if (sourceLang && sourceLang !== 'en' && targetLang !== 'en' && remaining() > 1500) {
-      const english = await runM2m(transcript, sourceLang, 'en');
-      if (english && !detectScriptLang(english)) {
-        const pivoted = await runM2m(english, 'en', targetLang);
-        if (validOutput(pivoted, transcript)) return pivoted;
+    const racers: Array<Promise<string>> = [];
+    const gemmaStep = `gemma:${sourceLang || 'auto'}->${targetLang}`;
+    racers.push((async () => {
+      const out = await timed(gemmaStep, 15000, () =>
+        gemmaTranslate(aiRun, transcript, sourceLang, targetLang));
+      if (out && validOutput(out, transcript)) {
+        attempts.push({ step: gemmaStep, ok: true });
+        return out;
       }
+      if (out !== null) attempts.push({ step: gemmaStep, ok: false, reason: out ? 'wrong-script' : 'empty' });
+      return '';
+    })());
+    racers.push((async () => {
+      const out = await runM2m(transcript, sourceLang, targetLang);
+      return validOutput(out, transcript) ? out : '';
+    })());
+    if (sourceLang && sourceLang !== 'en' && targetLang !== 'en') {
+      racers.push((async () => {
+        const english = await runM2m(transcript, sourceLang, 'en');
+        if (!english || detectScriptLang(english)) return '';
+        const pivoted = await runM2m(english, 'en', targetLang);
+        return validOutput(pivoted, transcript) ? pivoted : '';
+      })());
     }
-    return '';
+    // Quality rule (v31): English source -> first good result
+    // wins (m2m100 proven fast path). Non-English source ->
+    // Gemma quality preferred: an m2m100/pivot result is held
+    // until Gemma settles or a generous 12s quality window
+    // passes, whichever first. Speed never buys wrong meaning.
+    const preferGemma = Boolean(sourceLang) && sourceLang !== 'en';
+    return new Promise<string>((resolve) => {
+      let pending = racers.length;
+      let done = false;
+      let gemmaSettled = false;
+      let held = '';
+      const finish = (out: string) => {
+        if (!done) { done = true; resolve(out); }
+      };
+      const qualityTimer = preferGemma
+        ? setTimeout(() => { if (held) finish(held); }, 12000)
+        : null;
+      racers.forEach((r, idx) => {
+        void r.then((out) => {
+          if (done) return;
+          if (idx === 0) {
+            gemmaSettled = true;
+            if (qualityTimer) clearTimeout(qualityTimer);
+            if (out) { finish(out); return; }
+            if (held) { finish(held); return; }
+          } else if (out) {
+            if (!preferGemma || gemmaSettled) { finish(out); return; }
+            if (!held) held = out;
+          }
+          if (--pending === 0) finish(held);
+        }).catch(() => {
+          if (idx === 0) gemmaSettled = true;
+          if (!done && --pending === 0) finish(held);
+        });
+      });
+    });
   };
 
   interface Plan { idx: number; vad: boolean; hint?: string }
@@ -296,7 +351,7 @@ export async function runTranslateLadder(opts: {
     const plan = plans[p];
     if (plan.idx >= candidates.length) continue;
     const step = `whisper:${names[plan.idx]}:transcribe:vad-${plan.vad ? 'on' : 'off'}${plan.hint ? `:hint-${plan.hint}` : ''}`;
-    const stt = await timed(step, 5000, async () =>
+    const stt = await timed(step, 15000, async () =>
       (await aiRun(WHISPER_MODEL, {
         audio: bytesToBase64(candidates[plan.idx]),
         task: 'transcribe',
@@ -306,7 +361,7 @@ export async function runTranslateLadder(opts: {
       })) as WhisperOut);
     if (!stt) {
       // Real failure only: one rescue attempt, VAD off, other copy.
-      if (p === 0 && remaining() > 3000) {
+      if (p === 0 && remaining() > 6000) {
         plans.push({ idx: candidates.length > 1 ? 1 : 0, vad: false });
       }
       continue;
@@ -314,7 +369,7 @@ export async function runTranslateLadder(opts: {
     const raw = String(stt.text || '').trim();
     if (!raw) {
       attempts.push({ step, ok: false, reason: 'empty' });
-      if (p === 0 && remaining() > 3000) {
+      if (p === 0 && remaining() > 6000) {
         plans.push({ idx: candidates.length > 1 ? 1 : 0, vad: false });
       }
       continue;
@@ -340,7 +395,7 @@ export async function runTranslateLadder(opts: {
     // Low-confidence detection with a script hint available: one
     // hinted re-transcribe beats translating a garbled transcript.
     const lowConf = typeof langProb === 'number' && langProb < 0.5;
-    if (p === 0 && lowConf && script && script !== 'en' && remaining() > 4500) {
+    if (p === 0 && lowConf && script && script !== 'en' && remaining() > 9000) {
       plans.push({ idx: plan.idx, vad: false, hint: script });
       continue;
     }

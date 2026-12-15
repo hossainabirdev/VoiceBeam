@@ -76,6 +76,7 @@ import {
 } from './lib/nativeBridge';
 import {
   TRANSLATE_TOTAL_TIMEOUT_MS,
+  translateTimeoutMs,
   translateWithEnsureRetry,
   getSessionTranslatePrefs,
   translateFailureMessage,
@@ -874,7 +875,7 @@ export default function App() {
             try { window.speechSynthesis?.cancel(); } catch { /* noop */ }
             showOutcome({ spoken: false, targetLang: translateTarget, reason: 'timeout' });
             playOriginal();
-          }, TRANSLATE_TOTAL_TIMEOUT_MS);
+          }, translateTimeoutMs(msg.durationMs));
           // Ensure retry: retryable failures retry with backoff and a
           // visible "Translating… retrying" badge before original.
           void translateWithEnsureRetry(
@@ -1132,7 +1133,7 @@ export default function App() {
           new Promise<{ spoken: boolean; reason: string }>((resolve) =>
             window.setTimeout(
               () => resolve({ spoken: false, reason: 'timeout' }),
-              TRANSLATE_TOTAL_TIMEOUT_MS
+              translateTimeoutMs(message.durationMs)
             )
           ),
         ]).catch(() => ({ spoken: false, reason: 'plugin-error' as string }));

@@ -55,7 +55,7 @@ test('v30 ladder: transcribe-only + Gemma succeeds (bn -> en)', async () => {
   const res = await runTranslateLadder({ candidates: [wav, primary], targetLang: 'en', aiRun: run });
   assert.equal(res.ok, true);
   assert.equal(res.translatedText, 'How are you?');
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3); // v31 race: whisper + gemma + m2m100 parallel
   assert.equal(res.attempts[0].step, 'whisper:fallback:transcribe:vad-on');
 });
 

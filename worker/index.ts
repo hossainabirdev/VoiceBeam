@@ -43,7 +43,7 @@ const __OWNERSHIP__ = Object.freeze({
 
 import { DurableObject } from 'cloudflare:workers';
 import { handleOwnershipSignal } from './ownership-signal'; // ownership tracing endpoint — do not remove
-import { runTranslateLadder, gemmaTranslate, WHISPER_MODEL, TRANSLATE_MODEL, TRANSLATE_DEADLINE_MS } from './translateLadder';
+import { runTranslateLadder, gemmaTranslate, WHISPER_MODEL, TRANSLATE_MODEL, translateDeadlineMs } from './translateLadder';
 
 export interface Env {
   ASSETS: Fetcher;
@@ -3190,16 +3190,16 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (!this.checkRateLimit(rateKey, 240, 60 * 60 * 1000)) {
         return Response.json({ ok: false, reason: 'rate-limited' }, { status: 429 });
       }
-      // Fast path (v30): Whisper transcribe-only + Gemma 4 text
-      // translation, m2m100 fallback, ~8s hard deadline so the
-      // receiver hears translated speech or the original quickly —
-      // never a 10-25s silent wait. No transcript text leaves here.
+      // v31 race: Whisper transcribe-only, then Gemma + m2m100
+      // in parallel, first good result wins. Deadline scales
+      // with clip length (20s short, 35s for a 30s clip) — late
+      // delivery beats never. No transcript text leaves here.
       const ai = this.env.AI;
       const ladder = await runTranslateLadder({
         candidates: usable,
         candidateNames: usable.map((_, i) => (fb?.data && i === 0 ? 'fallback' : 'primary')),
         targetLang,
-        deadlineMs: TRANSLATE_DEADLINE_MS,
+        clipSeconds: Math.max(1, Math.round((msg.duration_ms || 3000) / 1000)),
         aiRun: (model, input) => ai.run(model as never, input as never) as Promise<unknown>,
       });
       if (!ladder.ok || !ladder.translatedText) {

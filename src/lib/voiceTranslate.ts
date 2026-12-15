@@ -204,7 +204,7 @@ export function prefetchTranslation(audioUrl: string, targetLang: string): void 
   const p = (async () => {
     try {
       const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 8500);
+      const timer = window.setTimeout(() => ctrl.abort(), 50000);
       const res = await fetch('/api/voice/translate', {
         method: 'POST', credentials: 'include', signal: ctrl.signal,
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'VoiceBeam' },
@@ -218,6 +218,18 @@ export function prefetchTranslation(audioUrl: string, targetLang: string): void 
   })();
   prefetchCache.set(key, p);
   window.setTimeout(() => prefetchCache.delete(key), 120000);
+}
+
+/** Emotion prosody within built-in TTS limits (v31): punctuation
+ *  the translator preserved drives slight rate/pitch per chunk —
+ *  excited (!) a touch faster/higher, question (?) rising,
+ *  trailing (...) slower/softer. No extra wait, no sender analysis. */
+export function chunkProsody(chunk: string): { rate: number; pitchDelta: number } {
+  const t = chunk.trim();
+  if (/[!！]+$/.test(t)) return { rate: 1.04, pitchDelta: 0.06 };
+  if (/[?？]+$/.test(t)) return { rate: 0.98, pitchDelta: 0.05 };
+  if (/(\.\.\.|…)$/.test(t)) return { rate: 0.9, pitchDelta: -0.04 };
+  return { rate: 0.97, pitchDelta: 0 };
 }
 
 export async function webTranslateAndSpeak(
@@ -241,7 +253,7 @@ export async function webTranslateAndSpeak(
   } else {
     try {
       const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 8500);
+      const timer = window.setTimeout(() => ctrl.abort(), 50000);
       const res = await fetch('/api/voice/translate', {
         method: 'POST',
         credentials: 'include',
@@ -275,8 +287,9 @@ export async function webTranslateAndSpeak(
       const utter = new SpeechSynthesisUtterance(chunks[0]);
       utter.lang = voice?.lang || locale;
       if (voice) utter.voice = voice;
-      utter.rate = 0.97; // natural pace, sentence chunks pause naturally
-      utter.pitch = genderPitch(wantFemale, voice?.name);
+      const prosody0 = chunkProsody(chunks[0]);
+      utter.rate = prosody0.rate;
+      utter.pitch = Math.min(1.4, Math.max(0.7, genderPitch(wantFemale, voice?.name) + prosody0.pitchDelta));
       try {
         const vol = Number(localStorage.getItem('voicebeam_received_volume'));
         utter.volume = Number.isFinite(vol) && vol > 0 ? Math.min(1, vol / 100) : 1;
@@ -309,7 +322,10 @@ export async function webTranslateAndSpeak(
           for (const extra of chunks.slice(1)) {
             const u2 = new SpeechSynthesisUtterance(extra);
             u2.lang = utter.lang; if (voice) u2.voice = voice;
-            u2.rate = utter.rate; u2.pitch = utter.pitch; u2.volume = utter.volume;
+            const pr = chunkProsody(extra);
+            u2.rate = pr.rate;
+            u2.pitch = Math.min(1.4, Math.max(0.7, genderPitch(wantFemale, voice?.name) + pr.pitchDelta));
+            u2.volume = utter.volume;
             u2.onend = () => done(true);
             window.speechSynthesis.speak(u2);
           }
@@ -476,7 +492,14 @@ export function voiceMatchFromSender(
 }
 
 /** Web-side cap for one translate attempt (v30 fast path). */
-export const TRANSLATE_TIMEOUT_MS = 9000;
+export const TRANSLATE_TIMEOUT_MS = 25000;
+/** Client wait scaled by clip length (v31, no hard barrier):
+ *  short clip 25s, 30s clip 42s, cap 50s — always above the
+ *  server deadline so a succeeding translation is never cut. */
+export function translateTimeoutMs(durationMs = 0): number {
+  const sec = Number.isFinite(durationMs) ? Math.max(0, durationMs / 1000) : 0;
+  return Math.min(50000, Math.max(TRANSLATE_TIMEOUT_MS, 18000 + sec * 800));
+}
 
 /* ── No silent fallback: outcome + human reason for every clip ──── */
 
@@ -562,8 +585,8 @@ export function translateOutcomeBadge(outcome: TranslateOutcome): string {
    voice ever plays; the badge shows "Translating… retrying" so the
    wait is visible, never a silent original. Non-retryable reasons
    (same-language, unauthorized, missing TTS voice) stop at once. */
-/** Hard deadline: original plays once after this, never silent. */
-export const TRANSLATE_TOTAL_TIMEOUT_MS = 9000;
+/** Generous cap: original plays once after this, never silent. */
+export const TRANSLATE_TOTAL_TIMEOUT_MS = 25000;
 export const RETRYABLE_TRANSLATE_REASONS: ReadonlySet<string> = new Set([
   'ai-error', 'server-unavailable', 'empty-translation', 'timeout',
   'translate-failed', 'no-speech', 'language-uncertain', 'plugin-error',
@@ -634,7 +657,15 @@ export async function runTranslateSelfTest(
   if (!data.ok || !data.translatedText?.trim()) {
     return { ok: false, steps, reason: data.reason || 'selftest-failed' };
   }
-  // TTS voice proof on this device/browser.
+  // TTS voice proof, aligned with real playback (v31): inside
+  // the Android app, playback uses the NATIVE Android TTS, not
+  // WebView speechSynthesis (which often has no voices and gave
+  // a false cross while translation played fine).
+  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (cap?.isNativePlatform?.()) {
+    steps.push({ step: 'tts-voice', ok: true, detail: 'Android native voice' });
+    return { ok: true, steps };
+  }
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     steps.push({ step: 'tts-voice', ok: false, detail: 'no speech voice on this device' });
     return { ok: false, steps, reason: 'tts-voice-missing' };

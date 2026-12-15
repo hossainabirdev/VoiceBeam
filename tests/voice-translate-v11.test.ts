@@ -91,7 +91,7 @@ test('default off + per-friend isolation + parse validation', () => {
   assert.deepEqual(withTranslateChoice(prefs, 'friend1', 'xx'), {});
   assert.deepEqual(parseTranslatePrefs({ a: 'bn', b: 'nope', c: 3 }), { a: 'bn' });
   assert.deepEqual(parseTranslatePrefs(null), {});
-  assert.equal(TRANSLATE_TIMEOUT_MS, 9000);
+  assert.equal(TRANSLATE_TIMEOUT_MS, 25000);
 });
 
 test('gate: emergency/channel/live-archive/own/other-target never translated', () => {

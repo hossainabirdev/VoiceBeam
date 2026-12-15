@@ -88,8 +88,8 @@ test('v30: weak pair pivots through English when Gemma+m2m direct fail', async (
 });
 
 test('v30: deadline bounds the ladder, named timeout reason', async () => {
-  assert.equal(TRANSLATE_DEADLINE_MS, 8000);
-  assert.equal(TRANSLATE_TOTAL_TIMEOUT_MS, 9000);
+  assert.equal(TRANSLATE_DEADLINE_MS, 20000);
+  assert.equal(TRANSLATE_TOTAL_TIMEOUT_MS, 25000);
   const slow: AiRun = () => new Promise((r) => setTimeout(() => r({ text: 'x' }), 60000));
   const started = Date.now();
   const res = await runTranslateLadder({
