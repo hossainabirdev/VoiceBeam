@@ -388,7 +388,6 @@ class VoiceBeamNativePlugin : Plugin() {
             val out = JSObject().put("spoken", result.spoken)
             if (!result.sourceLang.isNullOrBlank()) out.put("sourceLang", result.sourceLang)
             if (!result.reason.isNullOrBlank()) out.put("reason", result.reason)
-            out.put("voiceFallback", result.voiceFallback)
             call.resolve(out)
         }
     }

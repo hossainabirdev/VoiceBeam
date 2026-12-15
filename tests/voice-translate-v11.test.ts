@@ -91,7 +91,7 @@ test('default off + per-friend isolation + parse validation', () => {
   assert.deepEqual(withTranslateChoice(prefs, 'friend1', 'xx'), {});
   assert.deepEqual(parseTranslatePrefs({ a: 'bn', b: 'nope', c: 3 }), { a: 'bn' });
   assert.deepEqual(parseTranslatePrefs(null), {});
-  assert.equal(TRANSLATE_TIMEOUT_MS, 25000);
+  assert.equal(TRANSLATE_TIMEOUT_MS, 30000);
 });
 
 test('gate: emergency/channel/live-archive/own/other-target never translated', () => {
@@ -155,7 +155,7 @@ test('native engine: server translate, native mirror, hard cap, fallbacks', () =
   assert.match(engine, /X-Requested-With/);
   assert.match(engine, /CookieManager/);
   assert.match(engine, /estimatePitchHz/);
-  assert.match(engine, /HARD_CAP_MS = 9_000L/);
+  assert.match(engine, /HARD_CAP_MS = 25_000L/);
   assert.match(engine, /server-unavailable/);
   assert.doesNotMatch(engine, /com\.google\.mlkit|SpeechRecognizer|createOnDeviceSpeechRecognizer/);
   const worker = read('worker/index.ts');
@@ -185,12 +185,12 @@ test('plugin + FGS wiring: clear on load, prefs+preload, spoken/fallback paths',
   assert.match(fgs, /playbackGen\.get\(\) != myGen/); // generation guard
 });
 
-test('apply-native: ML Kit removed (server translate) + version 0.1.18 + README row', () => {
+test('apply-native: ML Kit removed (server translate) + version 0.1.17 + README row', () => {
   const apply = read('scripts/apply-native.mjs');
   assert.doesNotMatch(apply, /implementation 'com\.google\.mlkit:translate:/);
   assert.match(apply, /ML Kit deps removed/);
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.18'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.18'/);
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.17'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.17'/);
   const readme = read('README.md');
   assert.match(readme, /AI voice translate/);
   assert.match(readme, /12 top languages/);

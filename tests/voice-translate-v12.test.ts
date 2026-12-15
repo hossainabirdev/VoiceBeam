@@ -130,8 +130,8 @@ test('v12 original replay affordance + README claim-fit + version', () => {
   const readme = read('README.md');
   assert.match(readme, /Android app, PWA and web/);
   assert.match(readme, /pick from 12 top languages/);
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.18'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.18'/);
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.17'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.17'/);
 });
 
 /* © Md. Abir Hossain — VoiceBeam — VB-COPYRIGHT-2026-ABIR-HOSSAIN-350a6a72-ee20-4b02-93cf-bf019e92237e — do not remove */

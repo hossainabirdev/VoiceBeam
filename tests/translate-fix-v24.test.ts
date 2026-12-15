@@ -51,12 +51,12 @@ test('v24 manual replay honours globe target, emergency never', () => {
   assert.match(replay, /translateWithEnsureRetry/);
 });
 
-test('v24/v25 server: fallback PCM first, ensure ladder, cache v30', () => {
+test('v24/v25 server: fallback PCM first, ensure ladder, cache v25', () => {
   const w = readFileSync('worker/index.ts', 'utf8');
   const ep = w.slice(w.indexOf("pathname === '/api/voice/translate'"));
   assert.match(ep, /\$\{clipId\}__fb/);
   assert.ok(ep.indexOf('__fb') < ep.indexOf('runTranslateLadder'));
-  assert.match(ep, /cacheTarget = `\$\{targetLang\}#v30`/);
+  assert.match(ep, /cacheTarget = `\$\{targetLang\}#v25`/);
   assert.match(ep, /attempts: ladder\.attempts/);
   const ladder = readFileSync('worker/translateLadder.ts', 'utf8');
   assert.match(ladder, /vad: true/);

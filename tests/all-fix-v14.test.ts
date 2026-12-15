@@ -51,8 +51,8 @@ test('v14 main UI polish hooks, no heavy blur in header', () => {
   assert.match(read('src/components/ContactInboxPanel.tsx'), /vb-friend-card/);
 });
 
-test('v14 version 0.1.18 + size gate stays', () => {
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.18'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.18'/);
+test('v14 version 0.1.17 + size gate stays', () => {
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.17'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.17'/);
   assert.match(read('.github/workflows/voicebeam-android-apk.yml'), /10485760/);
 });

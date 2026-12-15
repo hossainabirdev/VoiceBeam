@@ -939,7 +939,7 @@ Alerts these chosen friends (max 5), even if muted/quiet hours.
               <div className="pt-1">
                 <p className="text-sm font-semibold">Translate voice</p>
                 <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
-                  Pick Auto, Male or Female — saved on this device and used exactly, in app and web. If this device has no such voice, the closest voice is used and labelled.
+                  Auto matches the sender. Or pick a preferred voice — saved on this device, used in app and web.
                 </p>
                 <div className="mt-2 space-y-1.5" role="radiogroup" aria-label="Translate voice">
                   {TRANSLATE_VOICE_OPTIONS.map((opt) => (

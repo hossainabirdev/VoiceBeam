@@ -54,15 +54,11 @@ object VoiceTranslateEngine {
     data class Result(
         val spoken: Boolean,
         val sourceLang: String? = null,
-        val reason: String? = null,
-        /** Explicit Male/Female chosen but device has no such voice:
-         *  closest voice used — UI must label it, never pretend. */
-        val voiceFallback: Boolean = false
+        val reason: String? = null
     )
 
     private const val WORKER_ORIGIN = "https://voicebeam.hossainabirdev.workers.dev"
-    /** v30 hard deadline: original plays once after this. */
-    private const val HARD_CAP_MS = 9_000L
+    private const val HARD_CAP_MS = 25_000L
 
     /** Top-12 only; mirrors TRANSLATE_LANGUAGES in TS + worker. */
     private val TOP12 = setOf(
@@ -72,22 +68,19 @@ object VoiceTranslateEngine {
     private const val KEY_TRANSLATE_PREFS = "translate_session_prefs_json"
     private const val KEY_VOICE_PREF = "translate_voice_pref"
 
-    /** Preferred voice from Settings (persisted): auto/male/female only. */
+    /** Preferred voice from Settings (persisted): auto/male-in/etc. */
     fun setVoicePref(context: Context, pref: String) {
-        // v30: exactly three options; old values migrate to auto.
-        val clean = if (pref == "male" || pref == "female") pref else "auto"
         try {
             context.applicationContext.getSharedPreferences(
                 VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE
-            ).edit().putString(KEY_VOICE_PREF, clean).commit()
+            ).edit().putString(KEY_VOICE_PREF, pref).commit()
         } catch (_: Throwable) { }
     }
 
     private fun voicePref(context: Context): String = try {
-        val raw = context.applicationContext.getSharedPreferences(
+        context.applicationContext.getSharedPreferences(
             VoiceBeamMessagingService.PREFS_NAME, Context.MODE_PRIVATE
         ).getString(KEY_VOICE_PREF, "auto") ?: "auto"
-        if (raw == "male" || raw == "female") raw else "auto"
     } catch (_: Throwable) { "auto" }
 
     @Volatile
@@ -168,30 +161,6 @@ object VoiceTranslateEngine {
     }
 
 
-    /** Shared built-in TTS engine, kept warm and reused per clip
-     *  (v30) instead of create+shutdown on every translation. */
-    @Volatile
-    private var sharedTts: TextToSpeech? = null
-
-    @Volatile
-    private var sharedTtsReady: Boolean = false
-
-    /** Pre-translate cache (v30): server request starts at push
-     *  arrival for queued clips, not at their playback turn. */
-    private val prefetchCache =
-        java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.Future<JSONObject?>>()
-
-    fun prefetchTranslation(context: Context, audioUrl: String, targetLang: String) {
-        if (audioUrl.isBlank() || targetLang !in TOP12) return
-        val key = "$audioUrl|$targetLang"
-        if (prefetchCache.containsKey(key)) return
-        val future = java.util.concurrent.Executors.newSingleThreadExecutor()
-            .submit<JSONObject?> { requestServerTranslation(audioUrl, targetLang) }
-        prefetchCache[key] = future
-        mainHandler.postDelayed({ prefetchCache.remove(key) }, 120_000L)
-        warmTts(context, targetLang)
-    }
-
     @Volatile
     private var lastWarmTarget: String? = null
 
@@ -226,23 +195,16 @@ object VoiceTranslateEngine {
         lastWarmTarget = targetLang
         lastWarmAtMs = now
         try {
-            val existing = sharedTts
-            if (existing != null && sharedTtsReady) {
-                existing.setLanguage(localeFor(targetLang))
-                return
-            }
             lateinit var tts: TextToSpeech
             tts = TextToSpeech(context.applicationContext) { status ->
                 try {
                     if (status == TextToSpeech.SUCCESS) {
                         tts.setLanguage(localeFor(targetLang))
-                        sharedTts = tts
-                        sharedTtsReady = true
-                    } else {
-                        try { tts.shutdown() } catch (_: Throwable) { }
                     }
                 } catch (_: Throwable) {
                     // warm-up only; real speak path re-checks everything
+                } finally {
+                    try { tts.shutdown() } catch (_: Throwable) { }
                 }
             }
         } catch (_: Throwable) {
@@ -269,7 +231,7 @@ object VoiceTranslateEngine {
         fun finish(result: Result) {
             if (!done.compareAndSet(false, true)) return
             mainHandler.post {
-                try { if (tts !== sharedTts) { tts?.stop(); tts?.shutdown() } } catch (_: Throwable) { }
+                try { tts?.stop(); tts?.shutdown() } catch (_: Throwable) { }
                 callback(result)
             }
         }
@@ -280,21 +242,42 @@ object VoiceTranslateEngine {
         }
         warmTts(appContext, targetLang)
         executor.execute {
-            // Fast path (v30): no clip download / pitch / gender wait.
-            // Server result (prefetched at push arrival when queued)
-            // speaks on the phone's built-in TTS at natural pace.
-            val key = "$audioUrl|$targetLang"
-            val prefetched = prefetchCache.remove(key)
-            val server = if (prefetched != null) {
-                try {
-                    prefetched.get(8, java.util.concurrent.TimeUnit.SECONDS)
-                } catch (_: Throwable) {
-                    requestServerTranslation(audioUrl, targetLang)
+            // Pitch estimate and the server request run IN PARALLEL:
+            // waiting for the clip download + pitch first added seconds
+            // before the server even started (the 6-7s delay).
+            val pitchFuture = java.util.concurrent.Executors.newSingleThreadExecutor()
+                .submit<Triple<Float?, Float, Float>> {
+                    var pitch: Float? = null
+                    var duration = 0f
+                    var energy = 0f
+                    try {
+                        val bytes = downloadClip(audioUrl)
+                        if (bytes != null) {
+                            val decoded = decodeWavToMono(bytes)
+                            if (decoded != null) {
+                                val pcm16k = resampleTo16k(decoded.first, decoded.second)
+                                duration = pcm16k.size / 16000f
+                                if (pcm16k.size >= 1600) {
+                                    pitch = estimatePitchHz(pcm16k)
+                                    var sum = 0.0
+                                    for (v in pcm16k) sum += v.toDouble() * v.toDouble()
+                                    energy = kotlin.math.sqrt(sum / pcm16k.size).toFloat()
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) { /* pitch is best-effort only */ }
+                    Triple(pitch, duration, energy)
                 }
-            } else {
-                requestServerTranslation(audioUrl, targetLang)
-            }
-            if (done.get()) return@execute // deadline: original already playing
+            val server = requestServerTranslation(audioUrl, targetLang)
+            var pitchHz: Float? = null
+            var durationSec = 0f
+            var energyRms = 0f
+            try {
+                val pd = pitchFuture.get(3, java.util.concurrent.TimeUnit.SECONDS)
+                pitchHz = pd.first
+                durationSec = pd.second
+                energyRms = pd.third
+            } catch (_: Throwable) { /* server result still speaks */ }
             if (server == null) {
                 return@execute finish(Result(false, reason = "server-unavailable"))
             }
@@ -309,16 +292,15 @@ object VoiceTranslateEngine {
             if (translated.isBlank()) {
                 return@execute finish(Result(false, sourceLang, "empty-translation"))
             }
+            val words = translated.split(Regex("\\s+")).count { it.isNotBlank() }
+            val pace = if (durationSec > 0.5f) (words / durationSec * 60f) / 150f else 1f
             mainHandler.post {
-                // Cancellation token: a late TTS never speaks on top
-                // of the original after the deadline (double sound).
-                if (done.get()) return@post
                 speak(
-                    appContext, translated, targetLang, null, 1f, 0f,
+                    appContext, translated, targetLang, pitchHz, pace, energyRms,
                     onTts = { tts = it },
-                    onDone = { spoken, ttsReason, fallback ->
+                    onDone = { spoken, ttsReason ->
                         finish(
-                            if (spoken) Result(true, sourceLang = sourceLang, voiceFallback = fallback)
+                            if (spoken) Result(true, sourceLang = sourceLang)
                             else Result(false, sourceLang, ttsReason ?: "tts-failed")
                         )
                     }
@@ -339,7 +321,7 @@ object VoiceTranslateEngine {
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 8_000
-                readTimeout = 8_500
+                readTimeout = 20_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("X-Requested-With", "VoiceBeam")
@@ -581,7 +563,7 @@ object VoiceTranslateEngine {
         pace: Float,
         energyRms: Float = 0f,
         onTts: (TextToSpeech) -> Unit,
-        onDone: (Boolean, String?, Boolean) -> Unit
+        onDone: (Boolean, String?) -> Unit
     ) {
         val baseMatch = voiceMatch(pitchHz, pace)
         // Tone/emotion prosody: loud+fast (angry/urgent/excited/happy)
@@ -602,33 +584,38 @@ object VoiceTranslateEngine {
         }
         val toneVolume = if (quiet) 0.85f else 1.0f
         val pref = voicePref(context)
-        val prefFemale = when (pref) {
-            "female" -> true
-            "male" -> false
+        val prefFemale = when {
+            pref.startsWith("female") -> true
+            pref.startsWith("male") -> false
             else -> baseMatch.female
         }
         // Explicit Settings choice must read as that gender even when
         // the device only has a neutral/female TTS voice (v19: male
         // chosen, girls voice played). Force pitch accordingly.
-        // Natural first (v30): fast path passes no sender pitch, so
-        // pitch stays 1.0 — no forced gender distortion. Only an
-        // explicit Settings gender choice gets a mild nudge.
         val finalPitch = when {
-            pref == "male" -> minOf(tonePitch, 0.9f)
-            pref == "female" -> maxOf(tonePitch, 1.08f)
+            // Softer force than before (0.68/1.18 sounded robotic even
+            // on a real gender-matched voice); still reads as chosen.
+            pref.startsWith("male") -> minOf(tonePitch, 0.8f)
+            pref.startsWith("female") -> maxOf(tonePitch, 1.12f)
+            prefFemale == false -> minOf(tonePitch, 0.85f)
+            prefFemale == true -> maxOf(tonePitch, 1.05f)
             else -> tonePitch
         }
         val match = VoiceMatch(finalPitch, toneRate, prefFemale)
         val settled = AtomicBoolean(false)
-        var voiceFallback = false
         fun done(ok: Boolean, reason: String? = null) {
-            if (settled.compareAndSet(false, true)) onDone(ok, reason, voiceFallback)
+            if (settled.compareAndSet(false, true)) onDone(ok, reason)
         }
-        // Reuse the warm shared built-in engine when ready (v30);
-        // otherwise create one and keep it for the next clip.
-        fun configureAndSpeak(tts: TextToSpeech) {
+        lateinit var tts: TextToSpeech
+        tts = TextToSpeech(context) { status ->
+            if (status != TextToSpeech.SUCCESS) {
+                done(false)
+                return@TextToSpeech
+            }
             try {
-                val locale = localeFor(targetLang)
+                val locale = if (pref.endsWith("-bd") && targetLang == "en") {
+                    Locale("en", "BD")
+                } else localeFor(targetLang)
                 var langResult = tts.setLanguage(locale)
                 if (langResult == TextToSpeech.LANG_MISSING_DATA ||
                     langResult == TextToSpeech.LANG_NOT_SUPPORTED
@@ -640,7 +627,7 @@ object VoiceTranslateEngine {
                     langResult == TextToSpeech.LANG_NOT_SUPPORTED
                 ) {
                     done(false, "tts-voice-missing")
-                    return
+                    return@TextToSpeech
                 }
                 // Gender-matched voice: sender male -> male voice,
                 // female -> female voice, in the native accent
@@ -649,7 +636,7 @@ object VoiceTranslateEngine {
                 // score every voice instead of first-match, prefer the
                 // exact accent locale, then any same-language voice.
                 val female = match.female
-                if (true) {
+                if (female != null) {
                     val all = tts.voices?.filter {
                         it.locale?.language == locale.language
                     }.orEmpty()
@@ -658,7 +645,7 @@ object VoiceTranslateEngine {
                         val f = features?.joinToString(" ")?.lowercase(Locale.ROOT) ?: ""
                         val hay = "$n $f"
                         var score = 0
-                        if (female == true) {
+                        if (female) {
                             if ("female" in hay || "#f" in hay) score += 4
                             if ("male" in hay && "female" !in hay) score -= 4
                         } else {
@@ -668,30 +655,17 @@ object VoiceTranslateEngine {
                         return score
                     }
                     val picked = all.maxByOrNull { voice ->
-                        var score = if (female != null) {
-                            genderScore(voice.name, voice.features)
-                        } else 0
+                        var score = genderScore(voice.name, voice.features)
                         if (voice.locale?.country == locale.country) score += 3
                         if (!voice.isNetworkConnectionRequired) score += 1
-                        // Naturalness (v30): highest-quality device
-                        // voice wins; very-low quality sounds robotic.
-                        score += when {
-                            voice.quality >= android.speech.tts.Voice.QUALITY_VERY_HIGH -> 4
-                            voice.quality >= android.speech.tts.Voice.QUALITY_HIGH -> 3
-                            voice.quality >= android.speech.tts.Voice.QUALITY_NORMAL -> 1
-                            else -> -3
-                        }
-                        val vn = voice.name.lowercase(Locale.ROOT)
-                        if ("natural" in vn || "neural" in vn || "enhanced" in vn) score += 4
+                        if (voice.quality >= android.speech.tts.Voice.QUALITY_HIGH) score += 1
                         score
                     }
-                    if (picked != null) {
+                    if (picked != null && genderScore(picked.name, picked.features) > 0) {
                         tts.voice = picked
-                    }
-                    if (female != null &&
-                        (picked == null || genderScore(picked.name, picked.features) <= 0)
-                    ) {
-                        voiceFallback = true
+                    } else if (picked != null && picked.locale?.country == locale.country) {
+                        // No gender-marked voice: at least keep the accent.
+                        tts.voice = picked
                     }
                     // Pitch nudge so gender reads even on a neutral voice.
                     // (applied below via match.pitch)
@@ -703,7 +677,7 @@ object VoiceTranslateEngine {
                         .build()
                 )
                 tts.setPitch(match.pitch)
-                tts.setSpeechRate((match.rate * 0.97f).coerceIn(0.85f, 1.15f))
+                tts.setSpeechRate(match.rate)
                 tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
                     override fun onDone(utteranceId: String?) = done(true)
@@ -722,23 +696,7 @@ object VoiceTranslateEngine {
                 done(false)
             }
         }
-        val shared = sharedTts
-        if (shared != null && sharedTtsReady) {
-            onTts(shared)
-            configureAndSpeak(shared)
-        } else {
-            lateinit var tts: TextToSpeech
-            tts = TextToSpeech(context) { status ->
-                if (status != TextToSpeech.SUCCESS) {
-                    done(false)
-                    return@TextToSpeech
-                }
-                sharedTts = tts
-                sharedTtsReady = true
-                configureAndSpeak(tts)
-            }
-            onTts(tts)
-        }
+        onTts(tts)
     }
 }
 

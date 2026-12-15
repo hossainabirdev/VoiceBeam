@@ -114,9 +114,8 @@ export function pickTranslateVoice<T extends VoiceLike>(
     let sc = 0;
     if (v.lang?.toLowerCase() === locale.toLowerCase()) sc += 3;
     if (wantFemale !== null) sc += voiceGenderScore(v.name, wantFemale) * 2;
-    if (/natural|neural|enhanced|premium|wavenet/i.test(v.name)) sc += 6;
-    if (/google|microsoft/i.test(v.name)) sc += 3;
-    if (/espeak|compact|eloquence|robot/i.test(v.name)) sc -= 6;
+    if (/google|microsoft|natural|neural/i.test(v.name)) sc += 3;
+    if (/espeak|compact|eloquence/i.test(v.name)) sc -= 4;
     if ((v as { localService?: boolean }).localService) sc += 1;
     return sc;
   };
@@ -126,10 +125,8 @@ export function pickTranslateVoice<T extends VoiceLike>(
 export function genderPitch(wantFemale: boolean | null, voiceName?: string | null): number {
   if (wantFemale === null) return 1;
   const matched = voiceName ? voiceGenderScore(voiceName, wantFemale) > 0 : false;
-  // Natural first (v30): no forced distortion on a matched voice,
-  // only a mild nudge when the device voice is neutral/opposite.
-  if (wantFemale) return matched ? 1.0 : 1.12;
-  return matched ? 1.0 : 0.85;
+  if (wantFemale) return matched ? 1.05 : 1.25;
+  return matched ? 0.9 : 0.65;
 }
 /** Sender gender from clip pitch (web auto mode; native does its own). */
 export async function estimateSenderFemale(audioUrl: string): Promise<boolean | null> {
@@ -191,52 +188,10 @@ export function primeWebSpeech(): void {
  * measures sender pitch. Failure returns a reason; caller plays
  * the original — never silent.
  */
-export interface TranslateCancelToken { cancelled: boolean }
-
-/* Pre-translate (v30): the server request starts when the clip
-   ARRIVES (push/enqueue), not when its playback turn comes, so
-   queued clips translate while the previous one plays. */
-const prefetchCache = new Map<string, Promise<{ ok?: boolean; translatedText?: string; sourceLang?: string; reason?: string }>>();
-export function prefetchTranslation(audioUrl: string, targetLang: string): void {
-  if (!audioUrl || !isTranslateLanguageCode(targetLang)) return;
-  const key = `${audioUrl}|${targetLang}`;
-  if (prefetchCache.has(key)) return;
-  const p = (async () => {
-    try {
-      const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 50000);
-      const res = await fetch('/api/voice/translate', {
-        method: 'POST', credentials: 'include', signal: ctrl.signal,
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'VoiceBeam' },
-        body: JSON.stringify({ audioUrl, targetLang }),
-      });
-      window.clearTimeout(timer);
-      return (await res.json().catch(() => ({}))) as { ok?: boolean; translatedText?: string; sourceLang?: string; reason?: string };
-    } catch {
-      return { ok: false, reason: 'server-unavailable' };
-    }
-  })();
-  prefetchCache.set(key, p);
-  window.setTimeout(() => prefetchCache.delete(key), 120000);
-}
-
-/** Emotion prosody within built-in TTS limits (v31): punctuation
- *  the translator preserved drives slight rate/pitch per chunk —
- *  excited (!) a touch faster/higher, question (?) rising,
- *  trailing (...) slower/softer. No extra wait, no sender analysis. */
-export function chunkProsody(chunk: string): { rate: number; pitchDelta: number } {
-  const t = chunk.trim();
-  if (/[!！]+$/.test(t)) return { rate: 1.04, pitchDelta: 0.06 };
-  if (/[?？]+$/.test(t)) return { rate: 0.98, pitchDelta: 0.05 };
-  if (/(\.\.\.|…)$/.test(t)) return { rate: 0.9, pitchDelta: -0.04 };
-  return { rate: 0.97, pitchDelta: 0 };
-}
-
 export async function webTranslateAndSpeak(
   audioUrl: string,
-  targetLang: string,
-  token?: TranslateCancelToken
-): Promise<{ spoken: boolean; sourceLang?: string; reason?: string; voiceFallback?: boolean }> {
+  targetLang: string
+): Promise<{ spoken: boolean; sourceLang?: string; reason?: string }> {
   if (!audioUrl || !isTranslateLanguageCode(targetLang)) {
     return { spoken: false, reason: 'missing-args' };
   }
@@ -244,35 +199,26 @@ export async function webTranslateAndSpeak(
     return { spoken: false, reason: 'tts-voice-missing' };
   }
   const pref = loadTranslateVoicePref();
-  // Fast path (v30): no sender-pitch/gender wait — a simple
-  // available device voice speaks; meaning + speed first.
+  const senderFemaleP = pref === 'auto' ? estimateSenderFemale(audioUrl) : Promise.resolve(null);
   let data: { ok?: boolean; translatedText?: string; sourceLang?: string; reason?: string };
-  const prefetched = prefetchCache.get(`${audioUrl}|${targetLang}`);
-  if (prefetched) {
-    data = await prefetched;
-  } else {
-    try {
-      const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 50000);
-      const res = await fetch('/api/voice/translate', {
-        method: 'POST',
-        credentials: 'include',
-        signal: ctrl.signal,
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'VoiceBeam' },
-        body: JSON.stringify({ audioUrl, targetLang }),
-      });
-      window.clearTimeout(timer);
-      data = (await res.json().catch(() => ({}))) as typeof data;
-    } catch {
-      return { spoken: false, reason: 'server-unavailable' };
-    }
+  try {
+    const res = await fetch('/api/voice/translate', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'VoiceBeam' },
+      body: JSON.stringify({ audioUrl, targetLang }),
+    });
+    data = (await res.json().catch(() => ({}))) as typeof data;
+  } catch {
+    return { spoken: false, reason: 'server-unavailable' };
   }
-  if (token?.cancelled) return { spoken: false, sourceLang: data?.sourceLang, reason: 'timeout' };
   if (!data?.ok || !data.translatedText?.trim()) {
     return { spoken: false, sourceLang: data?.sourceLang, reason: data?.reason || 'translate-failed' };
   }
-  const wantFemale = pref === 'female' ? true : pref === 'male' ? false : null;
-  const locale = translateLocaleFor(targetLang);
+  const wantFemale = pref.startsWith('female') ? true
+    : pref.startsWith('male') ? false
+    : await senderFemaleP;
+  const locale = pref.endsWith('-bd') && targetLang === 'en' ? 'en-BD' : translateLocaleFor(targetLang);
   const voices = await voicesReady();
   const voice = pickTranslateVoice(voices, locale, targetLang, wantFemale);
   if (!voice && targetLang !== 'en') {
@@ -281,28 +227,23 @@ export async function webTranslateAndSpeak(
   return new Promise((resolve) => {
     try {
       const fullText = data.translatedText!.trim();
-      const chunks = fullText.length > 120
+      const chunks = fullText.length > 180
         ? (fullText.match(/[^.!?।]+[.!?।]?\s*/g) || [fullText]).map((c) => c.trim()).filter(Boolean)
         : [fullText];
       const utter = new SpeechSynthesisUtterance(chunks[0]);
       utter.lang = voice?.lang || locale;
       if (voice) utter.voice = voice;
-      const prosody0 = chunkProsody(chunks[0]);
-      utter.rate = prosody0.rate;
-      utter.pitch = Math.min(1.4, Math.max(0.7, genderPitch(wantFemale, voice?.name) + prosody0.pitchDelta));
+      utter.rate = 1;
+      utter.pitch = genderPitch(wantFemale, voice?.name);
       try {
         const vol = Number(localStorage.getItem('voicebeam_received_volume'));
         utter.volume = Number.isFinite(vol) && vol > 0 ? Math.min(1, vol / 100) : 1;
       } catch { utter.volume = 1; }
       let settled = false;
-      // Honest label: explicit Male/Female but no such device
-      // voice -> closest voice used, badge must say so.
-      const voiceFallback = wantFemale !== null &&
-        (!voice || voiceGenderScore(voice.name, wantFemale) <= 0);
       const done = (spoken: boolean, reason?: string) => {
         if (settled) return;
         settled = true;
-        resolve({ spoken, sourceLang: data.sourceLang, reason, voiceFallback });
+        resolve({ spoken, sourceLang: data.sourceLang, reason });
       };
       let started = false;
       utter.onstart = () => { started = true; };
@@ -312,20 +253,15 @@ export async function webTranslateAndSpeak(
       utter.onerror = () => done(started, started ? undefined : 'tts-failed');
       // Chrome drops utterances queued in the same tick as cancel();
       // cancel, resume, then speak on the next tick.
-      if (token?.cancelled) { done(false, 'timeout'); return; }
       window.speechSynthesis.cancel();
       window.speechSynthesis.resume();
       window.setTimeout(() => {
-        if (token?.cancelled) { done(false, 'timeout'); return; }
         try {
           window.speechSynthesis.speak(utter);
           for (const extra of chunks.slice(1)) {
             const u2 = new SpeechSynthesisUtterance(extra);
             u2.lang = utter.lang; if (voice) u2.voice = voice;
-            const pr = chunkProsody(extra);
-            u2.rate = pr.rate;
-            u2.pitch = Math.min(1.4, Math.max(0.7, genderPitch(wantFemale, voice?.name) + pr.pitchDelta));
-            u2.volume = utter.volume;
+            u2.rate = utter.rate; u2.pitch = utter.pitch; u2.volume = utter.volume;
             u2.onend = () => done(true);
             window.speechSynthesis.speak(u2);
           }
@@ -491,15 +427,8 @@ export function voiceMatchFromSender(
   return { pitch, rate, genderHint };
 }
 
-/** Web-side cap for one translate attempt (v30 fast path). */
-export const TRANSLATE_TIMEOUT_MS = 25000;
-/** Client wait scaled by clip length (v31, no hard barrier):
- *  short clip 25s, 30s clip 42s, cap 50s — always above the
- *  server deadline so a succeeding translation is never cut. */
-export function translateTimeoutMs(durationMs = 0): number {
-  const sec = Number.isFinite(durationMs) ? Math.max(0, durationMs / 1000) : 0;
-  return Math.min(50000, Math.max(TRANSLATE_TIMEOUT_MS, 18000 + sec * 800));
-}
+/** Web-side cap for one translate attempt; native caps at 25s. */
+export const TRANSLATE_TIMEOUT_MS = 30000;
 
 /* ── No silent fallback: outcome + human reason for every clip ──── */
 
@@ -507,7 +436,6 @@ export interface TranslateOutcome {
   spoken: boolean;
   sourceLang?: string;
   targetLang: string;
-  voiceFallback?: boolean;
   /** Machine reason from native/web; absent only on success. */
   reason?: string;
 }
@@ -558,8 +486,7 @@ export function translateOutcomeBadge(outcome: TranslateOutcome): string {
   if (outcome.reason === 'translating-retry') return 'Translating… retrying';
   if (outcome.spoken) {
     const from = outcome.sourceLang ? `${outcome.sourceLang} → ` : '';
-    const note = outcome.voiceFallback ? ' · closest voice' : '';
-    return `Translated ${from}${outcome.targetLang}${note}`;
+    return `Translated ${from}${outcome.targetLang}`;
   }
   if (outcome.reason === 'same-language') {
     return `Original · already ${outcome.targetLang}`;
@@ -585,8 +512,7 @@ export function translateOutcomeBadge(outcome: TranslateOutcome): string {
    voice ever plays; the badge shows "Translating… retrying" so the
    wait is visible, never a silent original. Non-retryable reasons
    (same-language, unauthorized, missing TTS voice) stop at once. */
-/** Generous cap: original plays once after this, never silent. */
-export const TRANSLATE_TOTAL_TIMEOUT_MS = 25000;
+export const TRANSLATE_TOTAL_TIMEOUT_MS = 75000;
 export const RETRYABLE_TRANSLATE_REASONS: ReadonlySet<string> = new Set([
   'ai-error', 'server-unavailable', 'empty-translation', 'timeout',
   'translate-failed', 'no-speech', 'language-uncertain', 'plugin-error',
@@ -598,7 +524,6 @@ export interface TranslateAttemptResult {
   spoken: boolean;
   sourceLang?: string;
   reason?: string;
-  voiceFallback?: boolean;
 }
 export async function translateWithEnsureRetry(
   attempt: () => Promise<TranslateAttemptResult>,
@@ -657,15 +582,7 @@ export async function runTranslateSelfTest(
   if (!data.ok || !data.translatedText?.trim()) {
     return { ok: false, steps, reason: data.reason || 'selftest-failed' };
   }
-  // TTS voice proof, aligned with real playback (v31): inside
-  // the Android app, playback uses the NATIVE Android TTS, not
-  // WebView speechSynthesis (which often has no voices and gave
-  // a false cross while translation played fine).
-  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
-  if (cap?.isNativePlatform?.()) {
-    steps.push({ step: 'tts-voice', ok: true, detail: 'Android native voice' });
-    return { ok: true, steps };
-  }
+  // TTS voice proof on this device/browser.
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     steps.push({ step: 'tts-voice', ok: false, detail: 'no speech voice on this device' });
     return { ok: false, steps, reason: 'tts-voice-missing' };
@@ -738,40 +655,43 @@ export function resetSessionTranslatePrefs(): TranslatePrefs {
    gender + accent where the device/browser has such a voice;
    otherwise the closest available voice is used (never American
    English when Indian/Bangladeshi exists). */
-export type TranslateVoicePref = 'auto' | 'male' | 'female';
+export type TranslateVoicePref =
+  | 'auto' | 'male-in' | 'female-in' | 'male-bd' | 'female-bd' | 'male' | 'female';
 export const TRANSLATE_VOICE_OPTIONS: Array<{ id: TranslateVoicePref; label: string; hint: string }> = [
-  { id: 'auto', label: 'Auto', hint: 'Best natural voice on this device' },
-  { id: 'male', label: 'Male', hint: 'Male voice — exact where the device has one' },
-  { id: 'female', label: 'Female', hint: 'Female voice — exact where the device has one' },
+  { id: 'auto', label: 'Auto — match sender', hint: 'Male sender, male voice; female sender, female voice' },
+  { id: 'male-in', label: 'Male · Indian accent', hint: 'Indian English male voice' },
+  { id: 'female-in', label: 'Female · Indian accent', hint: 'Indian English female voice' },
+  { id: 'male-bd', label: 'Male · Bangladeshi accent', hint: 'Bangladeshi voice where available, else closest' },
+  { id: 'female-bd', label: 'Female · Bangladeshi accent', hint: 'Bangladeshi voice where available, else closest' },
+  { id: 'male', label: 'Male voice', hint: 'Any male voice in the language' },
+  { id: 'female', label: 'Female voice', hint: 'Any female voice in the language' },
 ];
 const VOICE_PREF_KEY = 'voicebeam_translate_voice_pref';
-/** Old multi-option values migrate to Auto (v30 simplification). */
-export function normalizeTranslateVoicePref(raw: unknown): TranslateVoicePref {
-  return raw === 'male' || raw === 'female' ? raw : 'auto';
-}
 export function loadTranslateVoicePref(): TranslateVoicePref {
   try {
     const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(VOICE_PREF_KEY) : null;
-    return normalizeTranslateVoicePref(raw);
+    return TRANSLATE_VOICE_OPTIONS.some((o) => o.id === raw) ? (raw as TranslateVoicePref) : 'auto';
   } catch { return 'auto'; }
 }
 export function saveTranslateVoicePref(pref: TranslateVoicePref): void {
-  try { localStorage.setItem(VOICE_PREF_KEY, normalizeTranslateVoicePref(pref)); } catch { /* private mode */ }
+  try { localStorage.setItem(VOICE_PREF_KEY, pref); } catch { /* private mode */ }
 }
-/** Preview = real playback voice: same picker, locale, pitch, rate. */
+/** Preview the chosen voice (browser/WebView speechSynthesis). */
 export function previewTranslateVoice(pref: TranslateVoicePref): void {
   try {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const bangla = pref.endsWith('-bd');
     const utter = new SpeechSynthesisUtterance(
-      'Hello, this is your VoiceBeam translate voice.');
-    const locale = 'en-IN';
+      bangla ? 'হ্যালো, এটা তোমার VoiceBeam অনুবাদ voice।'
+             : 'Hello, this is your VoiceBeam translate voice.'
+    );
+    const locale = bangla ? 'bn-BD' : 'en-IN';
     utter.lang = locale;
-    const wantFemale = pref === 'female' ? true : pref === 'male' ? false : null;
+    const wantFemale = pref.startsWith('female') ? true : pref.startsWith('male') ? false : null;
     void voicesReady().then((voices) => {
-      const picked = pickTranslateVoice(voices, locale, 'en', wantFemale);
+      const picked = pickTranslateVoice(voices, locale, bangla ? 'bn' : 'en', wantFemale);
       if (picked) { utter.voice = picked; utter.lang = picked.lang; }
       utter.pitch = genderPitch(wantFemale, picked?.name);
-      utter.rate = 0.97;
       window.speechSynthesis.cancel();
       window.speechSynthesis.resume();
       window.setTimeout(() => window.speechSynthesis.speak(utter), 60);

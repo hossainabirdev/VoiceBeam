@@ -76,7 +76,6 @@ import {
 } from './lib/nativeBridge';
 import {
   TRANSLATE_TOTAL_TIMEOUT_MS,
-  translateTimeoutMs,
   translateWithEnsureRetry,
   getSessionTranslatePrefs,
   translateFailureMessage,
@@ -84,7 +83,6 @@ import {
   translateTargetFor,
   type TranslateOutcome,
   webTranslateAndSpeak,
-  prefetchTranslation,
 } from './lib/voiceTranslate';
 import {
   checkAllPermissions,
@@ -387,9 +385,6 @@ export default function App() {
   );
   const playedPushIdsRef = useRef<Set<string>>(new Set(playedTimestampsRef.current.keys()));
   const pendingMissedRef = useRef<VoiceMessage[]>([]);
-  // Arrival cue already sounded for these clips (v32): instant push
-  // sound on arrival, never repeated at playback turn (double sound).
-  const arrivalCuedRef = useRef<Set<string>>(new Set());
   const persistPlayedIds = () => {
     try {
       const cutoff = Date.now() - OFFLINE_PLAY_WINDOW_MS;
@@ -790,29 +785,8 @@ export default function App() {
   useEffect(() => {
     const coordinator = new VoiceTrafficCoordinator({
       onEnqueueClip: (task: QueuedClipTask) => {
-        // Instant arrival cue (v32): push sound the moment the voice
-        // lands, then AI translation generates and plays. Enqueue is
-        // already gated by quiet hours/mute/busy/native upstream, so
-        // the cue respects them. Attempted unconditionally here —
-        // playCue unlocks the context itself; the old armed-only gate
-        // left tray/PWA silent during the translation wait.
-        if (!arrivalCuedRef.current.has(task.message.id)) {
-          arrivalCuedRef.current.add(task.message.id);
-          if (arrivalCuedRef.current.size > 200) {
-            const oldest = arrivalCuedRef.current.values().next().value;
-            if (oldest) arrivalCuedRef.current.delete(oldest);
-          }
-          void voiceEngine.playCue(task.cue);
-        }
         // Download starts at arrival, overlapping cue/previous clip.
         voiceEngine.prefetchClip(task.message.audioUrl);
-        // Pre-translate at arrival too (v30): server work overlaps
-        // the cue/previous clip instead of starting at playback turn.
-        const preTarget = translateTargetFor(
-          getSessionTranslatePrefs(), task.message, authUserRef.current?.userId);
-        if (preTarget && !isNativeCapacitor()) {
-          prefetchTranslation(task.message.audioUrl, preTarget);
-        }
       },
       onStartClip: (task: QueuedClipTask) => {
         lastPlaybackAtRef.current = Date.now();
@@ -820,11 +794,8 @@ export default function App() {
         setIncomingAlert(msg);
         setPlayingId(msg.id);
         setPlayProgress(0);
-        // Arrival cue already sounded at enqueue (v32) — do not cue
-        // again here or the ding doubles over the voice.
-        const prep = arrivalCuedRef.current.has(msg.id)
-          ? Promise.resolve()
-          : audioArmedRef.current || voiceEngine.isReady()
+        const prep =
+          audioArmedRef.current || voiceEngine.isReady()
             ? voiceEngine.playCue(task.cue)
             : Promise.resolve();
         void prep.then(() => {
@@ -885,24 +856,19 @@ export default function App() {
             window.setTimeout(() => setTranslateNotice(null), 9000);
           };
           let settled = false;
-          // Cancellation token (v30): deadline -> original once;
-          // a late TTS can never speak on top of it (double sound).
-          const cancelToken = { cancelled: false };
           const timeout = window.setTimeout(() => {
             if (settled) return;
             settled = true;
-            cancelToken.cancelled = true;
-            try { window.speechSynthesis?.cancel(); } catch { /* noop */ }
             showOutcome({ spoken: false, targetLang: translateTarget, reason: 'timeout' });
             playOriginal();
-          }, translateTimeoutMs(msg.durationMs));
+          }, TRANSLATE_TOTAL_TIMEOUT_MS);
           // Ensure retry: retryable failures retry with backoff and a
           // visible "Translating… retrying" badge before original.
           void translateWithEnsureRetry(
             () => isNativeCapacitor()
               ? nativeTranslateAndSpeak(msg.audioUrl, translateTarget)
-              : webTranslateAndSpeak(msg.audioUrl, translateTarget, cancelToken),
-            { maxAttempts: 1, onRetry: () => {
+              : webTranslateAndSpeak(msg.audioUrl, translateTarget),
+            { onRetry: () => {
                 if (settled) return;
                 setTranslateOutcomes((cur) => ({ ...cur, [msg.id]: {
                   spoken: false, targetLang: translateTarget, reason: 'translating-retry' } }));
@@ -918,7 +884,6 @@ export default function App() {
                 sourceLang: res.sourceLang,
                 targetLang: translateTarget,
                 reason: res.reason,
-                voiceFallback: res.voiceFallback,
               });
               if (res.spoken) finishHeard();
               else playOriginal();
@@ -1153,7 +1118,7 @@ export default function App() {
           new Promise<{ spoken: boolean; reason: string }>((resolve) =>
             window.setTimeout(
               () => resolve({ spoken: false, reason: 'timeout' }),
-              translateTimeoutMs(message.durationMs)
+              TRANSLATE_TOTAL_TIMEOUT_MS
             )
           ),
         ]).catch(() => ({ spoken: false, reason: 'plugin-error' as string }));

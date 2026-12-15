@@ -135,7 +135,7 @@ export async function preloadNativeTranslate(
 export async function nativeTranslateAndSpeak(
   audioUrl: string,
   targetLang: string
-): Promise<{ spoken: boolean; sourceLang?: string; reason?: string; voiceFallback?: boolean }> {
+): Promise<{ spoken: boolean; sourceLang?: string; reason?: string }> {
   if (!isNativeCapacitor() || !audioUrl || !targetLang) {
     return { spoken: false, reason: 'not-native' };
   }
