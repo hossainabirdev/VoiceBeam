@@ -198,6 +198,17 @@ class VoicePlaybackForegroundService : Service() {
                 shouldStartImmediately = true
             } else {
                 playbackQueue.addLast(item)
+                // Pre-translate queued clips at push arrival (v30):
+                // server work overlaps the clip playing now.
+                if (isVoiceClip && item.targetType == "direct" &&
+                    item.toneId.lowercase() != "emergency" && item.audioUrl.isNotBlank()
+                ) {
+                    val target = VoiceTranslateEngine.targetFor(applicationContext, item.senderId)
+                    if (target != null) {
+                        VoiceTranslateEngine.prefetchTranslation(
+                            applicationContext, item.audioUrl, target)
+                    }
+                }
             }
         }
 

@@ -43,7 +43,7 @@ const __OWNERSHIP__ = Object.freeze({
 
 import { DurableObject } from 'cloudflare:workers';
 import { handleOwnershipSignal } from './ownership-signal'; // ownership tracing endpoint — do not remove
-import { runTranslateLadder, WHISPER_MODEL, TRANSLATE_MODEL } from './translateLadder';
+import { runTranslateLadder, gemmaTranslate, WHISPER_MODEL, TRANSLATE_MODEL, TRANSLATE_DEADLINE_MS } from './translateLadder';
 
 export interface Env {
   ASSETS: Fetcher;
@@ -191,7 +191,7 @@ interface VapidKeyPair {
 // Latest published APK fallback version. If GitHub API is unreachable,
 // this fallback constant is used. Otherwise worker automatically reads
 // the latest GitHub release tag (cached for 30 minutes).
-const LATEST_APK_VERSION = '0.1.17';
+const LATEST_APK_VERSION = '0.1.18';
 
 const SESSION_COOKIE_NAME = 'voxbeam_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30;
@@ -3061,13 +3061,19 @@ export class VoiceRelayDO extends DurableObject<Env> {
         : { text: 'আসসালামু আলাইকুম, এটা VoiceBeam অনুবাদ পরীক্ষা।', source: 'bn' };
       let translatedText = '';
       try {
-        const tr = (await ai.run(TRANSLATE_MODEL as never, {
-          text: sample.text, source_lang: sample.source, target_lang: targetLang,
-        } as never)) as { translated_text?: string };
-        translatedText = String(tr?.translated_text || '').trim();
+        // Same engine as real clips (v30): Gemma 4 primary.
+        translatedText = await gemmaTranslate(
+          (model, input) => ai.run(model as never, input as never) as Promise<unknown>,
+          sample.text, sample.source, targetLang);
+        if (!translatedText) {
+          const tr = (await ai.run(TRANSLATE_MODEL as never, {
+            text: sample.text, source_lang: sample.source, target_lang: targetLang,
+          } as never)) as { translated_text?: string };
+          translatedText = String(tr?.translated_text || '').trim();
+        }
         steps.push({ step: 'ai-translate', ok: Boolean(translatedText), detail: translatedText ? `${sample.source} → ${targetLang}` : 'empty result' });
       } catch (err) {
-        console.error('translate selftest m2m failed', err);
+        console.error('translate selftest gemma/m2m failed', err);
         steps.push({ step: 'ai-translate', ok: false, detail: 'AI error — free daily limit may be reached' });
       }
       // Whisper reachability: 0.25s of silence as PCM WAV. Empty
@@ -3165,10 +3171,10 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (!this.env.AI) {
         return Response.json({ ok: false, reason: 'server-unavailable' }, { status: 503 });
       }
-      // Cache per clip+target, successes ONLY; v25 key suffix
-      // invalidates every older poisoned entry (e.g. Hindi text
-      // cached under English, failures cached as results).
-      const cacheTarget = `${targetLang}#v25`;
+      // Cache per clip+target, confident successes ONLY; v30 key
+      // suffix invalidates every older poisoned entry (wrong-meaning
+      // task=translate results, failures cached as results).
+      const cacheTarget = `${targetLang}#v30`;
       try {
         this.sql.exec(`CREATE TABLE IF NOT EXISTS translate_cache (
           clip_id TEXT NOT NULL, target_lang TEXT NOT NULL,
@@ -3184,15 +3190,16 @@ export class VoiceRelayDO extends DurableObject<Env> {
       if (!this.checkRateLimit(rateKey, 240, 60 * 60 * 1000)) {
         return Response.json({ ok: false, reason: 'rate-limited' }, { status: 429 });
       }
-      // ENSURE ladder (v25): fallback WAV -> primary, VAD on/off,
-      // task=translate -> transcribe+m2m100, m2m100 explicit/auto/
-      // script source — until one rung yields translated text.
-      // Diagnostics name each rung; no transcript text leaves here.
+      // Fast path (v30): Whisper transcribe-only + Gemma 4 text
+      // translation, m2m100 fallback, ~8s hard deadline so the
+      // receiver hears translated speech or the original quickly —
+      // never a 10-25s silent wait. No transcript text leaves here.
       const ai = this.env.AI;
       const ladder = await runTranslateLadder({
         candidates: usable,
         candidateNames: usable.map((_, i) => (fb?.data && i === 0 ? 'fallback' : 'primary')),
         targetLang,
+        deadlineMs: TRANSLATE_DEADLINE_MS,
         aiRun: (model, input) => ai.run(model as never, input as never) as Promise<unknown>,
       });
       if (!ladder.ok || !ladder.translatedText) {
@@ -3202,6 +3209,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
           { status });
       }
       try {
+        if (ladder.cacheable === false) throw new Error('low-confidence: not cached');
         this.sql.exec(
           'INSERT OR REPLACE INTO translate_cache (clip_id, target_lang, translated_text, source_lang, created_at) VALUES (?, ?, ?, ?, ?)',
           clipId, cacheTarget, ladder.translatedText, ladder.sourceLang || null, Date.now());

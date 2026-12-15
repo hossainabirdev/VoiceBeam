@@ -41,8 +41,8 @@ test('v19 explicit female picks Heera', () => {
   assert.match(v!.name, /Heera/);
 });
 test('v19 male pitch forced low even on female-only device', () => {
-  assert.ok(genderPitch(false, 'Microsoft Heera') <= 0.7);
-  assert.ok(genderPitch(true, 'Microsoft Ravi') >= 1.2);
+  assert.ok(genderPitch(false, 'Microsoft Heera') <= 0.9); // v30 natural mild nudge
+  assert.ok(genderPitch(true, 'Microsoft Ravi') >= 1.1);
   assert.ok(voiceGenderScore('Microsoft Ravi', false) > 0);
 });
 test('v19 web picker ready at once, speech primed', () => {
@@ -61,5 +61,5 @@ test('v19 Voice Rec button shape stable', () => {
 });
 test('v19 native explicit pref forces pitch', () => {
   const engine = read('native/android/app/src/main/java/dev/hossainabir/voicebeam/VoiceTranslateEngine.kt');
-  assert.match(engine, /pref\.startsWith\("male"\) -> minOf\(tonePitch, 0\.8f\)/);
+  assert.match(engine, /pref == "male" -> minOf\(tonePitch, 0\.9f\)/);
 });

@@ -83,6 +83,7 @@ import {
   translateTargetFor,
   type TranslateOutcome,
   webTranslateAndSpeak,
+  prefetchTranslation,
 } from './lib/voiceTranslate';
 import {
   checkAllPermissions,
@@ -787,6 +788,13 @@ export default function App() {
       onEnqueueClip: (task: QueuedClipTask) => {
         // Download starts at arrival, overlapping cue/previous clip.
         voiceEngine.prefetchClip(task.message.audioUrl);
+        // Pre-translate at arrival too (v30): server work overlaps
+        // the cue/previous clip instead of starting at playback turn.
+        const preTarget = translateTargetFor(
+          getSessionTranslatePrefs(), task.message, authUserRef.current?.userId);
+        if (preTarget && !isNativeCapacitor()) {
+          prefetchTranslation(task.message.audioUrl, preTarget);
+        }
       },
       onStartClip: (task: QueuedClipTask) => {
         lastPlaybackAtRef.current = Date.now();
@@ -856,9 +864,14 @@ export default function App() {
             window.setTimeout(() => setTranslateNotice(null), 9000);
           };
           let settled = false;
+          // Cancellation token (v30): deadline -> original once;
+          // a late TTS can never speak on top of it (double sound).
+          const cancelToken = { cancelled: false };
           const timeout = window.setTimeout(() => {
             if (settled) return;
             settled = true;
+            cancelToken.cancelled = true;
+            try { window.speechSynthesis?.cancel(); } catch { /* noop */ }
             showOutcome({ spoken: false, targetLang: translateTarget, reason: 'timeout' });
             playOriginal();
           }, TRANSLATE_TOTAL_TIMEOUT_MS);
@@ -867,8 +880,8 @@ export default function App() {
           void translateWithEnsureRetry(
             () => isNativeCapacitor()
               ? nativeTranslateAndSpeak(msg.audioUrl, translateTarget)
-              : webTranslateAndSpeak(msg.audioUrl, translateTarget),
-            { onRetry: () => {
+              : webTranslateAndSpeak(msg.audioUrl, translateTarget, cancelToken),
+            { maxAttempts: 1, onRetry: () => {
                 if (settled) return;
                 setTranslateOutcomes((cur) => ({ ...cur, [msg.id]: {
                   spoken: false, targetLang: translateTarget, reason: 'translating-retry' } }));
@@ -884,6 +897,7 @@ export default function App() {
                 sourceLang: res.sourceLang,
                 targetLang: translateTarget,
                 reason: res.reason,
+                voiceFallback: res.voiceFallback,
               });
               if (res.spoken) finishHeard();
               else playOriginal();

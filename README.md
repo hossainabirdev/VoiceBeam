@@ -29,7 +29,7 @@ No call screen. No answer button. The app stays where it is; the sound simply co
 like a speaker box in the room.
 
 🌐 **Live app:** https://voicebeam.hossainabirdev.workers.dev
-📱 **Android APK v0.1.17 (~4.2 MB, Android 8.0+):** https://voicebeam.hossainabirdev.workers.dev/download/VoiceBeam.apk — if Android asks, allow "Install unknown apps" for your browser, then install. On Samsung turn off Auto Blocker for the install if it blocks; Play Protect may warn because the app is not from Play Store yet.
+📱 **Android APK v0.1.18 (~4.2 MB, Android 8.0+):** https://voicebeam.hossainabirdev.workers.dev/download/VoiceBeam.apk — if Android asks, allow "Install unknown apps" for your browser, then install. On Samsung turn off Auto Blocker for the install if it blocks; Play Protect may warn because the app is not from Play Store yet.
 🪟 **Windows tray app:** https://voicebeam.hossainabirdev.workers.dev/download/VoiceBeam-Windows.exe — run once, it stays in the system tray; closing the window hides it to tray and voice/ring keep playing loudly until PC shutdown or tray Quit. Starts with Windows (toggle in tray menu). Unsigned exe: SmartScreen → More info → Run anyway.
 
 </div>

@@ -92,13 +92,13 @@ test('v21 Windows tray app: hide-to-tray, autostart, single instance, mic grant'
   assert.match(main, /tauri_plugin_single_instance/);
   assert.match(main, /COREWEBVIEW2_PERMISSION_KIND_MICROPHONE/);
   const conf = JSON.parse(read('windows/src-tauri/tauri.conf.json'));
-  assert.equal(conf.version, '0.1.17');
+  assert.equal(conf.version, '0.1.18');
   assert.match(conf.app.windows[0].url, /vb_windows=1/);
   assert.match(conf.app.windows[0].additionalBrowserArgs, /autoplay-policy=no-user-gesture-required/);
   const wf = read('.github/workflows/voicebeam-windows-tray.yml');
   assert.match(wf, /windows-latest/);
   assert.match(wf, /--latest=false/);
-  assert.match(wf, /windows-v0\.1\.17/);
+  assert.match(wf, /windows-v0\.1\.18/);
 });
 
 test('v21 download buttons: Windows beside APK/Web, hidden in APK + tray, 320px safe', () => {

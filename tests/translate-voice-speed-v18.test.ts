@@ -7,8 +7,9 @@ const engine=read('native/android/app/src/main/java/dev/hossainabir/voicebeam/Vo
 const plugin=read('native/android/app/src/main/java/dev/hossainabir/voicebeam/VoiceBeamNativePlugin.kt');
 const inbox=read('src/components/ContactInboxPanel.tsx');
 
-test('v18 english one-pass + cache',()=>{
-  assert.match(worker,/directEnglish \? 'translate' : 'transcribe'/);
+test('v30 transcribe-only + cache',()=>{
+  assert.match(worker,/task: 'transcribe'/);
+  assert.doesNotMatch(worker,/task: 'translate'/);
   assert.match(worker,/translate_cache/);
   assert.match(worker,/cached: true/);
 });
@@ -18,17 +19,18 @@ test('v18 gender voice + indian english',()=>{
   assert.match(engine,/sender male -> male voice/);
   assert.match(engine,/pitchHz >= 160f/);
 });
-test('v18 pitch and server in parallel',()=>{
-  assert.match(engine,/IN PARALLEL/);
-  assert.match(engine,/pitchFuture\.get\(3/);
+test('v30 fast path: no pitch wait, prefetch + deadline',()=>{
+  assert.doesNotMatch(engine,/pitchFuture/);
+  assert.match(engine,/prefetchTranslation/);
+  assert.match(engine,/HARD_CAP_MS = 9_000L/);
 });
 test('v18 closed-app stays, open turns off',()=>{
   assert.match(plugin,/clearSessionPrefs\(context\)/);
   assert.match(inbox,/resetSessionTranslatePrefs\(\)/);
   assert.match(engine,/persistedPrefs/);
 });
-test('v18 version 0.1.17',()=>{
-  assert.match(worker,/LATEST_APK_VERSION = '0\.1\.17'/);
+test('v18 version 0.1.18',()=>{
+  assert.match(worker,/LATEST_APK_VERSION = '0\.1\.18'/);
 });
 test('v18 settings globe toggle default off',()=>{
   const vt=read('src/lib/voiceTranslate.ts');

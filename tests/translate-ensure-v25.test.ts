@@ -47,31 +47,29 @@ function mockAi(script: Array<unknown | Error>): { run: AiRun; calls: string[] }
   return { run, calls };
 }
 
-test('v25 ladder: fallback WAV first rung succeeds (bn -> en)', async () => {
+test('v30 ladder: transcribe-only + Gemma succeeds (bn -> en)', async () => {
   const { run, calls } = mockAi([
-    { text: 'Hello, how are you?', transcription_info: { language: 'bn', language_probability: 0.9 } },
+    { text: 'তুমি কেমন আছো?', transcription_info: { language: 'bn', language_probability: 0.9 } },
+    { response: 'How are you?' },
   ]);
   const res = await runTranslateLadder({ candidates: [wav, primary], targetLang: 'en', aiRun: run });
   assert.equal(res.ok, true);
-  assert.equal(res.translatedText, 'Hello, how are you?');
-  assert.equal(calls.length, 1);
-  assert.equal(res.attempts[0].step, 'whisper:fallback:translate:vad-on');
+  assert.equal(res.translatedText, 'How are you?');
+  assert.equal(calls.length, 2);
+  assert.equal(res.attempts[0].step, 'whisper:fallback:transcribe:vad-on');
 });
 
 test('v25 ladder: empty, VAD-off, primary, transcribe+m2m100 rescue', async () => {
   const { run } = mockAi([
-    { text: '' },                                   // fallback translate vad-on
-    { text: '' },                                   // fallback translate vad-off
-    new Error('decode failed'),                     // primary translate vad-on
-    { text: '' },                                   // primary translate vad-off
-    { text: 'আমি ভালো আছি', transcription_info: { language: 'bn', language_probability: 0.4 } }, // fallback transcribe
-    { translated_text: 'I am well' },               // m2m100 bn->en
+    { text: '' },                                   // fallback transcribe vad-on empty
+    { text: 'আমি ভালো আছি', transcription_info: { language: 'bn', language_probability: 0.9 } }, // primary vad-off rescue
+    { response: 'I am well' },                      // Gemma bn->en
   ]);
   const res = await runTranslateLadder({ candidates: [wav, primary], targetLang: 'en', aiRun: run });
   assert.equal(res.ok, true);
   assert.equal(res.translatedText, 'I am well');
   assert.ok(res.attempts.some((a) => a.step.includes('transcribe') && a.ok));
-  assert.ok(res.attempts.some((a) => a.step.startsWith('m2m100:') && a.ok));
+  assert.ok(res.attempts.some((a) => a.step.startsWith('gemma:') && a.ok));
   // Diagnostics never carry transcript text.
   assert.ok(!JSON.stringify(res.attempts).includes('ভালো'));
 });
@@ -79,7 +77,7 @@ test('v25 ladder: empty, VAD-off, primary, transcribe+m2m100 rescue', async () =
 test('v25 ladder: sudden-Hindi script routed through m2m100 to English', async () => {
   const { run } = mockAi([
     { text: 'मैं ठीक हूँ', transcription_info: { language: 'hi', language_probability: 0.8 } },
-    { translated_text: 'I am fine' },
+    { response: 'I am fine' },
   ]);
   const res = await runTranslateLadder({ candidates: [wav], targetLang: 'en', aiRun: run });
   assert.equal(res.ok, true);
@@ -90,8 +88,8 @@ test('v25 ladder: sudden-Hindi script routed through m2m100 to English', async (
 test('v25 ladder: m2m100 explicit empty -> auto source succeeds (bn target)', async () => {
   const { run } = mockAi([
     { text: 'Hello friend', transcription_info: { language: 'en', language_probability: 0.9 } },
-    { translated_text: '' },                        // explicit en->bn empty
-    { translated_text: 'হ্যালো বন্ধু' },              // auto -> bn
+    { response: '' },                               // Gemma empty
+    { translated_text: 'হ্যালো বন্ধু' },              // m2m100 fallback
   ]);
   const res = await runTranslateLadder({ candidates: [wav], targetLang: 'bn', aiRun: run });
   assert.equal(res.ok, true);
@@ -101,7 +99,7 @@ test('v25 ladder: m2m100 explicit empty -> auto source succeeds (bn target)', as
 test('v25 ladder: wrong-script m2m100 echo is a failed rung, next succeeds', async () => {
   const { run } = mockAi([
     { text: 'Hello friend', transcription_info: { language: 'en', language_probability: 0.9 } },
-    { translated_text: 'Hello friend' },            // Latin echo for bn target
+    { response: 'Hello friend' },                   // Latin echo for bn target
     { translated_text: 'হ্যালো বন্ধু' },
   ]);
   const res = await runTranslateLadder({ candidates: [wav], targetLang: 'bn', aiRun: run });
@@ -114,7 +112,7 @@ test('v25 ladder: all rungs fail -> named reason + diagnostics, no fake success'
   const res = await runTranslateLadder({ candidates: [wav, primary], targetLang: 'en', aiRun: run });
   assert.equal(res.ok, false);
   assert.equal(res.reason, 'ai-error');
-  assert.ok(res.attempts.length >= 4);
+  assert.ok(res.attempts.length >= 2);
   assert.ok(res.attempts.every((a) => !a.ok));
 });
 
@@ -173,7 +171,7 @@ test('v25 wiring: self-test endpoint + Settings button, cache successes only', (
   // Cache insert happens only after ladder success.
   const ep = w.slice(w.indexOf("pathname === '/api/voice/translate'"));
   assert.ok(ep.indexOf('ladder.ok') < ep.indexOf('INSERT OR REPLACE INTO translate_cache'));
-  assert.match(ep, /#v25/);
+  assert.match(ep, /#v30/);
   const settings = readFileSync('src/components/SettingsModal.tsx', 'utf8');
   assert.match(settings, /Test translation/);
   assert.match(settings, /runTranslateSelfTest\('en'\)/);
