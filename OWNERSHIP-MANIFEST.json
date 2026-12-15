@@ -141,6 +141,7 @@
     "tests/delivered-heard-j2-v4.test.ts": "3a1c9ab930144490741db42fcce6c0805b59f3f5e0ce095aa3b921664df87500",
     "tests/directmic-fix.test.ts": "7b913db8f3a8d1d3d278c1a3b3204e69c2ab78ca4cc6400d9a4c758528804067",
     "tests/disappearing-fix.test.ts": "51fc427883155b68bb5ae8405b5ec35c39c1d5197e75156610e8dd71d02b2156",
+    "tests/download-fix-v29.test.ts": "ba9dfad48e0b65151ffcbaf5e680f71e21a8579e382a8f60675ca2653b441ce9",
     "tests/fast-click-performance-v20.test.ts": "4a08f42ac3c8fbd2ae0ed0f244d89fa7f51169d85355e6cc1dd052885a46864d",
     "tests/heard-cleanup.test.ts": "ad4c4b2f9c72e2b66b83eca729c28717046257cb3aa6d6fbc397c6b5fa1f184e",
     "tests/heard-remove-fix.test.ts": "a2dd8ef602635e24acd37c42ad5ef2e86e3e4ee2d5bdb43ed3407f8bb48deb21",
@@ -189,14 +190,14 @@
     "windows/src-tauri/icons/icon.png": "a19c0f0b5bbfa9f22b9cd3ea3b06f642ad2e6097368d15cbfc662c66f2c7dfb9",
     "windows/src-tauri/src/main.rs": "bb01ca6e832ef276f486791a9de2c084f3e55f166f5a1b75ed213ef7b29d9641",
     "windows/src-tauri/tauri.conf.json": "9d3c124f22cef2bd5fb1759812bd2bc7e77b333f8798513e07fdc2c5f7aa5c79",
-    "worker/index.ts": "01176fde022af8bf96a91da9f2bfd2c3b74badcababf980d4332a5dccc716a8a",
+    "worker/index.ts": "72171c4932980ace73e960518ee9e1b43b1b64309a92431f1fc5644abd3fee90",
     "worker/ownership-signal.ts": "0129ee4a2234763ec49e43be137e79a91ea9db2ed9a6dcdcba84bd1cc54f1f6b",
     "worker/translateLadder.ts": "5404ab238fbe02c23c90b1b4fe04e4b57cab154cd6e6428e7c8180efe321157a",
     "wrangler.jsonc": "d481492c45730dfcb5b3251f2aef780146d36420c96ef97e003879931b3fdc76"
   },
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
-  "signature": "b4sHef1ZslYF1fOAFfbHlcf4pvqegE3uONtY86ZJmKTAMSHTm9qXHOEUDQMTMBmwWHZHraI0TkXbNE/XT2JsAw==",
+  "signature": "+2CSbCPP1Y91u+4lKKPbdrEihTk/n7if0NrfpV716+USx/AUQK17Ef9RlcPT5e3GBEfka0o7V/e4rTT/GG/MCw==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-15T12:39:26.311Z",
-  "signedAt": "2026-12-15T12:39:33.322Z"
+  "generatedAt": "2026-12-15T14:02:46.778Z",
+  "signedAt": "2026-12-15T14:02:56.690Z"
 }
