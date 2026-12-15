@@ -79,7 +79,7 @@
     "scripts/apply-native.mjs": "4d7fb6089ca53b47333cf49b9b896a9d402f9379cab559e45827fc7448ea0e8a",
     "scripts/apply-watermark.mjs": "6b131c9b6cc8f17210b50455ad6592a2c64150d8b8f5e6fb51e1555e761635f1",
     "server.ts": "3c7a604af59e178f0b11080995f12e51f3b561723c0b0fd57223a1ee855a224e",
-    "src/App.tsx": "30ed11d4e0ee6bff29fe4fad08fda7360ee2cac9b30cf23abf7d02eea783fcad",
+    "src/App.tsx": "33a5b1f767452d581ca88843161f34da2089d4d600130b4f356357b1e7772fb4",
     "src/components/AcousticVisuals.tsx": "0e1fcc8afadd26de5ac290199e31e3617d05f0eb0b6d55ad162cc2c5f56e1f83",
     "src/components/ApkDownloadButton.tsx": "a3ea257d0cffbffb0059d5156f1a1b98e26b8c85d079b5b0559b9cfb89fbc82a",
     "src/components/AppHeader.tsx": "7cca45dc995af73d603a44de862660a113f7bd1e929969c3e8f01930813e6caf",
@@ -164,6 +164,7 @@
     "tests/translate-ensure-v25.test.ts": "3689f98a51a3755f7de7a83a9f4ef35330701c44e1e3c95143892826409023e5",
     "tests/translate-fix-holdspeak.test.ts": "05a6bb25d49720a266b017743f9b58393d6461469546dbae2ec622b8be7c9f49",
     "tests/translate-fix-v24.test.ts": "04497415455cd105c177faaa7f509e46a9e2ca6b088c06bb038099b4539400b6",
+    "tests/translate-notify-v32.test.ts": "bdfc90ec98718cfb30f789502513fc20e83f7115681a9026238e28c617130db8",
     "tests/translate-race-v31.test.ts": "aa7f36095ed529d18e720f9fb9a2331dc7d4c35e27b318942c239226c352b74e",
     "tests/translate-rebuild-v30.test.ts": "1b8b28a4e6bc4ebe33bda49819bb305971d4c5176c428fbb8587a69a0b6b7698",
     "tests/translate-slim-v13.test.ts": "03856099e73461c93160f865e5516c6f7f879921503632031d113b7efe04623b",
@@ -198,8 +199,8 @@
     "wrangler.jsonc": "d481492c45730dfcb5b3251f2aef780146d36420c96ef97e003879931b3fdc76"
   },
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
-  "signature": "VMSTuaSE57/bqW9T24uzvQAbpih0M6nOc0sCMTlIw8Mz1tqnzDIE4HFRqJXCcs5Ae2AHJn1j8N0kzc64Nq1DDQ==",
+  "signature": "ssTiB3pAEL9z+OWfycFCf3e3GbC7KJxWFsP9fm5lxZsbZgJqUcTrEqa/8+Hq786DsXyd3KejJaTBN3u/cKvJCw==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-15T19:05:00.400Z",
-  "signedAt": "2026-12-15T19:05:07.720Z"
+  "generatedAt": "2026-12-15T19:12:18.762Z",
+  "signedAt": "2026-12-15T19:12:26.261Z"
 }

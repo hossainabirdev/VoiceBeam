@@ -387,6 +387,9 @@ export default function App() {
   );
   const playedPushIdsRef = useRef<Set<string>>(new Set(playedTimestampsRef.current.keys()));
   const pendingMissedRef = useRef<VoiceMessage[]>([]);
+  // Arrival cue already sounded for these clips (v32): instant push
+  // sound on arrival, never repeated at playback turn (double sound).
+  const arrivalCuedRef = useRef<Set<string>>(new Set());
   const persistPlayedIds = () => {
     try {
       const cutoff = Date.now() - OFFLINE_PLAY_WINDOW_MS;
@@ -787,6 +790,20 @@ export default function App() {
   useEffect(() => {
     const coordinator = new VoiceTrafficCoordinator({
       onEnqueueClip: (task: QueuedClipTask) => {
+        // Instant arrival cue (v32): push sound the moment the voice
+        // lands, then AI translation generates and plays. Enqueue is
+        // already gated by quiet hours/mute/busy/native upstream, so
+        // the cue respects them. Attempted unconditionally here —
+        // playCue unlocks the context itself; the old armed-only gate
+        // left tray/PWA silent during the translation wait.
+        if (!arrivalCuedRef.current.has(task.message.id)) {
+          arrivalCuedRef.current.add(task.message.id);
+          if (arrivalCuedRef.current.size > 200) {
+            const oldest = arrivalCuedRef.current.values().next().value;
+            if (oldest) arrivalCuedRef.current.delete(oldest);
+          }
+          void voiceEngine.playCue(task.cue);
+        }
         // Download starts at arrival, overlapping cue/previous clip.
         voiceEngine.prefetchClip(task.message.audioUrl);
         // Pre-translate at arrival too (v30): server work overlaps
@@ -803,8 +820,11 @@ export default function App() {
         setIncomingAlert(msg);
         setPlayingId(msg.id);
         setPlayProgress(0);
-        const prep =
-          audioArmedRef.current || voiceEngine.isReady()
+        // Arrival cue already sounded at enqueue (v32) — do not cue
+        // again here or the ding doubles over the voice.
+        const prep = arrivalCuedRef.current.has(msg.id)
+          ? Promise.resolve()
+          : audioArmedRef.current || voiceEngine.isReady()
             ? voiceEngine.playCue(task.cue)
             : Promise.resolve();
         void prep.then(() => {
