@@ -100,8 +100,32 @@ export function cleanRepeatedText(input: string): { text: string; repetitive: bo
     text = out.join(' ');
   }
   text = text.replace(/\b(\S+)(\s+\1){2,}\b/gi, '$1');
+  // Punctuation tidy (v34): no space before marks, no doubled marks —
+  // cleaner m2m100 input and natural TTS pauses, meaning unchanged.
+  text = text.replace(/\s+([,.!?;:।])/g, '$1').replace(/([!?])\1+/g, '$1').replace(/\.{2,}/g, '.');
   const keptWords = text.split(' ').filter(Boolean).length;
   return { text: text.trim(), repetitive: originalWords >= 8 && keptWords / originalWords < 0.45 };
+}
+
+/** Split long transcripts at sentence boundaries (v34): m2m100 input
+ *  was hard-truncated at 2000 chars, losing the tail of long voice.
+ *  Normal clips stay one chunk = one call, speed unchanged. */
+export function chunkForTranslate(text: string, max = 1200): string[] {
+  if (text.length <= max) return [text];
+  const sentences = text.match(/[^.!?।]+[.!?।]?\s*/g) || [text];
+  const chunks: string[] = [];
+  let cur = '';
+  for (const sen of sentences) {
+    if (sen.length > max) {
+      if (cur) { chunks.push(cur.trim()); cur = ''; }
+      for (let i = 0; i < sen.length; i += max) chunks.push(sen.slice(i, i + max).trim());
+      continue;
+    }
+    if (cur && cur.length + sen.length > max) { chunks.push(cur.trim()); cur = ''; }
+    cur += sen;
+  }
+  if (cur.trim()) chunks.push(cur.trim());
+  return chunks.filter(Boolean);
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -173,15 +197,23 @@ export async function runTranslateLadder(opts: {
 
   const runM2m = async (text: string, source: string, label: string): Promise<string> => {
     const step = `m2m100:${label}->${targetLang}`;
-    const tr = await timed(step, async () =>
-      (await aiRun(TRANSLATE_MODEL, {
-        text: text.slice(0, 2000),
-        ...(source ? { source_lang: source.split('+')[0] } : {}),
-        target_lang: targetLang,
-      })) as { translated_text?: string });
-    const out = cleanRepeatedText(String(tr?.translated_text || '')).text;
+    const parts: string[] = [];
+    for (const chunk of chunkForTranslate(text)) {
+      const tr = await timed(step, async () =>
+        (await aiRun(TRANSLATE_MODEL, {
+          text: chunk,
+          ...(source ? { source_lang: source.split('+')[0] } : {}),
+          target_lang: targetLang,
+        })) as { translated_text?: string });
+      const part = cleanRepeatedText(String(tr?.translated_text || '')).text;
+      if (!part) {
+        if (tr !== null) attempts.push({ step, ok: false, reason: 'empty' });
+        return '';
+      }
+      parts.push(part);
+    }
+    const out = parts.join(' ');
     if (out) attempts.push({ step, ok: true });
-    else if (tr !== null) attempts.push({ step, ok: false, reason: 'empty' });
     return out;
   };
 
@@ -197,7 +229,10 @@ export async function runTranslateLadder(opts: {
       if (!out) continue;
       // Script targets must come back in that script; a Latin echo
       // is a failed rung, keep climbing instead of speaking it.
-      if (SCRIPT_TARGETS.includes(targetLang) && detectScriptLang(out) !== targetLang) {
+      const outScript = detectScriptLang(out);
+      const scriptOk = outScript === targetLang ||
+        ((targetLang === 'ar' || targetLang === 'ur') && outScript === 'ur');
+      if (SCRIPT_TARGETS.includes(targetLang) && !scriptOk) {
         attempts.push({ step: `m2m100:${label}->${targetLang}:script`, ok: false, reason: 'wrong-script' });
         continue;
       }

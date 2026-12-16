@@ -918,14 +918,15 @@ Alerts these chosen friends (max 5), even if muted/quiet hours.
               <Globe className="w-3.5 h-3.5 text-orange-500 shrink-0" />
               <span>AI Voice Translate</span>
             {chevron('translate')}</button>
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3 space-y-2">
-              <div className="flex items-center justify-between gap-2.5">
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3 space-y-2.5">
+              <p className="text-[13px] leading-snug text-zinc-600 dark:text-zinc-300">
+                <span className="font-semibold text-zinc-900 dark:text-zinc-100">English to your language only</span>
+                {' '}— hear English voice in your language.
+              </p>
+              <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold">English to your language only</p>
-                  <p className="text-sm font-semibold">Show translate globe button</p>
-                  <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
-                    ON shows the globe on every friend card in your inbox — tap it to hear that friend in your language. OFF hides it everywhere. Starts OFF each time the app opens.
-                  </p>
+                  <p className="text-sm font-semibold leading-tight">Show translate globe button</p>
+                  <p className="text-xs leading-snug text-zinc-500 dark:text-zinc-400">On friend cards. Off each app open.</p>
                 </div>
                 <ToggleSwitch
                   checked={globeVisible}
@@ -937,63 +938,61 @@ Alerts these chosen friends (max 5), even if muted/quiet hours.
                   }
                 />
               </div>
-              <div className="pt-1">
-                <p className="text-sm font-semibold">Translate voice</p>
-                <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
-                  Auto matches the sender. Or pick a preferred voice — saved on this device, used in app and web.
-                </p>
-                <div className="mt-2 space-y-1.5" role="radiogroup" aria-label="Translate voice">
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-semibold leading-tight">Translate voice</p>
+                  <button
+                    type="button"
+                    aria-label="Preview selected voice"
+                    onClick={() => previewTranslateVoice(voicePref)}
+                    className="min-h-[32px] px-2 rounded-lg text-xs font-semibold text-orange-500 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" /> Preview
+                  </button>
+                </div>
+                <div className="mt-1.5 grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="Translate voice">
                   {TRANSLATE_VOICE_OPTIONS.map((opt) => (
-                    <div key={opt.id} className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={voicePref === opt.id}
-                        onClick={() => chooseVoicePref(opt.id)}
-                        className={`flex-1 min-h-[44px] rounded-xl border px-3 py-2 text-left cursor-pointer ${voicePref === opt.id ? 'border-orange-500 bg-orange-500/10' : 'border-zinc-200 dark:border-zinc-800'}`}
-                      >
-                        <span className="block text-sm font-semibold">{opt.label}</span>
-                        <span className="block text-xs text-zinc-500 dark:text-zinc-400">{opt.hint}</span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Preview ${opt.label}`}
-                        onClick={() => previewTranslateVoice(opt.id)}
-                        className="min-h-[44px] min-w-[44px] rounded-xl border border-zinc-200 dark:border-zinc-800 flex items-center justify-center cursor-pointer"
-                      >
-                        <Volume2 className="w-4 h-4" />
-                      </button>
-                    </div>
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={voicePref === opt.id}
+                      title={opt.hint}
+                      onClick={() => chooseVoicePref(opt.id)}
+                      className={`min-h-[40px] rounded-xl border px-2 text-sm font-semibold cursor-pointer ${voicePref === opt.id ? 'border-orange-500 bg-orange-500/10' : 'border-zinc-200 dark:border-zinc-800'}`}
+                    >
+                      {opt.label}
+                    </button>
                   ))}
                 </div>
               </div>
-              <div className="pt-1">
-                <p className="text-sm font-semibold">Test translation</p>
-                <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
-                  Runs a built-in sample through the live translation AI and speaks it — shows exactly which step works or fails.
-                </p>
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold leading-tight">Test translation</p>
+                  <p className="text-xs leading-snug text-zinc-500 dark:text-zinc-400">Checks AI + voice on this device.</p>
+                </div>
                 <button
                   type="button"
                   disabled={selfTestBusy}
                   onClick={() => void runSelfTest()}
-                  className="mt-2 min-h-[44px] w-full rounded-xl border border-orange-500 bg-orange-500/10 px-3 py-2 text-sm font-semibold cursor-pointer disabled:opacity-60"
+                  className="min-h-[40px] shrink-0 rounded-xl border border-orange-500 bg-orange-500/10 px-3 text-sm font-semibold cursor-pointer disabled:opacity-60"
                 >
-                  {selfTestBusy ? 'Testing…' : 'Test translation'}
+                  {selfTestBusy ? 'Testing…' : 'Test'}
                 </button>
-                {selfTestSteps && (
-                  <ul className="mt-2 space-y-1" aria-label="Translation test result">
-                    {selfTestSteps.map((st) => (
-                      <li key={st.step} className="flex items-start gap-2 text-[13px]">
-                        <span aria-hidden>{st.ok ? '✅' : '❌'}</span>
-                        <span>
-                          <span className="font-semibold">{st.step}</span>
-                          {st.detail ? <span className="text-zinc-500 dark:text-zinc-400"> — {st.detail}</span> : null}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
               </div>
+              {selfTestSteps && (
+                <ul className="space-y-1" aria-label="Translation test result">
+                  {selfTestSteps.map((st) => (
+                    <li key={st.step} className="flex items-start gap-2 text-[13px]">
+                      <span aria-hidden>{st.ok ? '✅' : '❌'}</span>
+                      <span>
+                        <span className="font-semibold">{st.step}</span>
+                        {st.detail ? <span className="text-zinc-500 dark:text-zinc-400"> — {st.detail}</span> : null}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           </section>
 

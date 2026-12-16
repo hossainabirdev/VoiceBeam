@@ -188,6 +188,16 @@ export function primeWebSpeech(): void {
  * measures sender pitch. Failure returns a reason; caller plays
  * the original — never silent.
  */
+/** Light emotion (v34): sentence chunks with gentle pitch lift on
+ *  questions/exclamations. Rate stays 1 — speed never changes. */
+export function prosodyChunks(text: string): Array<{ text: string; pitchDelta: number }> {
+  const parts = (text.match(/[^.!?।]+[.!?।]?\s*/g) || [text]).map((c) => c.trim()).filter(Boolean);
+  return (parts.length ? parts : [text]).map((t) => ({
+    text: t,
+    pitchDelta: t.endsWith('!') ? 0.12 : t.endsWith('?') ? 0.08 : 0,
+  }));
+}
+
 export async function webTranslateAndSpeak(
   audioUrl: string,
   targetLang: string
@@ -227,14 +237,13 @@ export async function webTranslateAndSpeak(
   return new Promise((resolve) => {
     try {
       const fullText = data.translatedText!.trim();
-      const chunks = fullText.length > 180
-        ? (fullText.match(/[^.!?।]+[.!?।]?\s*/g) || [fullText]).map((c) => c.trim()).filter(Boolean)
-        : [fullText];
-      const utter = new SpeechSynthesisUtterance(chunks[0]);
+      const chunks = prosodyChunks(fullText);
+      const basePitch = genderPitch(wantFemale, voice?.name);
+      const utter = new SpeechSynthesisUtterance(chunks[0].text);
       utter.lang = voice?.lang || locale;
       if (voice) utter.voice = voice;
       utter.rate = 1;
-      utter.pitch = genderPitch(wantFemale, voice?.name);
+      utter.pitch = Math.min(1.6, basePitch + chunks[0].pitchDelta);
       try {
         const vol = Number(localStorage.getItem('voicebeam_received_volume'));
         utter.volume = Number.isFinite(vol) && vol > 0 ? Math.min(1, vol / 100) : 1;
@@ -259,9 +268,9 @@ export async function webTranslateAndSpeak(
         try {
           window.speechSynthesis.speak(utter);
           for (const extra of chunks.slice(1)) {
-            const u2 = new SpeechSynthesisUtterance(extra);
+            const u2 = new SpeechSynthesisUtterance(extra.text);
             u2.lang = utter.lang; if (voice) u2.voice = voice;
-            u2.rate = utter.rate; u2.pitch = utter.pitch; u2.volume = utter.volume;
+            u2.rate = utter.rate; u2.pitch = Math.min(1.6, basePitch + extra.pitchDelta); u2.volume = utter.volume;
             u2.onend = () => done(true);
             window.speechSynthesis.speak(u2);
           }
@@ -657,9 +666,9 @@ export function resetSessionTranslatePrefs(): TranslatePrefs {
    English when Indian/Bangladeshi exists). */
 export type TranslateVoicePref = 'auto' | 'male' | 'female';
 export const TRANSLATE_VOICE_OPTIONS: Array<{ id: TranslateVoicePref; label: string; hint: string }> = [
-  { id: 'auto', label: 'Auto — match sender', hint: 'Male sender, male voice; female sender, female voice' },
-  { id: 'male', label: 'Male voice', hint: 'Male voice from this phone, closest if none' },
-  { id: 'female', label: 'Female voice', hint: 'Female voice from this phone, closest if none' },
+  { id: 'auto', label: 'Auto', hint: 'Matches the sender' },
+  { id: 'male', label: 'Male', hint: 'From this phone' },
+  { id: 'female', label: 'Female', hint: 'From this phone' },
 ];
 const VOICE_PREF_KEY = 'voicebeam_translate_voice_pref';
 export function loadTranslateVoicePref(): TranslateVoicePref {

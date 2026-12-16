@@ -93,7 +93,7 @@
     "src/components/PWAInstallButton.tsx": "32ee5b1f3bffe4f543c327300b2e30a60f16cd0d49d7fa875d83efee170b91f3",
     "src/components/PermissionWizard.tsx": "2b9c7a5d4bf8f4d0ce43e053d6ccf844a41ce4f0c6f11c44ed2d0ab4c77c9cd7",
     "src/components/PermissionsHubSection.tsx": "82368141dd0e5ab73506c70e50f0f5f61c3664fea0f5450870e495b84f762915",
-    "src/components/SettingsModal.tsx": "bcb27791eea3414235746deb15ae531d629b664bb1e98af8c64308e3dbc04c21",
+    "src/components/SettingsModal.tsx": "c1ea03efcdbb23abf5d22f5dea0c3711dd693867431513331c556c093a9d4cf1",
     "src/components/ThreadBanners.tsx": "e05ef380cebd9c7e0e03fe330766e7e4fe015ea584cfca2a0bde7854e74f97d9",
     "src/components/ThreadHeader.tsx": "41edfa37207066c9abd7c12cb0fa7cfc85a5402d7d928d5843907cfcc5bbb720",
     "src/components/ToggleSwitch.tsx": "39bcfeb6c9789ce8ebd0109d328b22b791ae4da3b2eb373dc09494372e5aaf27",
@@ -126,7 +126,7 @@
     "src/lib/platformDownload.ts": "8da9efe3ec6ff540c6d6defd7c2a18ad621b77c08fbe58a544ed63e93cbfd174",
     "src/lib/urlParams.ts": "b61d289708e804fdad94f2fe2e40de23f92026c0e9930e633a1c912afddd1b1d",
     "src/lib/voiceQueue.ts": "797a9eaa2e00eac4089c15e3e095f1c15b0fe8eeb70466cff7cdc789b436ad20",
-    "src/lib/voiceTranslate.ts": "085060644a4934a3bbc0e65b63f12baca92e736adbc1e3cad1eb008e9d72c73e",
+    "src/lib/voiceTranslate.ts": "ae4729fde99b5533cbcf0b28256c81ff1c18f46a6f44fbc4d9db61b0956254d8",
     "src/main.tsx": "d4d19af7ce6d1f52653c4b160c13861893872623254453ad31e2627d2c944b3f",
     "src/sw.ts": "43cd1755addd22549fe07d8b86997922402b1c8ce9e59ab8909ce53ecf75efa6",
     "src/types.ts": "89f7a2ad346dc19afec722e21fcc728365fea90ae8c1d99e3a8c8a40ad447295",
@@ -163,6 +163,7 @@
     "tests/translate-ensure-v25.test.ts": "7a28105eb31bdd1f81aef177d6319f8df2f0e5df5c642d783d2fa7fa224d93de",
     "tests/translate-fix-holdspeak.test.ts": "05a6bb25d49720a266b017743f9b58393d6461469546dbae2ec622b8be7c9f49",
     "tests/translate-fix-v24.test.ts": "3662ee0cc0b351f52e84f61d58277ec707c5e0571fccfd5858f7b7ca49c5b622",
+    "tests/translate-polish-v34.test.ts": "ce4d871c9bdebe3e06b54cdbbce5ee795e1dd8d2fec4f0b44056f4ed3ffeac59",
     "tests/translate-slim-v13.test.ts": "03856099e73461c93160f865e5516c6f7f879921503632031d113b7efe04623b",
     "tests/translate-voice-speed-v18.test.ts": "86e35cb2f9bf31849dc87ed237224f16e63d26ba7fcbdf7ebff2b88d5faeb320",
     "tests/tray-fast-send-v21.test.ts": "cf4ea6b1a87af935aca37b03ea94fc95da3d2b0d39fbb9846c08cfc6a2689206",
@@ -192,12 +193,12 @@
     "windows/src-tauri/tauri.conf.json": "24b58def23eb1bc04e8ae6367b9974f37b6577004053ffa3cf0b34fac32bebf8",
     "worker/index.ts": "20e125719f7c2b310da00b22c42a28cb863c8b494fb265815bdaebf0a166fd95",
     "worker/ownership-signal.ts": "0129ee4a2234763ec49e43be137e79a91ea9db2ed9a6dcdcba84bd1cc54f1f6b",
-    "worker/translateLadder.ts": "5404ab238fbe02c23c90b1b4fe04e4b57cab154cd6e6428e7c8180efe321157a",
+    "worker/translateLadder.ts": "18b1adf7f42ecfdee9ea2970c3dc395701f544b10a5a0bd4a0e81ec404fec103",
     "wrangler.jsonc": "d481492c45730dfcb5b3251f2aef780146d36420c96ef97e003879931b3fdc76"
   },
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
-  "signature": "7KQbASAO5JArPEdZ+0YvNZfNh8TZ0qCqd4FXSDqTx9biN0nOJTWo/wisrkm0KOjL+XWwBuQJTwCmIFsRo0h6BQ==",
+  "signature": "ItPbXIQtOcoWuEnPXDRsveX2T53weY2Mb3LVrey3K3UCm1Li0kMA0ybcHGiO2xF7jwDWR6I0RxntqNgg3JB5Ag==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-16T03:10:19.692Z",
-  "signedAt": "2026-12-16T03:10:27.709Z"
+  "generatedAt": "2026-12-16T04:02:01.456Z",
+  "signedAt": "2026-12-16T04:02:10.004Z"
 }
