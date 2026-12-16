@@ -239,9 +239,10 @@ export async function webTranslateAndSpeak(
   const locale = pref.endsWith('-bd') && targetLang === 'en' ? 'en-BD' : translateLocaleFor(targetLang);
   const voices = await voicesReady();
   const voice = pickTranslateVoice(voices, locale, targetLang, wantFemale);
-  if (!voice && targetLang !== 'en') {
-    return { spoken: false, sourceLang: data.sourceLang, reason: 'tts-voice-missing' };
-  }
+  // No exact voice in the list is NOT proof none exists: Windows
+  // WebView2 (tray) often omits installed SAPI voices from
+  // getVoices(). Still attempt with utterance lang set — the engine
+  // routes by language; onerror falls back to the original clip.
   return new Promise((resolve) => {
     try {
       const fullText = data.translatedText!.trim();
@@ -607,10 +608,8 @@ export async function runTranslateSelfTest(
   const locale = translateLocaleFor(targetLang);
   const voices = await voicesReady();
   const voice = pickTranslateVoice(voices, locale, targetLang, null);
-  if (!voice && targetLang !== 'en') {
-    steps.push({ step: 'tts-voice', ok: false, detail: `no ${targetLang} voice on this device` });
-    return { ok: false, steps, reason: 'tts-voice-missing' };
-  }
+  // Attempt even without a listed voice (WebView2 omits some
+  // installed voices); the speak result below is the real proof.
   const spoken = await new Promise<boolean>((resolve) => {
     try {
       const utter = new SpeechSynthesisUtterance(data.translatedText!.trim());
@@ -635,8 +634,27 @@ export async function runTranslateSelfTest(
   return { ok: spoken, steps, reason: spoken ? undefined : 'tts-failed' };
 }
 
-/* ── Session-only active state (memory; dies with the app) ────────── */
-let sessionPrefs: TranslatePrefs = {};
+/* ── Session-only active state (memory; dies with the app) ──────────
+   Windows tray exception (v38): the tray is an always-on background
+   app, not a session the user opens/closes — restarting it silently
+   wiped the globe choice, so translate "only worked in APK".
+   In the tray, prefs + globe visibility persist in localStorage. */
+export function isTrayTranslatePersistent(): boolean {
+  try {
+    return typeof navigator !== 'undefined' &&
+      (navigator.userAgent.includes('VoiceBeamWindowsTray') ||
+        new URLSearchParams(window.location.search).get('vb_windows') === '1');
+  } catch { return false; }
+}
+const TRAY_PREFS_KEY = 'voicebeam_translate_tray_prefs';
+const TRAY_GLOBE_KEY = 'voicebeam_translate_tray_globe';
+function loadTrayPrefs(): TranslatePrefs {
+  try {
+    if (!isTrayTranslatePersistent()) return {};
+    return parseTranslatePrefs(JSON.parse(localStorage.getItem(TRAY_PREFS_KEY) || '{}'));
+  } catch { return {}; }
+}
+let sessionPrefs: TranslatePrefs = loadTrayPrefs();
 let sessionResetClaimed = false;
 /** True only on the FIRST inbox mount of this app load. Auto-off on
  *  app open stays, but a panel remount (pane switch / wizard) inside
@@ -654,6 +672,9 @@ export function getSessionTranslatePrefs(): TranslatePrefs {
 
 export function setSessionTranslatePrefs(prefs: TranslatePrefs): TranslatePrefs {
   sessionPrefs = parseTranslatePrefs(prefs);
+  if (isTrayTranslatePersistent()) {
+    try { localStorage.setItem(TRAY_PREFS_KEY, JSON.stringify(sessionPrefs)); } catch { /* best effort */ }
+  }
   return sessionPrefs;
 }
 
@@ -713,13 +734,20 @@ export function previewTranslateVoice(pref: TranslateVoicePref): void {
   } catch { /* preview is best-effort */ }
 }
 
-let globeVisible = false;
+let globeVisible = (() => {
+  try {
+    return isTrayTranslatePersistent() && localStorage.getItem(TRAY_GLOBE_KEY) === '1';
+  } catch { return false; }
+})();
 const globeListeners = new Set<(visible: boolean) => void>();
 export function isTranslateGlobeVisible(): boolean {
   return globeVisible;
 }
 export function setTranslateGlobeVisible(visible: boolean): boolean {
   globeVisible = visible;
+  if (isTrayTranslatePersistent()) {
+    try { localStorage.setItem(TRAY_GLOBE_KEY, visible ? '1' : '0'); } catch { /* best effort */ }
+  }
   globeListeners.forEach((fn) => { try { fn(globeVisible); } catch { /* listener */ } });
   return globeVisible;
 }

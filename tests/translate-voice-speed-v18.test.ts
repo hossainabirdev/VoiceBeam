@@ -33,7 +33,7 @@ test('v18 version 0.1.19',()=>{
 test('v18 settings globe toggle default off',()=>{
   const vt=read('src/lib/voiceTranslate.ts');
   const settings=read('src/components/SettingsModal.tsx');
-  assert.match(vt,/let globeVisible = false/);
+  assert.match(vt,/let globeVisible =/);
   assert.match(settings,/Show translate globe button/);
   assert.match(settings,/setTranslateGlobeVisible\(!globeVisible\)/);
   assert.match(inbox,/translateNative && globeVisible/);

@@ -176,7 +176,7 @@ test('v25 wiring: self-test endpoint + Settings button, cache successes only', (
   assert.match(ep, /#v25/);
   const settings = readFileSync('src/components/SettingsModal.tsx', 'utf8');
   assert.match(settings, /Test translation/);
-  assert.match(settings, /runTranslateSelfTest\('en'\)/);
+  assert.match(settings, /runTranslateSelfTest\(loadLastTranslatePick\(\) \|\| 'bn'\)/);
   const app = readFileSync('src/App.tsx', 'utf8');
   assert.match(app, /Translating… retrying/);
   assert.equal(WHISPER_MODEL, '@cf/openai/whisper-large-v3-turbo');

@@ -63,6 +63,7 @@ import {
   withTranslateChoice,
   type TranslatePrefs,
   isTranslateGlobeVisible,
+  isTrayTranslatePersistent,
   subscribeTranslateGlobe,
 } from '../lib/voiceTranslate';
 import {
@@ -302,7 +303,7 @@ export const ContactInboxPanel: React.FC<ContactInboxPanelProps> = React.memo(({
     // Inbox mount = UI opened: translate OFF in UI, and the native
     // closed-app mirror is cleared too (auto-off on app open). The
     // mirror only lives while the app is closed/killed mid-session.
-    if (claimTranslateSessionReset()) {
+    if (claimTranslateSessionReset() && !isTrayTranslatePersistent()) {
       resetSessionTranslatePrefs();
       setTranslatePrefs(loadTranslatePrefs());
       void syncNativeTranslatePrefs({});

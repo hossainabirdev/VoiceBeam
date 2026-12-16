@@ -69,6 +69,7 @@ import {
   saveTranslateVoicePref,
   previewTranslateVoice,
   runTranslateSelfTest,
+  loadLastTranslatePick,
   type TranslateSelfTestStep,
   type TranslateVoicePref,
 } from '../lib/voiceTranslate';
@@ -314,7 +315,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSelfTestBusy(true);
     setSelfTestSteps(null);
     try {
-      const res = await runTranslateSelfTest('en');
+      const res = await runTranslateSelfTest(loadLastTranslatePick() || 'bn');
       setSelfTestSteps(res.steps);
     } catch {
       setSelfTestSteps([{ step: 'server', ok: false, detail: 'could not reach server' }]);
