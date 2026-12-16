@@ -31,10 +31,10 @@ test('v26 no double sound guards',()=>{
  assert.match(read('src/sw.ts'),/silent: true/);
  assert.match(read('src/lib/voiceTranslate.ts'),/started = true/);
 });
-test('v26 same-origin verified downloads + version 0.1.17 everywhere',()=>{
+test('v26 same-origin verified downloads + version 0.1.18 everywhere',()=>{
  assert.match(read('worker/index.ts'),/\/download\/VoiceBeam\.apk/);
  assert.match(read('worker/index.ts'),/application\/vnd\.android\.package-archive/);
- for(const p of ['worker/index.ts','server.ts','windows/src-tauri/Cargo.toml']) assert.match(read(p),/0\.1\.17/,p);
+ for(const p of ['worker/index.ts','server.ts','windows/src-tauri/Cargo.toml']) assert.match(read(p),/0\.1\.18/,p);
  assert.doesNotMatch(read('src/lib/appVersion.ts'),/windows-v0\.1\.16/);
 });
 test('v26 install pinning: SDK levels + hard fail',()=>{

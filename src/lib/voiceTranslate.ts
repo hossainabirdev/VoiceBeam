@@ -655,22 +655,19 @@ export function resetSessionTranslatePrefs(): TranslatePrefs {
    gender + accent where the device/browser has such a voice;
    otherwise the closest available voice is used (never American
    English when Indian/Bangladeshi exists). */
-export type TranslateVoicePref =
-  | 'auto' | 'male-in' | 'female-in' | 'male-bd' | 'female-bd' | 'male' | 'female';
+export type TranslateVoicePref = 'auto' | 'male' | 'female';
 export const TRANSLATE_VOICE_OPTIONS: Array<{ id: TranslateVoicePref; label: string; hint: string }> = [
   { id: 'auto', label: 'Auto — match sender', hint: 'Male sender, male voice; female sender, female voice' },
-  { id: 'male-in', label: 'Male · Indian accent', hint: 'Indian English male voice' },
-  { id: 'female-in', label: 'Female · Indian accent', hint: 'Indian English female voice' },
-  { id: 'male-bd', label: 'Male · Bangladeshi accent', hint: 'Bangladeshi voice where available, else closest' },
-  { id: 'female-bd', label: 'Female · Bangladeshi accent', hint: 'Bangladeshi voice where available, else closest' },
-  { id: 'male', label: 'Male voice', hint: 'Any male voice in the language' },
-  { id: 'female', label: 'Female voice', hint: 'Any female voice in the language' },
+  { id: 'male', label: 'Male voice', hint: 'Male voice from this phone, closest if none' },
+  { id: 'female', label: 'Female voice', hint: 'Female voice from this phone, closest if none' },
 ];
 const VOICE_PREF_KEY = 'voicebeam_translate_voice_pref';
 export function loadTranslateVoicePref(): TranslateVoicePref {
   try {
     const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(VOICE_PREF_KEY) : null;
-    return TRANSLATE_VOICE_OPTIONS.some((o) => o.id === raw) ? (raw as TranslateVoicePref) : 'auto';
+    if (raw && raw.startsWith('male')) return 'male';
+    if (raw && raw.startsWith('female')) return 'female';
+    return 'auto';
   } catch { return 'auto'; }
 }
 export function saveTranslateVoicePref(pref: TranslateVoicePref): void {
@@ -680,7 +677,7 @@ export function saveTranslateVoicePref(pref: TranslateVoicePref): void {
 export function previewTranslateVoice(pref: TranslateVoicePref): void {
   try {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    const bangla = pref.endsWith('-bd');
+    const bangla = false;
     const utter = new SpeechSynthesisUtterance(
       bangla ? 'হ্যালো, এটা তোমার VoiceBeam অনুবাদ voice।'
              : 'Hello, this is your VoiceBeam translate voice.'

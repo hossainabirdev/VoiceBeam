@@ -15,7 +15,7 @@ test('exactly one package declaration per Kotlin file (run #34 root cause)', () 
   }
 });
 
-test('no duplicate Kotlin imports and version stays 0.1.17 with 10MB gate', () => {
+test('no duplicate Kotlin imports and version stays 0.1.18 with 10MB gate', () => {
   for (const file of readdirSync(ktDir).filter((f) => f.endsWith('.kt'))) {
     const imports = readFileSync(join(ktDir, file), 'utf8')
       .split('\n')
@@ -24,7 +24,7 @@ test('no duplicate Kotlin imports and version stays 0.1.17 with 10MB gate', () =
     const dupes = imports.filter((v, i) => imports.indexOf(v) !== i);
     assert.deepEqual(dupes, [], `${file} duplicate imports: ${dupes.join(', ')}`);
   }
-  assert.match(readFileSync(join(root, 'worker/index.ts'), 'utf8'), /LATEST_APK_VERSION = '0\.1\.17'/);
+  assert.match(readFileSync(join(root, 'worker/index.ts'), 'utf8'), /LATEST_APK_VERSION = '0\.1\.18'/);
   assert.match(
     readFileSync(join(root, '.github/workflows/voicebeam-android-apk.yml'), 'utf8'),
     /10485760/

@@ -191,7 +191,7 @@ interface VapidKeyPair {
 // Latest published APK fallback version. If GitHub API is unreachable,
 // this fallback constant is used. Otherwise worker automatically reads
 // the latest GitHub release tag (cached for 30 minutes).
-const LATEST_APK_VERSION = '0.1.17';
+const LATEST_APK_VERSION = '0.1.18';
 
 const SESSION_COOKIE_NAME = 'voxbeam_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30;
@@ -5948,7 +5948,7 @@ export default {
     if (url.pathname === '/ownership-signal') {
       return withSecurityHeaders(await handleOwnershipSignal(request, env));
     }
-    if (url.pathname.startsWith('/api/') || url.pathname === '/ws') {
+    if (url.pathname.startsWith('/api/') || url.pathname === '/ws' || url.pathname.startsWith('/download/')) {
       const id = env.RELAY.idFromName('global-relay-v1');
       const stub = env.RELAY.get(id);
       return withSecurityHeaders(await stub.fetch(request));

@@ -185,12 +185,12 @@ test('plugin + FGS wiring: clear on load, prefs+preload, spoken/fallback paths',
   assert.match(fgs, /playbackGen\.get\(\) != myGen/); // generation guard
 });
 
-test('apply-native: ML Kit removed (server translate) + version 0.1.17 + README row', () => {
+test('apply-native: ML Kit removed (server translate) + version 0.1.18 + README row', () => {
   const apply = read('scripts/apply-native.mjs');
   assert.doesNotMatch(apply, /implementation 'com\.google\.mlkit:translate:/);
   assert.match(apply, /ML Kit deps removed/);
-  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.17'/);
-  assert.match(read('server.ts'), /latestVersion: '0\.1\.17'/);
+  assert.match(read('worker/index.ts'), /LATEST_APK_VERSION = '0\.1\.18'/);
+  assert.match(read('server.ts'), /latestVersion: '0\.1\.18'/);
   const readme = read('README.md');
   assert.match(readme, /AI voice translate/);
   assert.match(readme, /12 top languages/);

@@ -921,6 +921,7 @@ Alerts these chosen friends (max 5), even if muted/quiet hours.
             <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 p-3 space-y-2">
               <div className="flex items-center justify-between gap-2.5">
                 <div className="min-w-0">
+                  <p className="text-sm font-semibold">English to your language only</p>
                   <p className="text-sm font-semibold">Show translate globe button</p>
                   <p className="text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-300">
                     ON shows the globe on every friend card in your inbox — tap it to hear that friend in your language. OFF hides it everywhere. Starts OFF each time the app opens.
