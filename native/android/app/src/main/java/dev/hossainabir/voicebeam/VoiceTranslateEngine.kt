@@ -640,17 +640,43 @@ object VoiceTranslateEngine {
                     val all = tts.voices?.filter {
                         it.locale?.language == locale.language
                     }.orEmpty()
+                    // Google TTS voice names carry codes, not the words
+                    // male/female (bn-in-x-bnm = Bangla male). Verified
+                    // against the published Android Google TTS voice
+                    // list; languages without a verified code (pt-BR
+                    // male) stay on the accent/pitch fallback, no guess.
+                    val maleCodes = setOf(
+                        "bnm", "ban", "bin", "hid", "hie", "urm", "ard", "are",
+                        "eed", "eef", "esd", "esf", "frb", "frd", "cab", "cad",
+                        "deb", "deg", "end", "ene", "iol", "iom", "tpd",
+                        "gbb", "gbd", "rjs", "aub", "aud", "jac", "jad",
+                        "rud", "ruf", "ccd", "cce", "ctd", "cte", "jmn", "pmj"
+                    )
+                    val femaleCodes = setOf(
+                        "bnf", "bnx", "hia", "hic", "cfn", "arz", "arc",
+                        "eea", "eec", "eee", "esc", "fra", "frc", "vlf",
+                        "caa", "cac", "nfh", "ena", "enc", "ahp", "cxx",
+                        "iob", "iog", "sfg", "tpc", "tpf", "gba", "gbc",
+                        "gbg", "fis", "afh", "aua", "auc", "jab", "htm",
+                        "ruc", "dfc", "rue", "ccc", "ssa", "ctc", "afs",
+                        "jfb", "sfs"
+                    )
                     fun genderScore(name: String, features: Set<String>?): Int {
                         val n = name.lowercase(Locale.ROOT)
                         val f = features?.joinToString(" ")?.lowercase(Locale.ROOT) ?: ""
                         val hay = "$n $f"
+                        val code = Regex("-x-([a-z]{3})").find(n)?.groupValues?.get(1)
                         var score = 0
                         if (female) {
                             if ("female" in hay || "#f" in hay) score += 4
+                            if (code != null && code in femaleCodes) score += 4
                             if ("male" in hay && "female" !in hay) score -= 4
+                            if (code != null && code in maleCodes) score -= 4
                         } else {
                             if (("male" in hay && "female" !in hay) || "#m" in hay) score += 4
+                            if (code != null && code in maleCodes) score += 4
                             if ("female" in hay) score -= 4
+                            if (code != null && code in femaleCodes) score -= 4
                         }
                         return score
                     }

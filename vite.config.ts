@@ -126,6 +126,12 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    // Old-device PWA (Galaxy J2-class, old Chrome): transpile syntax
+    // down so optional chaining etc. never blank the page there.
+    build: {
+      target: 'es2018',
+      cssTarget: 'chrome80',
+    },
     server: {
       hmr: process.env.DISABLE_HMR !== 'true',
       watch: process.env.DISABLE_HMR === 'true' ? null : {},

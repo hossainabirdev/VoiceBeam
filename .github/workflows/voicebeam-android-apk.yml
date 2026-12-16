@@ -206,7 +206,7 @@ jobs:
           AAPT=$(ls "$SDK_ROOT"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
           if [ -z "$AAPT" ]; then echo "::error::aapt2 not found under $SDK_ROOT/build-tools"; exit 1; fi
           "$AAPT" dump badging android/app/build/outputs/apk/release/VoiceBeam.apk | grep -E "package:|sdkVersion|targetSdkVersion|native-code" || true
-          "$AAPT" dump badging android/app/build/outputs/apk/release/VoiceBeam.apk | grep -q "versionName='0.1.18'" || { echo "::error::APK versionName is not 0.1.18"; exit 1; }
+          "$AAPT" dump badging android/app/build/outputs/apk/release/VoiceBeam.apk | grep -q "versionName='0.1.19'" || { echo "::error::APK versionName is not 0.1.19"; exit 1; }
 
       - name: Upload APK
         uses: actions/upload-artifact@v6

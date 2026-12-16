@@ -64,7 +64,7 @@ test('v23 tray detection: UA marker + Tauri globals + persisted storage', () => 
   assert.match(bridge, /__TAURI_INTERNALS__/);
   assert.match(bridge, /sessionStorage\.setItem\(WINDOWS_TRAY_STORAGE_KEY/);
   const conf = readFileSync('windows/src-tauri/tauri.conf.json', 'utf8');
-  assert.match(conf, /VoiceBeamWindowsTray\/0\.1\.18/);
+  assert.match(conf, /VoiceBeamWindowsTray\/0\.1.19/);
   const main = readFileSync('windows/src-tauri/src/main.rs', 'utf8');
   assert.match(main, /on_page_load/);
   assert.match(main, /voicebeam_windows_tray/);

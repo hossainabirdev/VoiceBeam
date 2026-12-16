@@ -27,8 +27,8 @@ test('v18 closed-app stays, open turns off',()=>{
   assert.match(inbox,/resetSessionTranslatePrefs\(\)/);
   assert.match(engine,/persistedPrefs/);
 });
-test('v18 version 0.1.18',()=>{
-  assert.match(worker,/LATEST_APK_VERSION = '0\.1\.18'/);
+test('v18 version 0.1.19',()=>{
+  assert.match(worker,/LATEST_APK_VERSION = '0\.1.19'/);
 });
 test('v18 settings globe toggle default off',()=>{
   const vt=read('src/lib/voiceTranslate.ts');

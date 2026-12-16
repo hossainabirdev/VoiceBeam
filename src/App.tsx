@@ -73,6 +73,7 @@ import {
   isNativeCapacitor,
   nativeTranslateAndSpeak,
   unregisterNativePushToken,
+  syncNativeTranslateVoicePref,
 } from './lib/nativeBridge';
 import {
   TRANSLATE_TOTAL_TIMEOUT_MS,
@@ -83,6 +84,7 @@ import {
   translateTargetFor,
   type TranslateOutcome,
   webTranslateAndSpeak,
+  loadTranslateVoicePref,
 } from './lib/voiceTranslate';
 import {
   checkAllPermissions,
@@ -176,6 +178,11 @@ export default function App() {
   }, [wsStatus]);
   const displayWsStatus =
     wsStatus === 'reconnecting' && !showReconnecting ? 'connected' : wsStatus;
+  // App open: re-send saved Auto/Male/Female to native so a
+  // reinstall/update never loses the chosen translate voice.
+  useEffect(() => {
+    void syncNativeTranslateVoicePref(loadTranslateVoicePref());
+  }, []);
   const [friends, setFriends] = useState<UserDirectoryEntry[]>([]);
   const [incomingRequests, setIncomingRequests] = useState<FriendRequestEntry[]>([]);
   const [outgoingRequests, setOutgoingRequests] = useState<FriendRequestEntry[]>([]);

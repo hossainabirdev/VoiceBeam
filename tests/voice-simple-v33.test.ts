@@ -22,8 +22,8 @@ test('v33 site download routes to worker', () => {
   assert.match(worker, /releases\/latest\/download\/VoiceBeam\.apk/);
 });
 
-test('v33 version 0.1.18', () => {
-  assert.match(worker, /LATEST_APK_VERSION = '0\.1\.18'/);
+test('v33 version 0.1.19', () => {
+  assert.match(worker, /LATEST_APK_VERSION = '0\.1.19'/);
 });
 
 test('v33 top-12 languages mapped end to end', () => {

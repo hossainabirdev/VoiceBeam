@@ -92,11 +92,19 @@ export function translateLocaleFor(targetLang: string): string {
    force pitch so the chosen gender reads even on a neutral voice. */
 const FEMALE_VOICE_NAMES = ['female','heera','zira','hazel','susan','lekha','kalpana','swara','priya','veena','samantha','karen','moira','fiona','tessa','aria','jenny','michelle','ana','zira','catherine','linda','heather','seema','aditi','raveena','kajal','neerja','pallavi','shruti','ananya','divya','meera','sangeeta'];
 const MALE_VOICE_NAMES = ['ravi','david','mark','george','daniel','alex','fred','thomas','guy','christopher','eric','roger','hemant','madhur','prabhat','arjun','rohan','kabir','vikram','rahul','amit','raj','karan','dev','rishi','aaron','arthur','brian','ryan','james','john','paul','mike'];
+const MALE_TTS_CODES = new Set(['bnm','ban','bin','hid','hie','urm','ard','are','eed','eef','esd','esf','frb','frd','cab','cad','deb','deg','end','ene','iol','iom','tpd','gbb','gbd','rjs','aub','aud','jac','jad','rud','ruf','ccd','cce','ctd','cte','jmn','pmj']);
+const FEMALE_TTS_CODES = new Set(['bnf','bnx','hia','hic','cfn','arz','arc','eea','eec','eee','esc','fra','frc','vlf','caa','cac','nfh','ena','enc','ahp','cxx','iob','iog','sfg','tpc','tpf','gba','gbc','gbg','fis','afh','aua','auc','jab','htm','ruc','dfc','rue','ccc','ssa','ctc','afs','jfb','sfs']);
 export function voiceGenderScore(name: string, wantFemale: boolean): number {
   const n = ` ${name.toLowerCase()} `;
   let female = 0, male = 0;
   if (n.includes('female')) female += 5;
   else if (n.includes('male')) male += 5;
+  // Google TTS (Android/WebView) names carry codes, not gender words:
+  // bn-in-x-bnm = Bangla male, bn-in-x-bnf = female. Verified list;
+  // pt-BR male has no verified code and stays on fallback.
+  const code = n.match(/-x-([a-z]{3})/)?.[1];
+  if (code && MALE_TTS_CODES.has(code)) male += 5;
+  if (code && FEMALE_TTS_CODES.has(code)) female += 5;
   // Word-boundary match: substring hits like "ana" in "Canada" or
   // "dev" inside another word must not flip the gender.
   const has = (w: string) => new RegExp(`(^|[^a-z])${w}([^a-z]|$)`).test(n);
