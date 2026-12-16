@@ -2729,7 +2729,7 @@ export class VoiceRelayDO extends DurableObject<Env> {
       });
     }
 
-    if ((pathname === '/download/VoiceBeam.apk' || pathname === '/download/VoiceBeam-Windows.exe') && (request.method === 'GET' || request.method === 'HEAD')) {
+    if ((pathname === '/download/VoiceBeam.apk' || pathname === '/download/VoiceBeam-Windows.exe') && request.method === 'GET') {
       // Same-origin download: verify the upstream asset is a real binary
       // and serve it with the right type/name, so no phone ever saves a
       // webpage instead of the app (Tecno 132kB saved-page case).
@@ -2738,12 +2738,12 @@ export class VoiceRelayDO extends DurableObject<Env> {
         ? 'https://github.com/hossainabirdev/VoiceBeam/releases/latest/download/VoiceBeam.apk'
         : `https://github.com/hossainabirdev/VoiceBeam/releases/download/windows-v${LATEST_APK_VERSION}/VoiceBeam-Windows.exe`;
       try {
-        const res = await fetch(upstream, { method: request.method, headers: { 'User-Agent': 'VoiceBeam-Worker' } });
+        const res = await fetch(upstream, { headers: { 'User-Agent': 'VoiceBeam-Worker' } });
         const ct = res.headers.get('content-type') || '';
-        if (!res.ok || ct.includes('text/html') || (request.method === 'GET' && !res.body)) {
+        if (!res.ok || ct.includes('text/html') || !res.body) {
           return new Response('Download is being prepared. Please try again in a few minutes.', { status: 502, headers: { 'Cache-Control': 'no-store' } });
         }
-        return new Response(request.method === 'HEAD' ? null : res.body, {
+        return new Response(res.body, {
           headers: {
             'Content-Type': isApk ? 'application/vnd.android.package-archive' : 'application/vnd.microsoft.portable-executable',
             'Content-Disposition': `attachment; filename="${isApk ? 'VoiceBeam.apk' : 'VoiceBeam-Windows.exe'}"`,
@@ -2754,10 +2754,6 @@ export class VoiceRelayDO extends DurableObject<Env> {
       } catch {
         return new Response('Download is being prepared. Please try again in a few minutes.', { status: 502, headers: { 'Cache-Control': 'no-store' } });
       }
-    }
-
-    if (pathname.startsWith('/download/')) {
-      return new Response('Download not found.', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
     }
 
     if (pathname === '/api/version' && request.method === 'GET') {
@@ -5952,7 +5948,7 @@ export default {
     if (url.pathname === '/ownership-signal') {
       return withSecurityHeaders(await handleOwnershipSignal(request, env));
     }
-    if (url.pathname.startsWith('/api/') || url.pathname === '/ws' || url.pathname.startsWith('/download/')) {
+    if (url.pathname.startsWith('/api/') || url.pathname === '/ws') {
       const id = env.RELAY.idFromName('global-relay-v1');
       const stub = env.RELAY.get(id);
       return withSecurityHeaders(await stub.fetch(request));
