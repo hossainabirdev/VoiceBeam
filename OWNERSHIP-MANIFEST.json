@@ -111,7 +111,7 @@
     "src/lib/ackQueue.ts": "c9f15ee11b49bd9ec026185d25eb5765205a1166155e9ec5da494b51591d95d7",
     "src/lib/api.ts": "817d1219ca7fd4686df64567e780f34276afacb8c65533605a5f98a1a7d9c98a",
     "src/lib/appVersion.ts": "882e8130df4d19210a49a6fe163b679050001e153c0ad4f101ba62168d7e6003",
-    "src/lib/audioEngine.ts": "0a6814500b53fb2b8c444b3f6de745cb1a392fa6ffaeedc55050a68de3c86499",
+    "src/lib/audioEngine.ts": "fd64c9d11d248d585c868856b0d92322e5bc0ece04195667b69adb7477ffe82a",
     "src/lib/copyright.ts": "d6cd177f82dad624284fba7a6c3672fcd5b2462290e312c5aea54253472c7000",
     "src/lib/disappearing.ts": "72f23ef814a3d8b636e2578715376d678dbc8d29d21b7740113166ab148ceb35",
     "src/lib/echoGate.ts": "da22c4df73438749245474011f1ed0a1908c5e8d7f64454715a3e3c9cee85af6",
@@ -140,6 +140,8 @@
     "tests/copyright-watermark.test.ts": "d800a024173026792ead3ccf944d9e9ced4c5dc56e1dcad42a1d1ac62f8f05f4",
     "tests/delivered-heard-j2-v4.test.ts": "3a1c9ab930144490741db42fcce6c0805b59f3f5e0ce095aa3b921664df87500",
     "tests/directmic-fix.test.ts": "7b913db8f3a8d1d3d278c1a3b3204e69c2ab78ca4cc6400d9a4c758528804067",
+    "tests/directmic-smooth-v37.test.ts": "2550d2f590352044cf242b35fbc22492813800bb06e81987e580e686515ba1d9",
+    "tests/directmic-smooth-v37b.test.ts": "f818a304bb106adf7b09a83739a086dee40dfadfaa0e4e92577fce3838eef04c",
     "tests/disappearing-fix.test.ts": "51fc427883155b68bb5ae8405b5ec35c39c1d5197e75156610e8dd71d02b2156",
     "tests/fast-click-performance-v20.test.ts": "4a08f42ac3c8fbd2ae0ed0f244d89fa7f51169d85355e6cc1dd052885a46864d",
     "tests/heard-cleanup.test.ts": "ad4c4b2f9c72e2b66b83eca729c28717046257cb3aa6d6fbc397c6b5fa1f184e",
@@ -199,8 +201,8 @@
     "wrangler.jsonc": "d481492c45730dfcb5b3251f2aef780146d36420c96ef97e003879931b3fdc76"
   },
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
-  "signature": "nAFoukGlIROgSiD/NANQnIeMamRj49ze+SjFhPQhagOTB52JlPNzBeKerCm+LWVNInrD7/cxs+3lZHGQcp1xDw==",
+  "signature": "oH7+Vvowu/4WUPRCjBK/aP3btToLZIvT302ZlB+IaNYr014VBBT2uuGL0Nj/yZD8plvyzhVlrG3T6AMjD/qgCg==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-16T04:59:11.134Z",
-  "signedAt": "2026-12-16T04:59:17.729Z"
+  "generatedAt": "2026-12-16T05:45:39.585Z",
+  "signedAt": "2026-12-16T05:45:47.981Z"
 }

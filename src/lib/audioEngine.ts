@@ -337,11 +337,38 @@ export class CaptureProcessor {
   private agcGain = 1;
   private agcInit = false;
   private readonly clarity: ClarityProcessor;
+  // Precomputed resample kernel for integer ratios (the common
+  // 48kHz -> 24kHz mobile/PC case): every output centre lands on an
+  // integer input sample, so the sinc weights are IDENTICAL for
+  // every output. Computing them once removes ~3 trig calls per tap
+  // per output sample from the main thread — on mobile that trig
+  // load (512 outputs x 33 taps every 21ms, beside React renders)
+  // delayed chunk sends into bursts and punched stutter into
+  // mobile-sent Direct Mic, while PC senders never noticed.
+  // Same filter, same weights, same sound — just not recomputed.
+  private readonly kernel: Float32Array | null;
 
   constructor(inputSampleRate: number) {
     this.inputRate = inputSampleRate;
     this.ratio = inputSampleRate / TARGET_SAMPLE_RATE;
     this.cutoff = Math.min(1, 1 / this.ratio) * 0.92;
+    if (Number.isInteger(this.ratio) && this.ratio > 1) {
+      const k = new Float32Array(SINC_HALF_TAPS * 2 + 1);
+      let norm = 0;
+      for (let d = -SINC_HALF_TAPS; d <= SINC_HALF_TAPS; d++) {
+        const x = Math.PI * this.cutoff * d;
+        const sinc = d === 0 ? this.cutoff : Math.sin(x) / (Math.PI * d);
+        const t = d / SINC_HALF_TAPS;
+        const win =
+          0.42 + 0.5 * Math.cos(Math.PI * t) + 0.08 * Math.cos(2 * Math.PI * t);
+        k[d + SINC_HALF_TAPS] = sinc * win;
+        norm += k[d + SINC_HALF_TAPS];
+      }
+      for (let i = 0; i < k.length; i++) k[i] /= norm;
+      this.kernel = k;
+    } else {
+      this.kernel = null;
+    }
     // One-pole high-pass, fc ~= 70Hz
     const rc = 1 / (2 * Math.PI * 70);
     const dt = 1 / inputSampleRate;
@@ -390,21 +417,37 @@ export class CaptureProcessor {
     buf.set(this.history, 0);
     buf.set(hp, this.history.length);
 
-    const outSamples: number[] = [];
+    const out = new Int16Array(Math.ceil(hp.length / this.ratio) + 2);
+    let outCount = 0;
     let pos = this.phase;
     // Only emit outputs whose full filter window is available; the
     // tail waits for the next chunk (adds <0.4ms, inaudible).
     while (pos + SINC_HALF_TAPS < buf.length) {
-      const v = sincSample(buf, pos, this.cutoff);
+      let v: number;
+      if (this.kernel && Number.isInteger(pos) && pos >= SINC_HALF_TAPS) {
+        // Fast path: identical weights to sincSample at integer
+        // centres, zero trig. Bounds: pos >= SINC_HALF_TAPS is
+        // guaranteed after the first chunk by the kept history;
+        // clamp the tap range for the very first samples.
+        let sum = 0;
+        const start = Math.max(-SINC_HALF_TAPS, -pos);
+        const end = Math.min(SINC_HALF_TAPS, buf.length - 1 - pos);
+        for (let d = start; d <= end; d++) {
+          sum += buf[pos + d] * this.kernel[d + SINC_HALF_TAPS];
+        }
+        v = sum;
+      } else {
+        v = sincSample(buf, pos, this.cutoff);
+      }
       const s = softLimit(v * gain);
-      outSamples.push(s < 0 ? s * 0x8000 : s * 0x7fff);
+      out[outCount++] = s < 0 ? s * 0x8000 : s * 0x7fff;
       pos += this.ratio;
     }
     // Keep un-consumed tail + filter history for the next chunk.
     const keepFrom = Math.max(0, Math.floor(pos) - SINC_HALF_TAPS);
     this.history = buf.slice(keepFrom);
     this.phase = pos - keepFrom;
-    return Int16Array.from(outSamples);
+    return out.slice(0, outCount);
   }
 }
 
@@ -992,10 +1035,10 @@ export class VoiceAudioEngine {
   // clip, so playback starts sooner. Bytes only — decode/play/Heard
   // rules are untouched, playback rate stays exactly 1.0.
   private clipBytesCache = new Map<string, Promise<ArrayBuffer>>();
-  // Adaptive live jitter buffer: start low (75ms) for snappy response,
+  // Adaptive live jitter buffer: start at 120ms for snappy response,
   // grow only when real underruns prove the network needs it (max 240ms),
   // decay back down when stable.
-  private jitterTargetSec = 0.075;
+  private jitterTargetSec = 0.12;
   private lastLiveSeq = 0;
   private stableChunks = 0;
   private liveSessionGen = 0;
@@ -1535,15 +1578,15 @@ export class VoiceAudioEngine {
         this.jitterTargetSec = Math.min(0.22, this.jitterTargetSec + 0.025);
       }
       this.stableChunks = 0;
-      this.nextPlayTime = now + Math.min(this.jitterTargetSec, 0.055);
-    } else if (this.nextPlayTime < now + 0.004) {
-      this.nextPlayTime = now + 0.004;
+      this.nextPlayTime = now + Math.min(this.jitterTargetSec, 0.14);
+    } else if (this.nextPlayTime < now + 0.03) {
+      this.nextPlayTime = now + 0.03;
       this.jitterTargetSec = Math.min(0.22, this.jitterTargetSec + 0.015);
       this.stableChunks = 0;
     } else {
       this.stableChunks++;
       if (this.stableChunks > 140) {
-        this.jitterTargetSec = Math.max(0.06, this.jitterTargetSec - 0.01);
+        this.jitterTargetSec = Math.max(0.09, this.jitterTargetSec - 0.01);
         this.stableChunks = 0;
       }
     }
@@ -1590,7 +1633,7 @@ export class VoiceAudioEngine {
     this.liveSessionGen++;
     this.pendingLiveChunks = [];
     this.nextPlayTime = 0;
-    this.jitterTargetSec = 0.075;
+    this.jitterTargetSec = 0.12;
     this.stableChunks = 0;
     this.lastLiveSeq = 0;
     this.liveMakeupGain = 1;
