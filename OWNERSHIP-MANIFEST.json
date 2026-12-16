@@ -176,12 +176,13 @@
     "tests/voice-translate-v11.test.ts": "8a0bb7c9dddd0ce5e06744f30d36f62e2738f99f6b5070eefc39a8df2fc091b5",
     "tests/voice-translate-v12.test.ts": "edd149e298fedff78f8eeff4505e8bb3ea659d4db61ca388df1871f6087cd4b6",
     "tests/voicebeam-upgrade.test.ts": "53eedf6e25311ad01399033aa89a3b7512206bf0ec9fa73c2158b9fff9451b26",
+    "tests/windows-build-fix-v36.test.ts": "f6fbb8cd821a53745450b29e719a902ad18fb3761358937e8d8d37aea69ef562",
     "tests/xiaomi-inbox-v8.test.ts": "d91552d59b5ca55b67bd0122d36c2ba8af43d7e5d10f28a1c1ffe51d3caaa234",
     "tsconfig.json": "4a196b20bdede4859e2db46fca2ea4f8ac1f3cb5946aa44f60ee661cda556ab9",
     "tsconfig.worker.json": "e9374906a6b3128db7c03cee2439b873429780d81a6718927edd6b781c672570",
     "vite.config.ts": "32f122ae0cd745d031d4cc41aa3460aa3d1221792552d9d19417284439927bb6",
     "windows/frontend/index.html": "fd06a31371597b282b1fe61d034c5505495c3396638221b3416cb4599aa25442",
-    "windows/src-tauri/Cargo.lock": "42b134bd0158211d6dfe445986e9a81ae6d48837444d27b36b16f42302b9c4c5",
+    "windows/src-tauri/Cargo.lock": "5155ff48d7133c5b7f5e5a2eaf0b8cfac16e9386c3e713353ee8dd22e1b4dc29",
     "windows/src-tauri/Cargo.toml": "7016d3a99dcd9d8a14fd7e56d9a8ac2491ed922abc9e00116fda50ef23128ff3",
     "windows/src-tauri/build.rs": "66c668dce476e0747ddcb7cd23e453fa1b521e26a6eadb824ef737cda1a68b1e",
     "windows/src-tauri/capabilities/default.json": "814ebbecca1c68ace1c9116f5a28a453162acde605483ed9e3aa6c17a04ce214",
@@ -198,8 +199,8 @@
     "wrangler.jsonc": "d481492c45730dfcb5b3251f2aef780146d36420c96ef97e003879931b3fdc76"
   },
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
-  "signature": "tndOnLDq/2cGl70YEUbCArN/Q6d2ueoCm6tE5smxIxuq+vD+ZgFw93oiFcRhMI2HPxdXfZex6F9oIrrWick+BQ==",
+  "signature": "nAFoukGlIROgSiD/NANQnIeMamRj49ze+SjFhPQhagOTB52JlPNzBeKerCm+LWVNInrD7/cxs+3lZHGQcp1xDw==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-16T04:51:27.616Z",
-  "signedAt": "2026-12-16T04:51:35.018Z"
+  "generatedAt": "2026-12-16T04:59:11.134Z",
+  "signedAt": "2026-12-16T04:59:17.729Z"
 }
