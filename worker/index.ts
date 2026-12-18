@@ -2101,14 +2101,16 @@ export class VoiceRelayDO extends DurableObject<Env> {
     const expired = this.sql
       .exec<MessageRow>('SELECT * FROM messages WHERE created_at < ?', cutoff)
       .toArray();
-    if (expired.length === 0) {
-      this.sql.exec('DELETE FROM audio_clips WHERE created_at < ?', cutoff);
-      return;
-    }
     this.sql.exec('DELETE FROM messages WHERE created_at < ?', cutoff);
+    // Orphan clip GC: clips whose message is gone (expired/deleted),
+    // including __fb fallback copies. Only clips older than 10
+    // minutes, so a clip uploaded moments ago whose message row is
+    // still being written can never be swept from under a live send.
     this.sql.exec(
-      'DELETE FROM audio_clips WHERE id NOT IN (SELECT id FROM messages) AND id NOT IN (SELECT id || \'__fb\' FROM messages)'
+      "DELETE FROM audio_clips WHERE created_at < ? AND id NOT IN (SELECT id FROM messages) AND id NOT IN (SELECT id || '__fb' FROM messages)",
+      now - 10 * 60 * 1000
     );
+    if (expired.length === 0) return;
     for (const row of expired) {
       if (row.target_type === 'direct') {
         this.broadcastTargeted(
@@ -2975,8 +2977,17 @@ export class VoiceRelayDO extends DurableObject<Env> {
         .exec<MessageRow>('SELECT * FROM messages WHERE id = ?', msgId)
         .toArray()[0];
 
+      // v39: a clip is only served when its message row exists AND
+      // the caller is authorized for that message. An orphan clip
+      // (message deleted/expired, clip row left behind) must never
+      // be fetchable by msgId alone — previously any logged-in user,
+      // or anyone holding an old signed link, could still download
+      // it because the access check was skipped when msg was null.
+      if (!msg) {
+        return new Response(null, { status: 404 });
+      }
       if (authAcc) {
-        if (msg && !this.canUserAccessMessage(authAcc.user_id, msg)) {
+        if (!this.canUserAccessMessage(authAcc.user_id, msg)) {
           return new Response(null, { status: 403 });
         }
       } else {
@@ -2986,9 +2997,9 @@ export class VoiceRelayDO extends DurableObject<Env> {
         }
       }
 
-      if (msg && msg.created_at < Date.now() - 24 * 60 * 60 * 1000) {
+      if (msg.created_at < Date.now() - 24 * 60 * 60 * 1000) {
         this.sql.exec('DELETE FROM messages WHERE id = ?', msgId);
-        this.sql.exec('DELETE FROM audio_clips WHERE id = ?', msgId);
+        this.sql.exec('DELETE FROM audio_clips WHERE id = ? OR id = ?', msgId, `${msgId}__fb`);
         return new Response(null, { status: 404 });
       }
       const clip = this.sql
@@ -5000,17 +5011,15 @@ export class VoiceRelayDO extends DurableObject<Env> {
         channelCode: cleanChannel,
       });
 
+      // v39: NO global message cap. The old "keep latest 100 clips"
+      // prune deleted OTHER users' unheard voice whenever total
+      // traffic passed 100 clips inside 24h, breaking the 24-hour
+      // promise. Retention is time-based only: cleanupExpiredVoice()
+      // removes everything older than 24 hours (rows + clips + __fb
+      // copies), and per-sender rate limits bound how much can pile
+      // up inside that window. One busy user can never delete
+      // another user's voice again.
       this.cleanupExpiredVoice();
-      // Keep latest 100 clips to stay lightweight in SQLite. The
-      // __fb compatibility copies belong to their message — keep them
-      // (this delete used to wipe every fallback copy right after
-      // upload, so old devices never actually got one).
-      this.sql.exec(
-        `DELETE FROM messages WHERE id NOT IN (SELECT id FROM messages ORDER BY created_at DESC LIMIT 100)`
-      );
-      this.sql.exec(
-        `DELETE FROM audio_clips WHERE id NOT IN (SELECT id FROM messages) AND id NOT IN (SELECT id || '__fb' FROM messages)`
-      );
 
       const [pushSent, fcmSent] = await Promise.all([webPushPromise, fcmPromise]);
 
@@ -5600,9 +5609,13 @@ export class VoiceRelayDO extends DurableObject<Env> {
     }
 
     if (pathname === '/api/messages' && request.method === 'DELETE') {
-      const ch = normalizeChannelCode(
-        url.searchParams.get('channel') || account.channel_code || ''
-      );
+      // v39 authorization: the target must be named explicitly.
+      // Direct clear only ever touches rows between the caller and
+      // that peer (caller is a participant). Channel clear-all is
+      // owner/admin only — previously ANY member could wipe the
+      // whole channel's voice for everyone; a plain member now
+      // clears only their own sent clips.
+      const ch = normalizeChannelCode(url.searchParams.get('channel') || '');
       const peer = url.searchParams.get('peer');
       const cleanPeer = peer ? normalizeUserId(peer) : null;
 
@@ -5616,12 +5629,27 @@ export class VoiceRelayDO extends DurableObject<Env> {
           cleanPeer,
           account.user_id
         );
-      } else if (ch && this.isChannelMember(account.user_id, ch)) {
-        this.sql.exec(
-          `DELETE FROM messages
-           WHERE target_type = 'channel' AND channel_code = ?`,
-          ch
-        );
+      } else if (ch) {
+        const channel = this.getChannelRow(ch);
+        if (!channel || !this.isChannelMember(account.user_id, ch)) {
+          return Response.json({ error: 'Not a member of this channel.' }, { status: 403 });
+        }
+        if (this.isChannelAdmin(account.user_id, channel)) {
+          this.sql.exec(
+            `DELETE FROM messages
+             WHERE target_type = 'channel' AND channel_code = ?`,
+            ch
+          );
+        } else {
+          this.sql.exec(
+            `DELETE FROM messages
+             WHERE target_type = 'channel' AND channel_code = ? AND sender_id = ?`,
+            ch,
+            account.user_id
+          );
+        }
+      } else {
+        return Response.json({ error: 'Missing peer or channel.' }, { status: 400 });
       }
       this.sql.exec('DELETE FROM audio_clips WHERE id NOT IN (SELECT id FROM messages) AND id NOT IN (SELECT id || \'__fb\' FROM messages)');
 

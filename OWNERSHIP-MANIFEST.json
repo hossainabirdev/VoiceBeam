@@ -196,14 +196,14 @@
     "windows/src-tauri/icons/icon.png": "a19c0f0b5bbfa9f22b9cd3ea3b06f642ad2e6097368d15cbfc662c66f2c7dfb9",
     "windows/src-tauri/src/main.rs": "bb01ca6e832ef276f486791a9de2c084f3e55f166f5a1b75ed213ef7b29d9641",
     "windows/src-tauri/tauri.conf.json": "c649ba420a647a8ab91f33df896080ca89022a0ae3baf7f8c51faa190bd6b077",
-    "worker/index.ts": "9d436d3776a62212bcd0367937363e90f6e957e7f03c05dd42bc8da205996ec8",
+    "worker/index.ts": "f879e00787451ee3eeb52b1b954c846ea637ccaa8c3d0ed13f62379c2bae4eb6",
     "worker/ownership-signal.ts": "0129ee4a2234763ec49e43be137e79a91ea9db2ed9a6dcdcba84bd1cc54f1f6b",
     "worker/translateLadder.ts": "18b1adf7f42ecfdee9ea2970c3dc395701f544b10a5a0bd4a0e81ec404fec103",
     "wrangler.jsonc": "d481492c45730dfcb5b3251f2aef780146d36420c96ef97e003879931b3fdc76"
   },
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAOO5VA9Tvr+w0QOFbYx1OYpgMk63vvSYPxs1Mt+72x/c=\n-----END PUBLIC KEY-----\n",
-  "signature": "o59wQAULbVZMSh5xrvyEp7jhtk2HgZXiQ6PyKdvGbedyjIn0Rg82dBmqsB87xY+9T4oOR2+Mg8bC+CgT84P1CQ==",
+  "signature": "lXzZBtTXk0BB12uYw8Ai2EaRoGeLmFlFn/WcS4ABRZrhfwTXPVUYvKAYUQtFG2+psefI9DnAlMALj15s28HuBQ==",
   "note": "Unsigned until owner runs sign-manifest.mjs. Private key is never committed.",
-  "generatedAt": "2026-12-16T06:07:14.389Z",
-  "signedAt": "2026-12-16T06:07:21.168Z"
+  "generatedAt": "2026-12-18T10:55:05.413Z",
+  "signedAt": "2026-12-18T10:55:16.800Z"
 }
